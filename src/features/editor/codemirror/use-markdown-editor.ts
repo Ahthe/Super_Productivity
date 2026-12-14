@@ -1,0 +1,284 @@
+import { defaultKeymap, historyKeymap, history } from "@codemirror/commands";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { languages } from "@codemirror/language-data";
+import { Compartment, EditorState, Prec } from "@codemirror/state";
+import { EditorView, keymap } from "@codemirror/view";
+import { useAtom, useAtomValue } from "jotai";
+import { useRef, useEffect, useLayoutEffect } from "react";
+import { showToast } from "../../../utils/components/toast";
+import { useEditorWidth } from "../../../utils/hooks/use-editor-width";
+import { useTheme } from "../../../utils/hooks/use-theme";
+import { formatEditorView, useMarkdownFormatter } from "../markdown/formatter/format-editor";
+import { taskStorage } from "../tasks/task-storage";
+import { getDefaultStore } from "jotai";
+import { documentsAtom } from "../../../utils/atoms/multi-document";
+import { taskHistory } from "../../goals/tasks";
+import { inlineModules } from "../../modules/extension";
+import { paperLabels } from "./paper-labels";
+import { tags } from "../../goals/model";
+import { autocompletion } from "@codemirror/autocomplete";
+import { createDefaultTaskHandler, createChecklistPlugin } from "./tasklist";
+import { registerTaskHandler } from "./tasklist/task-close";
+import { saveSnapshotWithToast } from "../../snapshots/snapshot-storage";
+import { useEditorTheme } from "./use-editor-theme";
+import { useTaskAutoFlush } from "../../../utils/hooks/use-task-auto-flush";
+import { useMobileDetector } from "../../../utils/hooks/use-mobile-detector";
+import { urlClickPlugin, urlHoverTooltip } from "./url-click";
+import { useDebouncedCallback } from "use-debounce";
+import { editorContentAtom } from "../../../utils/atoms/editor";
+import { currentFontValueAtom } from "../../../utils/hooks/use-font";
+import { cursorColorAtom, resolveCursorColor } from "../../../utils/hooks/use-cursor-color";
+import { customCursorLayer } from "./cursor-layer";
+import { useFocusMode } from "../../../utils/hooks/use-focus-mode";
+import { focusModeExtension } from "./focus-mode";
+import { typewriterPlaceholder } from "./typewriter-placeholder";
+import { isPersistedEdit } from "./persisted-edit";
+import { usePaperMode } from "../../../utils/hooks/use-paper-mode";
+
+const useTaskHandler = (managed: boolean) => {
+  const { taskAutoFlushMode } = useTaskAutoFlush();
+  const handlerRef = useRef(createDefaultTaskHandler(taskStorage, taskAutoFlushMode, managed));
+  useEffect(() => {
+    handlerRef.current = createDefaultTaskHandler(taskStorage, taskAutoFlushMode, managed);
+    registerTaskHandler(handlerRef.current);
+    return () => registerTaskHandler(undefined);
+  }, [taskAutoFlushMode, managed]);
+  return handlerRef;
+};
+
+export const useMarkdownEditor = (
+  initialContent?: string,
+  documentId?: string,
+  onChange?: (content: string, tr?: import("@codemirror/state").Transaction) => void,
+) => {
+  const editorRef = useRef<HTMLDivElement | null>(null);
+  const viewRef = useRef<EditorView | null>(null);
+  // Use initial content if provided, otherwise fall back to editorContentAtom for backwards compatibility
+  const [globalContent, setGlobalContent] = useAtom(editorContentAtom);
+  const content = documentId ? (initialContent ?? "") : globalContent;
+
+  const formatterRef = useMarkdownFormatter();
+  const taskHandlerRef = useTaskHandler(!!documentId);
+
+  const { isDarkMode } = useTheme();
+  const { isWideMode } = useEditorWidth();
+  const currentFontValue = useAtomValue(currentFontValueAtom);
+  const cursorColor = resolveCursorColor(useAtomValue(cursorColorAtom));
+  const { paperMode } = usePaperMode();
+
+  const { editorTheme, editorHighlightStyle } = useEditorTheme(
+    isDarkMode,
+    isWideMode,
+    currentFontValue,
+    cursorColor,
+    paperMode,
+  );
+  const { isMobile } = useMobileDetector();
+
+  const { isFocusMode } = useFocusMode();
+
+  const themeCompartment = useRef(new Compartment()).current;
+  const highlightCompartment = useRef(new Compartment()).current;
+  const focusModeCompartment = useRef(new Compartment()).current;
+
+  // Tracks the last value the editor itself pushed into `content`. When the
+  // sync effect below sees `content` equal this ref, it knows the value is its
+  // own debounced echo (possibly already stale because the user kept typing)
+  // and must not roll the editor back.
+  const lastWroteFromEditorRef = useRef<string | null>(null);
+
+  const debouncedSetContent = useDebouncedCallback((newContent: string) => {
+    lastWroteFromEditorRef.current = newContent;
+    // Only update if content actually changed to prevent unnecessary updates
+    if (!documentId) setGlobalContent(newContent);
+    // Call onChange callback if provided (for multi-editor)
+    onChange?.(newContent);
+  }, 300);
+
+  useEffect(() => {
+    return () => {
+      debouncedSetContent.cancel();
+    };
+  }, [debouncedSetContent]);
+
+  const onFormat = async () => {
+    const view = viewRef.current;
+    if (!view) return false;
+    if (!formatterRef.current) {
+      showToast("Formatter not initialized yet", "error");
+      return false;
+    }
+    try {
+      const formattedText = await formatEditorView(view, formatterRef.current);
+      if (formattedText !== null) {
+        // Persist formatted content to state/storage and notify listeners
+        lastWroteFromEditorRef.current = formattedText;
+        if (!documentId) setGlobalContent(formattedText);
+        onChange?.(formattedText);
+      }
+      return true;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "unknown";
+      showToast(`Error formatting document: ${message}`, "error");
+      return false;
+    }
+  };
+
+  const onSaveSnapshot = async () => {
+    const view = viewRef.current;
+    if (!view) return false;
+    return saveSnapshotWithToast(view.state.doc.toString());
+  };
+
+  useLayoutEffect(() => {
+    if (!editorRef.current || viewRef.current) return;
+
+    const state = EditorState.create({
+      doc: content,
+      extensions: [
+        keymap.of(defaultKeymap),
+        inlineModules(documentId),
+        paperLabels,
+        history({ minDepth: 50, newGroupDelay: 250 }),
+        ...(documentId
+          ? [
+              taskHistory(() =>
+                getDefaultStore()
+                  .get(documentsAtom)
+                  .find((d) => d.id === documentId),
+              ),
+              autocompletion({
+                override: [
+                  (ctx) => {
+                    const hit = ctx.matchBefore(/#[\p{L}\d_-]*$/u);
+                    if (!hit || ctx.state.doc.sliceString(ctx.state.doc.lineAt(ctx.pos).from, hit.from).trim())
+                      return null;
+                    return {
+                      from: hit.from,
+                      options: tags().map((t) => ({ label: "#" + t.alias, detail: t.goalId ? "Goal" : "Category" })),
+                    };
+                  },
+                ],
+              }),
+            ]
+          : []),
+        keymap.of(historyKeymap),
+
+        // Task key bindings with high priority BEFORE markdown extension
+        Prec.high(createChecklistPlugin(taskHandlerRef.current)),
+
+        markdown({
+          base: markdownLanguage,
+          codeLanguages: languages,
+          addKeymap: true,
+        }),
+
+        EditorView.lineWrapping,
+        customCursorLayer,
+        EditorView.updateListener.of((update) => {
+          // Skip programmatic changes (restore, external sync); save anything the user did, undo included
+          if (update.transactions.some(isPersistedEdit)) {
+            const value = update.state.doc.toString();
+            if (documentId && onChange) {
+              lastWroteFromEditorRef.current = value;
+              onChange(value, update.transactions.find(isPersistedEdit));
+            } else debouncedSetContent(value);
+          }
+        }),
+
+        themeCompartment.of(editorTheme),
+        highlightCompartment.of(editorHighlightStyle),
+        focusModeCompartment.of(isFocusMode ? focusModeExtension : []),
+        // Only show placeholder on non-mobile devices
+        ...(isMobile ? [] : [typewriterPlaceholder()]),
+
+        keymap.of([
+          {
+            key: "Mod-s",
+            run: () => {
+              void onFormat();
+              return true;
+            },
+            preventDefault: true,
+          },
+          {
+            key: "Mod-Shift-s",
+            run: () => {
+              void onSaveSnapshot();
+              return true;
+            },
+            preventDefault: true,
+          },
+        ]),
+        urlClickPlugin,
+        urlHoverTooltip,
+      ],
+    });
+    viewRef.current = new EditorView({ state, parent: editorRef.current });
+    viewRef.current.focus();
+
+    return () => {
+      viewRef.current?.destroy();
+      viewRef.current = null;
+    };
+  }, [documentId]); // Re-initialize when documentId changes
+
+  // Update theme when dark mode changes
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: [themeCompartment.reconfigure(editorTheme), highlightCompartment.reconfigure(editorHighlightStyle)],
+    });
+  }, [highlightCompartment.reconfigure, themeCompartment.reconfigure, editorTheme, editorHighlightStyle]);
+
+  // Toggle focus mode (paragraph dimming)
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: focusModeCompartment.reconfigure(isFocusMode ? focusModeExtension : []),
+    });
+  }, [focusModeCompartment.reconfigure, isFocusMode]);
+
+  // Apply committed external updates before the next input event.
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+
+    // Get the current document content
+    const currentDocContent = view.state.doc.toString();
+
+    // Skip if content is exactly the same as current editor content
+    // This prevents cyclic updates when our own changes come back through the state
+    if (content === currentDocContent) {
+      return;
+    }
+
+    // Skip if `content` is just our own debounced write echoing back. The
+    // editor may already hold newer characters typed during the React render
+    // cycle; rolling back to the older atom value would drop them and cause
+    // visible flicker / cursor jumps during long typing sessions.
+    if (!documentId && content === lastWroteFromEditorRef.current) {
+      return;
+    }
+
+    // Keep the caret and module anchors attached to unchanged text during calendar edits.
+    let from = 0,
+      to = currentDocContent.length,
+      end = content.length;
+    while (from < to && from < end && currentDocContent[from] === content[from]) from++;
+    while (to > from && end > from && currentDocContent[to - 1] === content[end - 1]) {
+      to--;
+      end--;
+    }
+    view.dispatch({ changes: { from, to, insert: content.slice(from, end) } });
+  }, [content, documentId]);
+
+  return {
+    editor: editorRef,
+    view: viewRef,
+    onFormat: viewRef.current ? () => onFormat() : undefined,
+    onSaveSnapshot: viewRef.current ? () => onSaveSnapshot() : undefined,
+  };
+};

@@ -1,0 +1,309 @@
+.sp-sync-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sp-sync-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sp-sync-email {
+  font-size: 12px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sp-sync-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 1;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.sp-sync-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.55;
+}
+
+.sp-sync-status[data-status="saved"] .sp-sync-dot {
+  background: #16a34a;
+  opacity: 0.9;
+}
+
+.sp-sync-status[data-status="syncing"] .sp-sync-dot {
+  background: #2563eb;
+  opacity: 0.9;
+}
+
+.sp-sync-status[data-status="offline"] .sp-sync-dot {
+  background: #737373;
+  opacity: 0.85;
+}
+
+.sp-sync-status[data-status="paused"] .sp-sync-dot {
+  background: #d97706;
+  opacity: 0.9;
+}
+
+.sp-sync-status[data-status="conflict"] .sp-sync-dot {
+  background: #dc2626;
+  opacity: 0.95;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sp-sync-status[data-status="syncing"] .sp-sync-dot {
+    animation: sp-sync-pulse 1.2s ease-in-out infinite;
+  }
+}
+
+@keyframes sp-sync-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+
+.sp-sync-meta {
+  font-size: 11.5px;
+  opacity: 0.68;
+  line-height: 1.45;
+  margin-top: 0;
+}
+
+.sp-sync-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.sp-sync-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+}
+
+.sp-sync-field span {
+  opacity: 0.72;
+}
+
+.system-storage .sp-sync-field {
+  display: flex;
+  align-items: stretch;
+  justify-content: flex-start;
+  min-height: 0;
+  margin-top: 0;
+  background: transparent;
+  cursor: default;
+}
+
+.system-storage .sp-sync-input {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  background: color-mix(in srgb, currentColor 4%, transparent);
+  color: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+.system-storage .sp-sync-input:focus-visible {
+  border-color: color-mix(in srgb, currentColor 45%, transparent);
+  outline: 2px solid color-mix(in srgb, currentColor 18%, transparent);
+}
+
+.sp-sync-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  margin: 0;
+  border: 0;
+  border-radius: 8px;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}
+
+.system-storage .sp-sync-tabs button {
+  min-height: 30px;
+  margin-top: 0;
+  border-radius: 6px;
+  background: transparent;
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+.system-storage .sp-sync-tabs button[aria-pressed="true"] {
+  background: color-mix(in srgb, currentColor 11%, transparent);
+  opacity: 1;
+  font-weight: 500;
+}
+
+.system-storage .sp-sync-primary {
+  background: currentColor;
+  color: #ffffff;
+  font-weight: 500;
+}
+
+.dark .system-storage .sp-sync-primary {
+  color: #0a0a0a;
+}
+
+.system-storage .sp-sync-link {
+  min-height: 30px;
+  margin-top: 2px;
+  background: transparent;
+  font-size: 12px;
+  opacity: 0.72;
+  justify-content: flex-start;
+  padding: 0 2px;
+}
+
+.system-storage .sp-sync-link:hover {
+  opacity: 1;
+}
+
+.sp-sync-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.system-storage .sp-sync-row button {
+  margin-top: 4px;
+}
+
+.sp-sync-divider {
+  height: 1px;
+  margin: 10px 0 4px;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.sp-sync-subhead {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  opacity: 0.55;
+  margin-top: 2px;
+}
+
+.sp-sync-notice {
+  font-size: 12px;
+  line-height: 1.45;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}
+
+.sp-sync-error {
+  font-size: 12px;
+  line-height: 1.4;
+  color: #b91c1c;
+}
+
+.dark .sp-sync-error {
+  color: #fca5a5;
+}
+
+/* Conflict review sheet */
+.sp-conflict-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: 60dvh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.sp-conflict-card {
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sp-conflict-card h3 {
+  font-size: 13.5px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.sp-conflict-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 560px) {
+  .sp-conflict-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.sp-conflict-pane {
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sp-conflict-pane strong {
+  font-size: 11px;
+  opacity: 0.68;
+}
+
+.sp-conflict-pane pre {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 140px;
+  overflow-y: auto;
+  font-family: inherit;
+}
+
+.sp-conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sp-conflict-card .sp-conflict-actions button {
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.sp-conflict-card .sp-conflict-actions button:hover {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}

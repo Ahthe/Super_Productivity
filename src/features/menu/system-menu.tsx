@@ -1,0 +1,645 @@
+"use client";
+
+import { Account } from "../sync/account";
+import { useTheme } from "../../utils/hooks/use-theme";
+import { usePaperMode, type PaperMode } from "../../utils/hooks/use-paper-mode";
+import { useEditorWidth, type EditorWidth } from "../../utils/hooks/use-editor-width";
+import { useCharCount } from "../../utils/hooks/use-char-count";
+import { useWordCount } from "../../utils/hooks/use-word-count";
+import { fontFamilyAtom, currentFontDisplayValueAtom, nextFontFamily } from "../../utils/hooks/use-font";
+import {
+  CURSOR_COLORS,
+  CURSOR_COLOR_OPTIONS,
+  useCursorColor,
+  type CursorColor,
+} from "../../utils/hooks/use-cursor-color";
+import { useEditorMode, type EditorMode } from "../../utils/hooks/use-editor-mode";
+import { type MouseEvent as ReactMouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  CaretRightIcon,
+  CaretLeftIcon,
+  PlusIcon,
+  ChartBarIcon,
+  CalendarBlankIcon,
+  TargetIcon,
+  FilesIcon,
+  CalendarCheckIcon,
+} from "@phosphor-icons/react";
+import { COLOR_THEME, type ColorTheme } from "../../utils/theme-initializer";
+import {
+  CheckCircleIcon,
+  SunIcon,
+  MoonIcon,
+  DesktopIcon,
+  TextAaIcon,
+  ArrowsInLineHorizontalIcon,
+  ArrowsOutLineHorizontalIcon,
+  PictureInPictureIcon,
+} from "@phosphor-icons/react";
+import { taskStorage } from "../editor/tasks/task-storage";
+import { snapshotStorage } from "../snapshots/snapshot-storage";
+import { formatDateKey } from "../../utils/storage";
+import { useTaskAutoFlush, type TaskAutoFlushMode } from "../../utils/hooks/use-task-auto-flush";
+import { useFocusMode, type FocusMode } from "../../utils/hooks/use-focus-mode";
+import { useAtom, useAtomValue } from "jotai";
+import { pageCommands, type OpenPage } from "../pages/navigation";
+
+const cx = (...classes: Array<string | false | null | undefined>) => classes.filter(Boolean).join(" ");
+
+const panelClassName =
+  "cosmos-menu-panel absolute bottom-full left-0 z-20 mb-2 w-[268px] max-w-[calc(100vw-1rem)] select-none overflow-hidden rounded-xl bg-white/95 p-2 text-[13px] text-neutral-950 shadow-xl backdrop-blur-xl focus:outline-none dark:bg-neutral-950/95 dark:text-neutral-50";
+
+const rowBaseClassName =
+  "flex min-h-11 w-full items-center justify-between gap-3 rounded-md px-3 text-left transition-[background-color,transform,color] duration-150 ease-out";
+
+const actionRowClassName = cx(
+  rowBaseClassName,
+  "focus:outline-none hover:bg-neutral-100/80 active:scale-[0.985] data-[focus]:bg-neutral-100/80 dark:hover:bg-white/10 dark:data-[focus]:bg-white/10",
+);
+
+const staticRowClassName = cx(rowBaseClassName, "hover:bg-neutral-50/80 dark:hover:bg-white/[0.06]");
+
+const dividerClassName = "my-1 h-px bg-neutral-200/60 dark:bg-white/10";
+
+type SystemMenuProps = {
+  onPage?: OpenPage;
+  onOpenHistoryModal?: (tabIndex: number) => void;
+  onRestoreEditorFocus?: () => void;
+  isFloating?: boolean;
+  // Omitted when Document Picture-in-Picture is unavailable, which hides the Float row
+  onToggleFloat?: () => void;
+};
+
+type SegmentOption<T extends string> = {
+  value: T;
+  label: string;
+  icon?: ReactNode;
+};
+
+type MenuRowProps = {
+  label: string;
+  children?: ReactNode;
+  icon?: ReactNode;
+  pressed?: boolean;
+  onClick?: () => void;
+};
+
+const preserveEditorFocusOnMouseDown = (event: ReactMouseEvent<HTMLElement>) => {
+  if (event.button !== 0) return;
+  event.preventDefault();
+};
+
+const useTodayCompletedTasks = (menuOpen: boolean) => {
+  const [todayCompletedTasks, setTodayCompletedTasks] = useState(0);
+
+  useEffect(() => {
+    const today = new Date();
+    const tasksByDate = taskStorage.getByDate({
+      year: today.getFullYear(),
+      month: today.getMonth() + 1,
+      day: today.getDate(),
+    });
+    setTodayCompletedTasks(tasksByDate[formatDateKey(today)]?.length ?? 0);
+  }, [menuOpen]);
+
+  return { todayCompletedTasks };
+};
+
+const useSnapshotCount = (menuOpen: boolean) => {
+  const [snapshotCount, setSnapshotCount] = useState(0);
+
+  useEffect(() => {
+    setSnapshotCount(snapshotStorage.getAll().length);
+  }, [menuOpen]);
+
+  return { snapshotCount };
+};
+
+const ValuePill = ({ children }: { children: ReactNode }) => (
+  <span className="inline-flex max-w-28 min-w-0 items-center justify-center rounded-md bg-neutral-100 px-2.5 py-1 text-[12px] leading-none text-neutral-600 dark:bg-white/10 dark:text-neutral-300">
+    <span className="truncate">{children}</span>
+  </span>
+);
+
+const MenuRowContent = ({ label, children, icon }: Omit<MenuRowProps, "onClick" | "pressed">) => (
+  <>
+    <span className="min-w-0 truncate">{label}</span>
+    {children ? (
+      children
+    ) : (
+      <span className="flex size-7 shrink-0 items-center justify-center rounded-md text-neutral-900 transition-colors dark:text-neutral-100">
+        {icon}
+      </span>
+    )}
+  </>
+);
+
+const StaticMenuRow = ({ label, children, icon }: Omit<MenuRowProps, "onClick" | "pressed">) => (
+  <div className={staticRowClassName}>
+    <MenuRowContent label={label} icon={icon}>
+      {children}
+    </MenuRowContent>
+  </div>
+);
+
+const ActionMenuRow = ({ label, children, icon, pressed, onClick }: MenuRowProps) => (
+  <button
+    type="button"
+    className={actionRowClassName}
+    aria-pressed={pressed}
+    onMouseDown={preserveEditorFocusOnMouseDown}
+    onClick={onClick}
+  >
+    <MenuRowContent label={label} icon={icon}>
+      {children}
+    </MenuRowContent>
+  </button>
+);
+
+const SegmentedControl = <T extends string>({
+  ariaLabel,
+  value,
+  options,
+  onChange,
+  variant = "icon",
+}: {
+  ariaLabel: string;
+  value: T;
+  options: Array<SegmentOption<T>>;
+  onChange: (value: T) => void;
+  variant?: "icon" | "text";
+}) => (
+  <span
+    className="inline-flex h-8 shrink-0 items-center gap-0.5 rounded-md bg-neutral-100 p-0.5 text-neutral-500 dark:bg-white/10 dark:text-neutral-400"
+    title={ariaLabel}
+  >
+    {options.map((option) => {
+      const active = option.value === value;
+
+      return (
+        <button
+          type="button"
+          key={option.value}
+          aria-label={option.label}
+          aria-pressed={active}
+          className={cx(
+            "flex h-7 items-center justify-center rounded text-[11px] leading-none transition-[background-color,color,transform,box-shadow] duration-150 ease-out hover:scale-[1.03] focus:outline-none focus-visible:ring-2 focus-visible:ring-neutral-300 active:scale-95 dark:focus-visible:ring-neutral-600",
+            variant === "icon" ? "w-7" : "min-w-9 px-2",
+            active
+              ? "bg-neutral-200 text-neutral-950 dark:bg-white/20 dark:text-neutral-50"
+              : "hover:bg-white/80 hover:text-neutral-900 dark:hover:bg-white/10 dark:hover:text-neutral-50",
+          )}
+          onMouseDown={preserveEditorFocusOnMouseDown}
+          onClick={(event) => {
+            event.stopPropagation();
+            onChange(option.value);
+          }}
+        >
+          {variant === "icon" ? (option.icon ?? option.label) : option.label}
+        </button>
+      );
+    })}
+  </span>
+);
+
+const CursorColorControl = ({
+  value,
+  isDarkMode,
+  onChange,
+}: {
+  value: CursorColor;
+  isDarkMode: boolean;
+  onChange: (value: CursorColor) => void;
+}) => (
+  <span
+    className="inline-flex h-8 shrink-0 items-center gap-0.5 rounded-md bg-neutral-100 p-0.5 dark:bg-white/10"
+    title="Cursor color"
+  >
+    {CURSOR_COLOR_OPTIONS.map((option) => {
+      const active = option === value;
+      const color = CURSOR_COLORS[option];
+
+      return (
+        <button
+          type="button"
+          key={option}
+          aria-label={color.label}
+          aria-pressed={active}
+          className={cx(
+            "flex size-7 items-center justify-center rounded transition-[background-color,transform,box-shadow] duration-150 ease-out hover:scale-[1.03] focus:outline-none focus-visible:ring-2 focus-visible:ring-neutral-300 active:scale-95 dark:focus-visible:ring-neutral-600",
+            active ? "bg-neutral-200 dark:bg-white/20" : "hover:bg-white/80 dark:hover:bg-white/10",
+          )}
+          onMouseDown={preserveEditorFocusOnMouseDown}
+          onClick={(event) => {
+            event.stopPropagation();
+            onChange(option);
+          }}
+        >
+          <span
+            className="size-3.5 rounded-full border border-black/10 dark:border-white/20"
+            style={{ backgroundColor: isDarkMode ? color.valueDark : color.valueLight }}
+          />
+        </button>
+      );
+    })}
+  </span>
+);
+
+export const SystemMenu = ({
+  onPage,
+  onOpenHistoryModal,
+  onRestoreEditorFocus,
+  isFloating,
+  onToggleFloat,
+}: SystemMenuProps) => {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [section, show] = useState("");
+  const panel = useRef<HTMLElement>(null);
+  const sections = ["Activity & history", "Appearance", "Preferences", "Account & sync"];
+  const navigate = (name: string, focus = true) => {
+    show(name);
+    requestAnimationFrame(() => {
+      const node = panel.current;
+      if (node) {
+        node.scrollTop = 0;
+        if (focus) {
+          const target =
+            !name && section ? node.querySelector<HTMLButtonElement>(`[data-forward="${section}"] button`) : null;
+          (target ?? node.querySelector<HTMLButtonElement>("button"))?.focus();
+        }
+      }
+    });
+  };
+  useEffect(() => {
+    if (!menuOpen) return;
+    const key = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inField =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement;
+      if (e.key === "Escape" || (!inField && e.key === "ArrowLeft" && section && panel.current?.contains(target))) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (section) navigate("");
+        else {
+          setMenuOpen(false);
+          onRestoreEditorFocus?.();
+        }
+      }
+    };
+    document.addEventListener("keydown", key, true);
+    return () => document.removeEventListener("keydown", key, true);
+  }, [menuOpen, section, onRestoreEditorFocus]);
+
+  const { theme, setTheme, isDarkMode } = useTheme();
+  const { paperMode, setPaperMode } = usePaperMode();
+  const [fontFamily, setFontFamily] = useAtom(fontFamilyAtom);
+  const currentFontDisplayValue = useAtomValue(currentFontDisplayValueAtom);
+  const { editorMode, setSingleMode, setMultiMode } = useEditorMode();
+  const { editorWidth, setNormalWidth, setWideWidth } = useEditorWidth();
+  const { cursorColor, setCursorColor } = useCursorColor();
+  const { charCount } = useCharCount();
+  const { wordCount } = useWordCount();
+  const { todayCompletedTasks } = useTodayCompletedTasks(menuOpen);
+  const { snapshotCount } = useSnapshotCount(menuOpen);
+  const { taskAutoFlushMode, setTaskAutoFlushMode } = useTaskAutoFlush();
+  const { focusMode, setFocusMode } = useFocusMode();
+
+  const themeOptions: Array<SegmentOption<ColorTheme>> = [
+    { value: COLOR_THEME.LIGHT, label: "Light", icon: <SunIcon className="size-4" weight="regular" /> },
+    { value: COLOR_THEME.DARK, label: "Dark", icon: <MoonIcon className="size-4" weight="regular" /> },
+    { value: COLOR_THEME.SYSTEM, label: "System", icon: <DesktopIcon className="size-4" weight="regular" /> },
+  ];
+
+  const paperOptions: Array<SegmentOption<PaperMode>> = [
+    { value: "normal", label: "Plain" },
+    { value: "graph", label: "Grid" },
+    { value: "dots", label: "Dots" },
+  ];
+
+  const widthOptions: Array<SegmentOption<EditorWidth>> = [
+    { value: "normal", label: "Normal", icon: <ArrowsInLineHorizontalIcon className="size-4" weight="regular" /> },
+    { value: "wide", label: "Wide", icon: <ArrowsOutLineHorizontalIcon className="size-4" weight="regular" /> },
+  ];
+
+  const editorOptions: Array<SegmentOption<EditorMode>> = [
+    { value: "single", label: "Single" },
+    { value: "multi", label: "Multi" },
+  ];
+
+  const taskFlushOptions: Array<SegmentOption<TaskAutoFlushMode>> = [
+    { value: "off", label: "Off" },
+    { value: "instant", label: "On" },
+  ];
+
+  const focusModeOptions: Array<SegmentOption<FocusMode>> = [
+    { value: "off", label: "Off" },
+    { value: "on", label: "On" },
+  ];
+
+  const openTaskSnapshotModal = (tabIndex: number) => {
+    if (!onOpenHistoryModal) return;
+    setMenuOpen(false);
+    onOpenHistoryModal(tabIndex);
+  };
+
+  // Must stay synchronous: opening the floating window needs the click's user activation
+  const toggleFloat = () => {
+    setMenuOpen(false);
+    onToggleFloat?.();
+  };
+
+  const restoreEditorFocusSoon = () => {
+    requestAnimationFrame(() => {
+      onRestoreEditorFocus?.();
+    });
+  };
+
+  const cycleFont = () => {
+    setFontFamily(nextFontFamily(fontFamily));
+    restoreEditorFocusSoon();
+  };
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+    };
+  }, [menuOpen]);
+
+  return (
+    <div className="relative" ref={menuRef}>
+      <button
+        type="button"
+        aria-expanded={menuOpen}
+        className="inline-flex h-9 items-center rounded-md bg-white/90 px-3 text-[13px] text-neutral-950 backdrop-blur-xl transition-[background-color,transform] duration-150 ease-out select-none hover:bg-neutral-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-neutral-300 active:translate-y-px dark:bg-neutral-950/85 dark:text-neutral-50 dark:hover:bg-neutral-900 dark:focus-visible:ring-neutral-600"
+        onMouseDown={preserveEditorFocusOnMouseDown}
+        onClick={() => {
+          show("");
+          setMenuOpen(!menuOpen);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            setMenuOpen(true);
+            navigate("");
+          }
+        }}
+      >
+        System
+      </button>
+      {menuOpen && (
+        <section
+          ref={panel}
+          className={panelClassName}
+          aria-label="System controls"
+          style={{ maxHeight: "calc(100dvh - 68px)", overflowY: "auto" }}
+          onKeyDown={(e) => {
+            if (
+              e.target instanceof HTMLInputElement ||
+              e.target instanceof HTMLTextAreaElement ||
+              e.target instanceof HTMLSelectElement
+            ) {
+              return;
+            }
+            const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
+            const index = buttons.indexOf(e.target as HTMLButtonElement);
+            if (e.key === "ArrowRight" && (e.target as HTMLElement).closest("[data-forward]")) {
+              e.preventDefault();
+              buttons[index]?.click();
+              return;
+            }
+            if (["Home", "End", "ArrowUp", "ArrowDown"].includes(e.key)) {
+              e.preventDefault();
+              buttons[
+                e.key === "Home"
+                  ? 0
+                  : e.key === "End"
+                    ? buttons.length - 1
+                    : (index + (e.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length
+              ]?.focus();
+            }
+          }}
+        >
+          <div key={section} className="system-view">
+            {section ? (
+              <>
+                <button
+                  type="button"
+                  className="system-back"
+                  aria-label="Back to System"
+                  onClick={() => navigate("", !window.matchMedia("(pointer: coarse)").matches)}
+                >
+                  <CaretLeftIcon />
+                  {section}
+                </button>
+                <div className={dividerClassName} />
+              </>
+            ) : (
+              <>
+                {onPage &&
+                  (
+                    [
+                      ["dashboard", "calendar", "goals"],
+                      ["new", "browse", "today"],
+                    ] as const
+                  ).map((group) => (
+                    <div key={group[0]}>
+                      {group.map((key) => {
+                        const Icon = {
+                          dashboard: ChartBarIcon,
+                          calendar: CalendarBlankIcon,
+                          goals: TargetIcon,
+                          new: PlusIcon,
+                          browse: FilesIcon,
+                          today: CalendarCheckIcon,
+                        }[key];
+                        return (
+                          <ActionMenuRow
+                            key={key}
+                            label={key === "goals" ? "Goals" : pageCommands[key]}
+                            onClick={() => {
+                              setMenuOpen(false);
+                              onPage(key);
+                            }}
+                          >
+                            <Icon size={17} opacity={0.62} />
+                          </ActionMenuRow>
+                        );
+                      })}
+                      <div className={dividerClassName} />
+                    </div>
+                  ))}
+                {sections.map((name) => (
+                  <div key={name} data-forward={name}>
+                    <ActionMenuRow
+                      label={name}
+                      onClick={() => navigate(name, !window.matchMedia("(pointer: coarse)").matches)}
+                    >
+                      <CaretRightIcon size={14} opacity={0.6} />
+                    </ActionMenuRow>
+                  </div>
+                ))}
+                {onToggleFloat ? (
+                  <ActionMenuRow
+                    label={isFloating ? "Floating" : "Float"}
+                    pressed={isFloating}
+                    onClick={toggleFloat}
+                    icon={<PictureInPictureIcon className="size-5" weight={isFloating ? "fill" : "regular"} />}
+                  />
+                ) : null}
+              </>
+            )}
+            {section === sections[0] && (
+              <>
+                {onPage && (
+                  <ActionMenuRow
+                    label={pageCommands.unfinished}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onPage("unfinished");
+                    }}
+                  >
+                    <CaretRightIcon />
+                  </ActionMenuRow>
+                )}
+                <StaticMenuRow label="Characters">
+                  <ValuePill>{charCount > 0 ? charCount.toLocaleString() : 0}</ValuePill>
+                </StaticMenuRow>
+                <StaticMenuRow label="Words">
+                  <ValuePill>{wordCount > 0 ? wordCount.toLocaleString() : 0}</ValuePill>
+                </StaticMenuRow>
+                <ActionMenuRow
+                  label="Closed today"
+                  onClick={() => openTaskSnapshotModal(0)}
+                  icon={
+                    <CheckCircleIcon
+                      className={cx("size-5", todayCompletedTasks > 0 && "text-green-600 dark:text-green-400")}
+                      weight="regular"
+                    />
+                  }
+                >
+                  <ValuePill>{todayCompletedTasks > 0 ? todayCompletedTasks : 0}</ValuePill>
+                </ActionMenuRow>
+                <ActionMenuRow label="Snapshots" onClick={() => openTaskSnapshotModal(1)}>
+                  <ValuePill>{snapshotCount > 0 ? snapshotCount : 0}</ValuePill>
+                </ActionMenuRow>
+
+                <div className={dividerClassName} />
+              </>
+            )}
+            {section === sections[1] && (
+              <>
+                {" "}
+                <StaticMenuRow label="Theme">
+                  <SegmentedControl
+                    ariaLabel="Theme"
+                    value={theme}
+                    options={themeOptions}
+                    onChange={(next) => {
+                      setTheme(next);
+                      restoreEditorFocusSoon();
+                    }}
+                  />
+                </StaticMenuRow>
+                <StaticMenuRow label="Paper">
+                  <SegmentedControl
+                    ariaLabel="Paper"
+                    value={paperMode}
+                    options={paperOptions}
+                    onChange={(next) => {
+                      setPaperMode(next);
+                      restoreEditorFocusSoon();
+                    }}
+                    variant="text"
+                  />
+                </StaticMenuRow>
+                <StaticMenuRow label="Width">
+                  <SegmentedControl
+                    ariaLabel="Editor width"
+                    value={editorWidth}
+                    options={widthOptions}
+                    onChange={(next) => {
+                      next === "normal" ? setNormalWidth() : setWideWidth();
+                      restoreEditorFocusSoon();
+                    }}
+                  />
+                </StaticMenuRow>
+                <ActionMenuRow
+                  label="Font"
+                  onClick={cycleFont}
+                  icon={<TextAaIcon className="size-5" weight="regular" />}
+                >
+                  <ValuePill>{currentFontDisplayValue}</ValuePill>
+                </ActionMenuRow>
+                <StaticMenuRow label="Cursor">
+                  <CursorColorControl
+                    value={cursorColor}
+                    isDarkMode={isDarkMode}
+                    onChange={(next) => {
+                      setCursorColor(next);
+                      restoreEditorFocusSoon();
+                    }}
+                  />
+                </StaticMenuRow>
+              </>
+            )}
+            {section === sections[2] && (
+              <>
+                {" "}
+                <StaticMenuRow label="Focus">
+                  <SegmentedControl
+                    ariaLabel="Focus mode"
+                    value={focusMode}
+                    options={focusModeOptions}
+                    onChange={(next) => {
+                      setFocusMode(next);
+                      restoreEditorFocusSoon();
+                    }}
+                    variant="text"
+                  />
+                </StaticMenuRow>
+                <StaticMenuRow label="Editor">
+                  <SegmentedControl
+                    ariaLabel="Editor mode"
+                    value={editorMode}
+                    options={editorOptions}
+                    onChange={(next) => {
+                      if (next === editorMode) return;
+                      next === "single" ? setSingleMode() : setMultiMode();
+                      restoreEditorFocusSoon();
+                    }}
+                    variant="text"
+                  />
+                </StaticMenuRow>
+                <div className={dividerClassName} />
+                <StaticMenuRow label="Task flush">
+                  <SegmentedControl
+                    ariaLabel="Task flush"
+                    value={taskAutoFlushMode}
+                    options={taskFlushOptions}
+                    onChange={(next) => {
+                      setTaskAutoFlushMode(next);
+                      restoreEditorFocusSoon();
+                    }}
+                    variant="text"
+                  />
+                </StaticMenuRow>
+              </>
+            )}
+            {section === sections[3] && <Account />}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+};

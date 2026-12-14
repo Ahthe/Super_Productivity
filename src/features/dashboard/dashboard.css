@@ -1,0 +1,221 @@
+.dashboard {
+  --background: #fafbf9;
+  --foreground: #192422;
+  --muted-foreground: #596562;
+  --card: #fff;
+  --hover: color-mix(in srgb, var(--foreground) 6%, transparent);
+  color: var(--foreground);
+  background: var(--background);
+  margin: 0;
+  width: 100%;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  overflow: auto;
+  font:
+    14px / 1.45 system-ui,
+    sans-serif;
+  overscroll-behavior: contain;
+}
+.dark .dashboard {
+  --background: #0e1115;
+  --foreground: #f3f5f4;
+  --muted-foreground: #adb7b6;
+  --card: #17191b;
+  color-scheme: dark;
+}
+.dashboard main {
+  max-width: 928px;
+  padding: clamp(16px, 4vh, 48px) 16px 48px;
+  margin: auto;
+}
+.dashboard main > header,
+.dashboard nav,
+.dash-selection,
+.dash-selection div,
+.dashboard main > header button,
+.dashboard nav button,
+.as-history,
+.dash-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dashboard main > header h1 {
+  margin-right: auto;
+  font-size: 23px;
+  font-weight: 560;
+  letter-spacing: -0.04em;
+}
+.dashboard main > header button:focus-visible {
+  outline: 2px solid var(--muted-foreground);
+  outline-offset: -3px;
+}
+.dashboard .as-coral > div:nth-child(2) > div {
+  min-width: 0;
+}
+.dashboard .as-root .as-hc:focus-visible {
+  outline-offset: 1px;
+}
+.dashboard main > header button,
+.dashboard nav button,
+.dash-selection button,
+.dash-selection select,
+.as-history button {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 12px;
+  border-radius: 12px;
+  font-weight: 500;
+  justify-content: center;
+  transition: background 0.16s;
+}
+.dashboard main > header button,
+.dashboard nav button,
+.dash-selection button,
+.as-history button {
+  color: var(--muted-foreground);
+}
+.dashboard main > header svg {
+  width: 19px;
+  height: 19px;
+}
+.dashboard main > header button:first-child {
+  margin-left: -10px;
+}
+.dashboard main > header button:last-child {
+  margin-right: -8px;
+}
+.dashboard nav {
+  margin: 12px 0 18px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  gap: 3px;
+}
+.dashboard nav button {
+  white-space: nowrap;
+}
+.dashboard kbd {
+  font: 12px system-ui;
+  opacity: 0.8;
+  border: 1px solid color-mix(in srgb, currentColor 28%, transparent);
+  padding: 0 5px;
+  border-radius: 5px;
+}
+.dashboard main > header button:hover,
+.dashboard nav button:hover,
+.dash-selection button:hover,
+.as-history button:hover,
+.dash-selection select {
+  background: var(--hover);
+}
+.dashboard nav button[aria-pressed="true"],
+.dash-selection button[aria-pressed="true"] {
+  color: var(--background);
+  background: var(--foreground);
+}
+.dash-selection {
+  margin: -6px 0 12px;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.dash-selection strong,
+.dash-selection select {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.dash-selection select {
+  padding-right: 8px;
+}
+.dash-selection option {
+  color: var(--foreground);
+  background: var(--card);
+}
+.dash-selection small {
+  margin-left: auto;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+.dashboard .as-root {
+  overflow-wrap: anywhere;
+}
+.dashboard .as-root.dark {
+  --as-coral-tile: #214e3e;
+  --as-deep: #1d2a30;
+  --as-panel: #15181a;
+  --as-coral: #59b795 !important;
+  --as-on-deep-muted: #b3c4c6;
+}
+.dashboard .as-coral > div:first-child > span:last-child {
+  white-space: nowrap;
+}
+.dashboard .as-history {
+  justify-content: end;
+  height: 28px;
+  margin: 6px 0 -10px;
+  gap: 0;
+}
+.as-history button:disabled {
+  opacity: 0.25;
+  cursor: default;
+}
+.as-history button svg {
+  margin: auto;
+}
+.dashboard .as-hc {
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+.dash-entry {
+  padding: 10px 4px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.dash-entry span {
+  flex: 1;
+}
+.dash-entry button {
+  font-size: 12px;
+  color: var(--muted);
+}
+@media (max-width: 560px) {
+  .dashboard main {
+    padding: 12px 9px 36px;
+  }
+  .dashboard nav {
+    margin: 8px 0 16px;
+  }
+  .dashboard .as-root {
+    padding: 8px;
+    border-radius: 25px;
+  }
+  .dashboard .as-coral,
+  .dashboard .as-navy {
+    padding: 16px;
+  }
+  .dashboard .as-coral button {
+    padding: 0 14px;
+  }
+  .dashboard [data-ring] {
+    width: 84px;
+  }
+  .dashboard .as-coral small {
+    font-size: 10px;
+  }
+  .dashboard .as-root dl {
+    gap: 12px;
+  }
+  .dashboard .as-root dt {
+    font-size: 11px;
+  }
+  .dashboard .as-root dd {
+    font-size: 14px;
+  }
+  .dash-selection small {
+    margin-left: 4px;
+  }
+  .dashboard .as-hc {
+    border-radius: 3px;
+  }
+}

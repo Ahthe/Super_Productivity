@@ -1,0 +1,278 @@
+@import url("https://fonts.googleapis.com/css2?family=Noto+Sans+JP&display=swap");
+@import "tailwindcss";
+@config "../tailwind.config.js";
+
+/* Defined in CSS (not tailwind.config.js) so Biome's useTailwindSortedClasses knows these colors. */
+@theme {
+  --color-primary: #333333;
+  --color-primary-50: #ffffff;
+  --color-primary-100: #f5f5f5;
+  --color-primary-200: #e0e0e0;
+  --color-primary-300: #cccccc;
+  --color-primary-400: #999999;
+  --color-primary-500: #666666;
+  --color-primary-600: #333333;
+  --color-primary-700: #1f1f1f;
+  --color-primary-800: #111111;
+  --color-primary-900: #000000;
+}
+
+@layer base {
+  button,
+  [role="button"] {
+    /* I think using pointer is better for accessibility */
+    cursor: pointer;
+  }
+}
+
+/* WCAG 2.3.3 — collapse animations for users who prefer reduced motion. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    /* biome-ignore-start lint/complexity/noImportantStyles: a11y override must beat library/inline styles */
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+    /* biome-ignore-end lint/complexity/noImportantStyles: a11y override must beat library/inline styles */
+  }
+}
+
+body {
+  font-family: "Inter", "Noto Sans JP", sans-serif;
+}
+
+.toc-container {
+  position: sticky;
+  top: 1rem;
+  max-height: calc(100vh - 8rem);
+  width: 100%;
+  font-size: 0.875rem;
+  background-color: transparent;
+  border-radius: 0.375rem;
+  padding: 0.5rem;
+}
+
+@media (max-width: 768px) {
+  .toc-container {
+    height: 100%;
+    border-radius: 0;
+    margin-left: 0;
+    padding-top: 2rem;
+  }
+}
+
+/*
+ * The colour of the sheet the editor writes on. Graph and dots rulings are
+ * painted by the editor itself (src/features/editor/codemirror/paper-background.ts)
+ * so they can line up with the text; only the colour belongs to the page.
+ */
+.bg-paper {
+  background-color: #fff;
+}
+
+.dark .bg-paper {
+  background-color: #0d1117;
+}
+
+/* Dots for the landing page, which has no text to align to (Light Mode) */
+.bg-dots-paper {
+  background-image: radial-gradient(rgba(210, 210, 210, 0.5) 1px, transparent 1px);
+  background-size: 24px 24px;
+  background-color: #fff;
+}
+
+/* Dots for the landing page (Dark Mode) */
+.dark .bg-dots-paper {
+  background-image: radial-gradient(rgba(80, 80, 80, 0.5) 1px, transparent 1px);
+  background-size: 16px 16px;
+  background-color: #0d1117;
+}
+
+.cm-task-hover {
+  cursor: pointer;
+  background-color: rgba(128, 128, 128, 0.1);
+}
+
+/* Dark mode hover style */
+.dark .cm-task-hover {
+  background-color: rgba(255, 255, 255, 0.1);
+}
+
+/* URL Tooltip styles for CodeMirror */
+.cm-tooltip {
+  background-color: white;
+  border: none;
+  outline: none;
+  border-radius: 0.375rem;
+  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
+  padding: 6px 8px;
+  font-size: 12px;
+  animation: tooltip-show 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  line-height: 1;
+  align-items: center;
+  transform-origin: center bottom;
+}
+
+.dark .cm-tooltip {
+  background-color: oklch(0.205 0 0);
+  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.3);
+}
+
+@keyframes tooltip-show {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.sp-paper-label {
+  border-radius: 5px;
+  font:
+    550 0.86em / 1.5 system-ui,
+    sans-serif;
+  color: #126850;
+  background: #20967214;
+  padding: 2px 6px;
+  cursor: text;
+  white-space: nowrap;
+}
+.dark .sp-paper-label {
+  color: #91d9bf;
+  background: #52be991c;
+}
+.sp-paper-time {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+.sp-paper-label.sp-paper-goal {
+  background: transparent;
+  padding: 0;
+  font-size: 1em;
+  letter-spacing: -0.02em;
+}
+.cosmos-menu-panel {
+  scrollbar-width: none;
+  overscroll-behavior-y: contain;
+  animation: cosmos-menu-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  transform-origin: left bottom;
+}
+
+.cosmos-menu-panel::-webkit-scrollbar {
+  display: none;
+}
+.cosmos-menu-panel {
+  border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+  overscroll-behavior: contain;
+}
+.system-view button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
+}
+.system-back {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 12px;
+  font-weight: 600;
+  width: 100%;
+  border-radius: 8px;
+}
+.system-back:hover {
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}
+.system-storage {
+  padding: 12px;
+  line-height: 1.6;
+}
+.system-storage p {
+  opacity: 0.72;
+  margin-top: 6px;
+}
+@media (pointer: fine) {
+  .system-view button.min-h-11 {
+    min-height: 36px;
+  }
+}
+@media (pointer: coarse) {
+  .system-view button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .system-view span[title] {
+    height: auto;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .system-view {
+    animation: system-slide 145ms ease-out;
+  }
+}
+@keyframes system-slide {
+  from {
+    opacity: 0.4;
+    transform: translateX(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes cosmos-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@font-face {
+  font-family: "iA Writer Mono";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src:
+    url(https://cdn.jsdelivr.net/fontsource/fonts/ia-writer-mono@latest/latin-400-normal.woff2) format("woff2"),
+    url(https://cdn.jsdelivr.net/fontsource/fonts/ia-writer-mono@latest/latin-400-normal.woff) format("woff");
+}
+
+.system-storage :is(button, label, select) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 9px;
+  border-radius: 9px;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  font-size: 13px;
+  cursor: pointer;
+  position: relative;
+}
+.system-storage input[type="file"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.system-storage label:focus-within {
+  outline: 2px solid currentColor;
+}
+.system-storage button:disabled {
+  opacity: 0.5;
+}
+.system-storage select option {
+  background: var(--background);
+  color: var(--foreground);
+}

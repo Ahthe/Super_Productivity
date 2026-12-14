@@ -1,0 +1,106 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Progress · Super Productivity concept</title>
+<style>
+*{box-sizing:border-box}body{background:#fafaf7;color:#172829;font:15px system-ui;margin:0}main{max-width:680px;margin:auto;padding:4vh 16px}header,section,.line,.row{display:flex;align-items:center;justify-content:space-between;gap:8px}button,input,select{font:inherit;color:inherit;background:none;border:none;min-height:44px;cursor:pointer;border-radius:9px}button:hover,select:hover{background:#132b2410}small,footer{color:#586966;font-size:13px}h1{font:normal 36px Georgia,serif;margin:18px 0}section>div{padding:20px;background:#146f59;color:white;border-radius:16px;flex:1;min-width:0;height:132px;display:flex;flex-direction:column;justify-content:center}strong{font:normal 42px Georgia,serif}section>div+div{background:#0e1f25;position:relative}svg{width:68px;position:absolute;right:14px;top:32px}circle{transition:stroke-dashoffset .16s}#heat{display:grid;grid-auto-flow:column;grid-template-rows:repeat(7,1fr);gap:3px;margin:12px 0}i{aspect-ratio:1;background:#e2e9e4;border-radius:2px}#rows{margin:8px auto}.row{border-bottom:1px solid #dde5de;padding:0 6px}.row.active{background:#e7f3ec;border-radius:9px}.pick{flex:1;text-align:left;padding:10px 5px}.pick span{font-variant-numeric:tabular-nums;font-size:13px}.bar{margin-top:7px;background:#dce5df;height:3px}.bar div{background:#1fad85;height:100%;transition:width .16s}.plus{width:44px;font-size:21px}button[aria-pressed=true]{background:#e3eae4}form{margin-top:16px}input{width:100%;padding:10px;border:1px solid #bdcec5;cursor:text;background:white}#preview{color:#146f59;text-align:left}footer{margin-top:10px}#undo{color:#146f59}#amount{font-size:24px;margin:4px 0}#paper{padding-top:28px}textarea{background:none;border:0;width:100%;font:17px/2 Georgia,serif;height:32vh;resize:vertical}label{display:block;margin-bottom:6px} @media(max-width:540px){section>div{padding:12px;font-size:13px}svg{width:38px;right:6px;top:8px}#amount{font-size:20px}main{padding:12px}select,button,.pick span,small{font-size:12px}#heat{gap:2px}.pick small{display:block}.row{gap:0}#filters{gap:0}strong{font-size:34px}}@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<main>
+<header><small>Super Productivity</small><div><button type="button" id="day">Day</button> <button type="button" id="progress" aria-pressed="true">Progress</button></div></header>
+<div id="dashboard">
+<h1>Progress</h1>
+<section><div>All activity<strong>12</strong>days in a row</div>
+<div><span id="nameLabel"></span><b id="amount"></b><span id="left"></span>
+<svg viewBox="0 0 42 42" aria-hidden="true"><circle cx="21" cy="21" r="17" fill="none" stroke="#274147" stroke-width="4"/><circle id="arc" cx="21" cy="21" r="17" fill="none" stroke="#38d4a1" stroke-linecap="round" stroke-width="4" pathLength="100" stroke-dasharray="100" transform="rotate(-90 21 21)"/></svg></div></section>
+<div id="heat" role="img" aria-label="Sample activity for the last several weeks, ending in a twelve day streak"></div>
+<div class="line" id="filters"><div><button type="button" id="week">This week</button><button type="button" id="month">This month</button></div><select aria-label="Category" id="category"><option value="">All categories</option></select></div>
+<div id="rows"></div></div>
+<div hidden id="paper"><h1>Sunday, Dec 13</h1><textarea aria-label="Sample paper" spellcheck="false">- [ ] Walk after lunch
+- [ ] Review project notes
+
+Try the riverside path if it's dry.
+
+</textarea><button type="button" hidden id="inline"></button></div>
+<form><label for="entry">Quick log</label><input autocomplete="off" id="entry" placeholder="Try #walk 3500"><button type="submit" id="preview">Type a goal shortcut to preview a log</button></form>
+<div class="line"><small role="status" id="status"></small><button type="button" hidden id="undo">Undo</button></div>
+<footer><span id="hint"></span>Interactive concept · Sample data resets on reload</footer>
+</main>
+<script>
+const $=id=>document.getElementById(id),fmt=n=>n.toLocaleString('en-US')
+const goals=[
+['Walking','Gym','walk','steps',21000,35000,56000,140000],
+['Reading','Study','read','min',75,150,215,600],
+['Writing','Work','write','words',800,1000,1550,4000],
+['Practice','Faith','practice','sessions',4,7,10,30],
+['Calls','Family','call','calls',1,2,3,8],
+['Workouts','Gym','lift','sessions',2,3,5,12]]
+let selected=0,p=4,previous=null
+for(const category of new Set(goals.map(g=>g[1])))$('category').add(new Option(category))
+function draw(){
+const g=goals[selected],total=g[p],target=g[p+1],pct=Math.round(total/target*100)
+$('nameLabel').textContent=g[0]
+$('amount').textContent=fmt(total)+' '+g[3]
+$('left').textContent=pct+'% · '+fmt(Math.max(0,target-total))+' left'
+$('arc').style.strokeDashoffset=100-Math.min(100,pct)
+$('week').setAttribute('aria-pressed',p===4)
+$('month').setAttribute('aria-pressed',p===6)
+$('rows').replaceChildren()
+goals.forEach((a,i)=>{
+if($('category').value&&a[1]!==$('category').value)return
+const row=document.createElement('div')
+row.className='row'+(selected===i?' active':'')
+row.innerHTML='<button class="pick" aria-pressed="'+(selected===i)+'"><div class="line"><div>'+a[0]+' <small>'+a[1]+'</small></div><span>'+fmt(a[p])+' / '+fmt(a[p+1])+' '+a[3]+'</span></div><div class="bar"><div style="width:'+Math.min(100,100*a[p]/a[p+1])+'%"></div></div></button><button class="plus" aria-label="Log '+a[0]+'">+</button>'
+row.firstChild.onclick=()=>{selected=i;draw();document.querySelector('.active .pick').focus({preventScroll:true})}
+row.lastChild.onclick=()=>{selected=i;draw();$('entry').value='#'+a[2]+' ';$('entry').focus();parse()}
+$('rows').append(row)
+})
+}
+function heat(){
+let n=Math.min(40,Math.floor($('heat').clientWidth/14))*7
+$('heat').replaceChildren()
+for(let i=n-1;i>=0;i--){let c=document.createElement('i')
+c.style.background=['#e2e9e4','#b5e6d3','#73cead','#31a781','#146f59'][i<12?1+i%4:i===12?0:Math.floor(Math.abs(Math.sin(i*931))*19)%5]
+$('heat').append(c)}
+}
+function parse(){
+const m=/^#([a-z]+)\s+([1-9]\d{0,7})$/i.exec($('entry').value.trim())
+const g=m&&goals.find(a=>a[2]===m[1].toLowerCase())
+$('preview').disabled=!g
+$('preview').textContent=g?'Add '+fmt(+m[2])+' '+g[3]+' to '+g[1]+' → '+g[0]+' today':$('entry').value?'Use #walk, #read, #write, #practice, #call or #lift and a whole number':'Type a goal shortcut to preview a log'
+return g?[g,+m[2]]:null}
+$('entry').oninput=parse
+$('entry').onkeydown=e=>{if(e.key==='Escape'){$('entry').value='';parse()}}
+document.querySelector('form').onsubmit=e=>{
+e.preventDefault();const data=parse();if(!data)return
+const [g,n]=data;restored=null;previous=data;g[4]+=n;g[6]+=n;selected=goals.indexOf(g)
+$('category').value='';$('status').textContent=g[0]+' · Added '+fmt(n)+' '+g[3];$('undo').hidden=false;$('entry').value='';parse();draw()}
+$('undo').onclick=()=>{if(restored&&paper.value===restored.value){paper.setRangeText(restored.line,restored.start,restored.start,'end')}restored=null;const [g,n]=previous;g[4]-=n;g[6]-=n;$('undo').hidden=true;$('status').textContent='Entry removed';draw()}
+$('category').onchange=()=>{selected=Math.max(0,goals.findIndex(g=>g[1]===$('category').value));draw()}
+$('week').onclick=()=>{p=4;draw()};$('month').onclick=()=>{p=6;draw()}
+const paper=document.querySelector('textarea'),suggest=$('inline')
+let restored=null
+function inlinePreview(){
+const value=paper.value,at=paper.selectionStart,start=value.lastIndexOf('\n',at-1)+1
+const line=value.slice(start,at)
+$('entry').value=line
+const ok=parse()&&(!value[at]||value[at]==='\n')&&at===paper.selectionEnd
+suggest.hidden=!ok
+suggest.textContent=$('preview').textContent
+return ok?{start,at,line}:null
+}
+function commitLine(){
+const pos=inlinePreview();if(!pos)return
+document.querySelector('form').requestSubmit()
+paper.setRangeText('',pos.start,pos.at,'end')
+restored={...pos,value:paper.value};suggest.hidden=true;paper.focus()
+}
+paper.placeholder='Try #walk 3500'
+paper.oninput=inlinePreview
+paper.onclick=inlinePreview
+paper.onkeydown=e=>{
+if(e.key==='Escape')suggest.hidden=true
+if(e.key==='Enter'&&!e.isComposing&&!e.shiftKey&&!suggest.hidden&&inlinePreview()){e.preventDefault();commitLine()}
+}
+suggest.onclick=commitLine
+function show(day){$('hint').textContent=day?'Type #walk 3500 on a new line and press Enter. ':'';document.querySelector('form').hidden=day;$('entry').value='';parse();suggest.hidden=true;if(day){paper.focus();paper.selectionStart=paper.selectionEnd=paper.value.length}$('dashboard').hidden=day;$('paper').hidden=!day;$('day').setAttribute('aria-pressed',day);$('progress').setAttribute('aria-pressed',!day);if(!day)heat();else{paper.focus();paper.selectionStart=paper.selectionEnd=paper.value.length}}
+$('day').onclick=()=>show(true);$('progress').onclick=()=>show(false)
+window.onresize=heat;draw();heat();parse()
+</script></html>
