@@ -4,7 +4,6 @@ import { useEffect, useId, useRef, useState } from "react";
 import { setFocusIntent } from "../../utils/focus-policy";
 import { authStateAtom, completePasswordRecovery, initAuth, MIN_PASSWORD_LENGTH } from "./auth";
 import { AuthDialog, type AuthDialogMode, type OpenAuthDialogDetail } from "./auth-dialog";
-import { ConflictDialog } from "./conflict-dialog";
 import { getSyncEngine } from "./engine";
 import { openCloudWorkspaceForAccount } from "./migration";
 import { accountIdFromScope, getAccountWorkspaceMeta, guest, scope } from "./scope";
@@ -121,7 +120,6 @@ function RecoveryDialog() {
  */
 export function SyncCoordinator() {
   const auth = useAtomValue(authStateAtom);
-  const [conflictsOpen, setConflictsOpen] = useState(false);
   const [authDialog, setAuthDialog] = useState<{ mode: AuthDialogMode; heading?: string } | null>(null);
 
   useEffect(() => {
@@ -129,7 +127,6 @@ export function SyncCoordinator() {
   }, []);
 
   useEffect(() => {
-    const onOpenConflicts = () => setConflictsOpen(true);
     const onOpenAuth = (event: Event) => {
       const detail = (event as CustomEvent<OpenAuthDialogDetail>).detail;
       setAuthDialog({
@@ -137,10 +134,8 @@ export function SyncCoordinator() {
         heading: detail?.heading,
       });
     };
-    window.addEventListener("sp-open-conflicts", onOpenConflicts);
     window.addEventListener("sp-open-auth", onOpenAuth);
     return () => {
-      window.removeEventListener("sp-open-conflicts", onOpenConflicts);
       window.removeEventListener("sp-open-auth", onOpenAuth);
     };
   }, []);
@@ -185,7 +180,6 @@ export function SyncCoordinator() {
           close={() => setAuthDialog(null)}
         />
       )}
-      {conflictsOpen && <ConflictDialog close={() => setConflictsOpen(false)} />}
     </>
   );
 }

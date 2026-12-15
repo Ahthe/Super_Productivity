@@ -301,17 +301,20 @@ const CursorMotionPreview = ({
         const len = Math.abs(dx);
         caret.animate(
           [
-            { transform: `translate3d(${from}px, 0, 0) scaleX(1)` },
-            { transform: `translate3d(${from + dx * 0.55}px, 0, 0) scaleX(2.1)`, offset: 0.35 },
-            { transform: `translate3d(${to}px, 0, 0) scaleX(1)` },
+            { opacity: 0, offset: 0 },
+            { opacity: 0, offset: 0.78 },
+            { opacity: 1, offset: 1 },
           ],
-          { duration: 75, easing: "cubic-bezier(0.34, 1.26, 0.84, 1)" },
+          { duration: 75, easing: "linear" },
         );
         streak.style.width = `${len}px`;
         streak.animate(
           [
-            { transform: `translate3d(${from + dx * 0.45}px, 0, 0) rotate(${angle}deg) scaleX(0.75)`, opacity: 0.62 },
-            { transform: `translate3d(${to}px, 0, 0) rotate(${angle}deg) scaleX(0.08)`, opacity: 0 },
+            { transform: `translate3d(${from}px, 0, 0) rotate(${angle}deg)`, opacity: 0, offset: 0 },
+            { opacity: 0.75, offset: 0.08 },
+            { opacity: 0.6, offset: 0.8 },
+            { transform: `translate3d(${to}px, 0, 0) rotate(${angle}deg)`, opacity: 0.55, offset: 0.9 },
+            { transform: `translate3d(${to}px, 0, 0) rotate(${angle}deg)`, opacity: 0, offset: 1 },
           ],
           { duration: 75, easing: "cubic-bezier(0.34, 1.26, 0.84, 1)" },
         );

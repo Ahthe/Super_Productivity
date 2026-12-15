@@ -1,5 +1,6 @@
+import { getDefaultStore } from "jotai";
 import { afterEach, describe, expect, it } from "vitest";
-import type { Document } from "../../utils/atoms/multi-document";
+import { documentsAtom, type Document } from "../../utils/atoms/multi-document";
 import { openPages, persistWorkspacePages } from "../pages/repository";
 import { SyncEngine } from "./engine";
 import { createSyncStore, entityKeyOf, type OutboxOperation } from "./outbox";
@@ -269,11 +270,88 @@ describe("Phase 6.6B & 6.6C — Invisible sync scheduler, automatic reconciliati
     await eng.syncNow();
     await eng.syncNow();
 
-    // ZERO manual conflicts created, and server now holds BOTH edits merged cleanly!
+    // ZERO manual conflicts created, and BOTH server AND laptop local state hold BOTH edits merged cleanly!
     expect(await syncStore.getConflicts()).toHaveLength(0);
     expect(server.entities.get("document:doc-merge")?.payload.content).toBe(
       "- Buy milk\n- Finish reading book\n- Go to gym",
     );
+    const localAfter = getDefaultStore()
+      .get(documentsAtom)
+      .find((d) => d.id === "doc-merge");
+    expect(localAfter?.content).toBe("- Buy milk\n- Finish reading book\n- Go to gym");
+    expect((await syncStore.getRevisions())["document:doc-merge"]).toBe(3);
+  });
+
+  it("P0 regression: offline laptop edit + online phone edit never rolls back laptop on reconnect, and legacy SyncDB conflicts are auto-drained", async () => {
+    const { ownerId, workspaceId } = alloc();
+    const server = new MultiDeviceServer();
+    const syncStore = createSyncStore(workspaceId);
+    await seedOrder(workspaceId);
+
+    // 1. Seed a legacy Phase 6.5.2 manual SyncConflict record in IndexedDB
+    await syncStore.putConflict({
+      id: "legacy-conflict-1",
+      entityType: "document",
+      entityId: "doc-legacy",
+      kind: "edit_conflict",
+      detectedAt: new Date().toISOString(),
+      localPayload: { id: "doc-legacy", title: "Old", content: "Legacy local text", lastModified: Date.now() },
+      remotePayload: { id: "doc-legacy", title: "Old", content: "Legacy remote text", lastModified: Date.now() },
+      localRevision: 3,
+      remoteRevision: 4,
+    });
+    expect(await syncStore.getConflicts()).toHaveLength(1);
+
+    // 2. Shared single-line base doc synced at rev 1
+    const baseDoc = makeDoc({ id: "doc-p0", content: "Today:" });
+    await persistWorkspacePages([], [baseDoc], [], [], { workspaceId });
+    const eng = new SyncEngine({ syncStore, transport: server.transport(), deviceId: "dev-laptop", workspaceId });
+    engines.push(eng);
+    await eng.start(ownerId);
+
+    // Legacy conflict is drained automatically on startup!
+    expect(await syncStore.getConflicts()).toHaveLength(0);
+
+    // 3. Laptop goes offline (pause/local edit) and appends text on the same line
+    const laptopDoc = makeDoc({ id: "doc-p0", content: "Today: laptop offline words" });
+    await persistWorkspacePages([baseDoc], [laptopDoc], [], [], { workspaceId });
+
+    // 4. Phone is online and appends text on the same line -> advances server to rev 2
+    await server.transport().pushBatch("dev-phone", [
+      {
+        operationId: "phone-p0-op",
+        ownerId,
+        deviceId: "dev-phone",
+        entityType: "document",
+        entityId: "doc-p0",
+        entityKey: "document:doc-p0",
+        action: "upsert",
+        baseRevision: 1,
+        payload: { id: "doc-p0", content: "Today: phone online words", lastModified: Date.now() },
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        attempts: 0,
+        nextRetryAt: 0,
+      },
+    ]);
+
+    // 5. Laptop reconnects and runs multiple sync cycles (including stale-pull verification!)
+    await eng.syncNow();
+    await eng.syncNow();
+    await eng.syncNow();
+
+    const serverText = String(server.entities.get("document:doc-p0")?.payload.content ?? "");
+    const laptopLocalText =
+      getDefaultStore()
+        .get(documentsAtom)
+        .find((d) => d.id === "doc-p0")?.content ?? "";
+
+    // BOTH Laptop AND Server (Phone) MUST contain BOTH Laptop's offline words AND Phone's online words!
+    expect(serverText).toContain("laptop offline words");
+    expect(serverText).toContain("phone online words");
+    expect(laptopLocalText).toBe(serverText);
+    expect((await syncStore.getRevisions())["document:doc-p0"]).toBe(3);
+    expect(await syncStore.getConflicts()).toHaveLength(0);
   });
 
   it("TEST 05 & TEST 18: overlapping edits converge deterministically without conflict markers and save alternate in Recovery History", async () => {

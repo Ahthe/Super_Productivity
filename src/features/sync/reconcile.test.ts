@@ -58,6 +58,32 @@ describe("Phase 6.6C — Automatic three-way document & structured reconciliatio
     expect(fromLaptop.merged).toContain("- Walk dog");
   });
 
+  it("Case 4c: both devices writing offline on an empty page preserves both texts cleanly", () => {
+    const fromLaptop = reconcileDocumentText("", "Laptop offline note", "Phone online note");
+    const fromPhone = reconcileDocumentText("", "Phone online note", "Laptop offline note");
+
+    expect(fromLaptop.kind).toBe("merged_clean");
+    expect(fromPhone.kind).toBe("merged_clean");
+    expect(fromLaptop.merged).toBe(fromPhone.merged);
+    expect(fromLaptop.merged).toContain("Laptop offline note");
+    expect(fromLaptop.merged).toContain("Phone online note");
+  });
+
+  it("Case 4d: non-overlapping intra-line edits and dual-append on the same line merge cleanly", () => {
+    const prefixSuffix = reconcileDocumentText("Read book", "Read book today", "Finish Read book");
+    expect(prefixSuffix).toEqual({
+      kind: "merged_clean",
+      merged: "Finish Read book today",
+    });
+
+    const dualAppendA = reconcileDocumentText("Notes:", "Notes: laptop item", "Notes: phone item");
+    const dualAppendB = reconcileDocumentText("Notes:", "Notes: phone item", "Notes: laptop item");
+    expect(dualAppendA.kind).toBe("merged_clean");
+    expect(dualAppendA.merged).toBe(dualAppendB.merged);
+    expect(dualAppendA.merged).toContain("laptop item");
+    expect(dualAppendA.merged).toContain("phone item");
+  });
+
   it("Case 5: overlapping same-line edits converge deterministically across devices and return alternate for Recovery History", () => {
     const base = "- Plan trip to Paris";
     const laptop = "- Plan trip to Tokyo";

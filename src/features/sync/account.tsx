@@ -39,9 +39,6 @@ function resolveRawStatus(
   if (saveStatus === "error") {
     return { dot: "conflict", label: "Changes saved locally. Sync needs attention." };
   }
-  if (syncState.status === "conflict" || syncState.conflictCount > 0) {
-    return { dot: "conflict", label: "Changes saved locally. Sync needs attention." };
-  }
   if (syncState.status === "offline") {
     return { dot: "offline", label: "Saved on this device" };
   }
@@ -274,19 +271,6 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
 
             {inOwnAccountWorkspace ? (
               <>
-                {syncState.conflictCount > 0 && (
-                  <button
-                    type="button"
-                    className="sp-sync-primary"
-                    onClick={() => {
-                      onCloseMenu?.();
-                      window.dispatchEvent(new Event("sp-open-conflicts"));
-                    }}
-                  >
-                    Review changes ({syncState.conflictCount})
-                  </button>
-                )}
-
                 {confirmSignOut ? (
                   <div className="sp-sync-notice">
                     <p>

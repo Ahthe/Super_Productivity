@@ -234,3 +234,24 @@ Captured against production `dist/` via Chromium headless (2× DPR):
 ## 20. Data Integrity Confirmation
 
 Confirmed: Zero personal notes, zero production browser profiles, and zero live Supabase records were accessed, modified, or deleted during Phase 6.6 development or testing.
+
+---
+
+## 21. Addendum — Real-Device Physical Test Remediation (P0 Stale-Pull Rollback, Legacy Conflicts, 1:1 Ninja Cursor)
+
+Following immediate physical laptop-to-phone testing by the owner, three additional root causes were diagnosed, fixed, and regression-tested:
+
+1. **P0 Stale Pull Rolling Back Laptop After Offline Reconnect (`src/features/sync/engine.ts`, `src/features/sync/reconcile.ts`)**:
+   - **Root cause**: `runSyncCycle()` pushed merged `rev N+2` before pulling `cursor`, leaving the phone's older `rev N+1` still ahead of `cursor`. `applyChanges()` lacked a monotonic `change.revision <= knownRev` check, so `rev N+1` overwrote Laptop's `rev N+2` while Laptop skipped its own `rev N+2` echo (`deviceId === this.deviceId`). Phone saw Laptop's text (`rev N+2`), while Laptop reverted to Phone's older `rev N+1`.
+   - **Fix**:
+     - Added strict monotonic revision guard (`change.revision <= revisions[key]` → skip) in `applyChanges()`.
+     - Reordered `runSyncCycle()` to pull incremental changes **before** pushing outbox batches so offline edits reconcile against remote revisions before uploading (cutting redundant pull calls in half as well).
+     - Added an unacknowledged-local-diff guard (`existingLocal.content !== docBases[id]` → 3-way reconcile instead of blind overwrite).
+     - Enhanced `reconcileDocumentText()` to treat blank base (`""`) as empty line array `[]` and merge non-overlapping intra-line edits & dual end-of-line appends cleanly.
+2. **Stale `"Review changes"` Button Persisting From Pre-6.6 IndexedDB Conflicts (`engine.ts`, `account.tsx`, `sync-coordinator.tsx`)**:
+   - **Root cause**: Legacy Phase 6.5.2 `SyncConflict` entries remained in `SyncDB.conflicts`, and `account.tsx` still rendered `"Review changes"` whenever `conflictCount > 0`.
+   - **Fix**: Added `drainLegacyConflicts()` in `SyncEngine` to automatically reconcile and clear legacy `SyncDB.conflicts` on startup/cycle, and removed the `"Review changes"` button and `ConflictDialog` mount completely.
+3. **1:1 Obsidian Ninja Cursor Visual Fidelity (`cursor-layer.ts`, `use-editor-theme.ts`, `system-menu.tsx`)**:
+   - **Root cause**: Compared against the owner's Obsidian recording (`Recording 2026-12-14 231852.mp4`) and `ninja-cursor` v0.0.14 `styles.css`, our prior version omitted the 8px solid flyer block (`.x-cursor`) and capped streak length at 180px at faint 0.18 opacity.
+   - **Fix**: Implemented the exact `.sp-ninja-flyer` (8px solid block, `0%→0 / 4%→1 / 80%→0.95 / 90%→0.9 / 100%→0` over `75ms cubic-bezier(0.34, 1.26, 0.84, 1)`) carrying the full-distance child `.sp-cursor-streak` (`opacity: 0.5`, `transform-origin: 4px center`, `linear-gradient(to right, caretColor, transparent)`, jump limit `1400px`), yielding resting 2px caret opacity during flight for zero double-cursor.
+- **Re-verification**: `tsc --noEmit` (0 errors), `pnpm lint` (0 errors), `vitest` (**240/240 passed**, including new P0 rollback + legacy conflict drain tests), `pnpm build` (passed), and full Playwright E2E (**74/74 passed**).

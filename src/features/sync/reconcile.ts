@@ -146,6 +146,76 @@ function tryMergeSingleTaskLine(baseLine: string, localLine: string, remoteLine:
 }
 
 /**
+ * Safely merges two edits to the same single line when they touch non-overlapping
+ * character regions (e.g. one side edits the prefix and the other edits the suffix),
+ * or when both sides purely appended distinct text at the end of the line.
+ */
+function tryMergeSingleLineNonOverlapping(
+  baseLine: string,
+  localLine: string,
+  remoteLine: string,
+): string | null {
+  const taskMerged = tryMergeSingleTaskLine(baseLine, localLine, remoteLine);
+  if (taskMerged !== null) return taskMerged;
+
+  const findEditSpan = (base: string, target: string) => {
+    let start = 0;
+    const minLen = Math.min(base.length, target.length);
+    while (start < minLen && base[start] === target[start]) start++;
+    let baseEnd = base.length;
+    let targetEnd = target.length;
+    while (baseEnd > start && targetEnd > start && base[baseEnd - 1] === target[targetEnd - 1]) {
+      baseEnd--;
+      targetEnd--;
+    }
+    return { start, end: baseEnd, insert: target.slice(start, targetEnd) };
+  };
+
+  const le = findEditSpan(baseLine, localLine);
+  const re = findEditSpan(baseLine, remoteLine);
+
+  // Local edited strictly before remote
+  if (le.end <= re.start && !(le.start === le.end && re.start === re.end && le.start === re.start)) {
+    return (
+      baseLine.slice(0, le.start) +
+      le.insert +
+      baseLine.slice(le.end, re.start) +
+      re.insert +
+      baseLine.slice(re.end)
+    );
+  }
+  // Remote edited strictly before local
+  if (re.end <= le.start && !(le.start === le.end && re.start === re.end && le.start === re.start)) {
+    return (
+      baseLine.slice(0, re.start) +
+      re.insert +
+      baseLine.slice(re.end, le.start) +
+      le.insert +
+      baseLine.slice(le.end)
+    );
+  }
+  // Both devices purely appended different text to the end of the same line while offline
+  if (
+    le.start === baseLine.length &&
+    le.end === baseLine.length &&
+    re.start === baseLine.length &&
+    re.end === baseLine.length &&
+    le.insert.length > 0 &&
+    re.insert.length > 0
+  ) {
+    const first = le.insert <= re.insert ? le.insert : re.insert;
+    const second = first === le.insert ? re.insert : le.insert;
+    const needsSpace =
+      first.length > 0 &&
+      second.length > 0 &&
+      !/\s$/.test(first) &&
+      !/^\s/.test(second);
+    return `${baseLine}${first}${needsSpace ? " " : ""}${second}`;
+  }
+  return null;
+}
+
+/**
  * Deterministic canonical tie-breaker for truly conflicting overlapping edits so every
  * device independently converges to the exact same canonical document without clock skew.
  */
@@ -210,9 +280,9 @@ export function reconcileDocumentText(base: string | null, local: string, remote
     return { kind: "merged_with_recovery", merged: canonical, alternate, reason: "overlapping_edit" };
   }
 
-  const baseLines = base.split("\n");
-  const localLines = local.split("\n");
-  const remoteLines = remote.split("\n");
+  const baseLines = base === "" ? [] : base.split("\n");
+  const localLines = local === "" ? [] : local.split("\n");
+  const remoteLines = remote === "" ? [] : remote.split("\n");
 
   const localHunks = diffLineHunks(baseLines, localLines);
   const remoteHunks = diffLineHunks(baseLines, remoteLines);
@@ -323,14 +393,14 @@ export function reconcileDocumentText(base: string | null, local: string, remote
         localClusterLines.length === 1 &&
         remoteClusterLines.length === 1
       ) {
-        // Single-line overlap: check safe task checkbox + text merge first
-        const taskMerged = tryMergeSingleTaskLine(
+        // Single-line overlap: check safe task checkbox + text merge or non-overlapping intra-line merge
+        const lineMerged = tryMergeSingleLineNonOverlapping(
           baseLines[clusterStart],
           localClusterLines[0],
           remoteClusterLines[0],
         );
-        if (taskMerged !== null) {
-          out.push(taskMerged);
+        if (lineMerged !== null) {
+          out.push(lineMerged);
         } else {
           hadConflict = true;
           const { canonical } = pickDeterministicCanonical(

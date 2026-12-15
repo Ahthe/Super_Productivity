@@ -1009,6 +1009,33 @@ export class SyncEngine {
     toast(message, { duration: 6000 });
   }
 
+  /**
+   * Automatically reconciles and drains any legacy Phase 6.5.2 manual SyncConflict
+   * records left in IndexedDB so users never see stale "Review changes" prompts.
+   */
+  private async drainLegacyConflicts(): Promise<void> {
+    if (!this.ownerId) return;
+    const existing = await this.syncStore.getConflicts();
+    if (!existing.length) return;
+    for (const conflict of existing) {
+      try {
+        if (conflict.entityType === "document") {
+          await this.reconcileConflictingDocument({
+            entityId: conflict.entityId,
+            localPayload: conflict.localPayload,
+            remotePayload: conflict.remotePayload,
+            remoteRevision: conflict.remoteRevision || 1,
+            kind: conflict.kind,
+          });
+        }
+      } catch {
+        // Always clear malformed legacy conflict entries after best-effort recovery
+      }
+      await this.syncStore.deleteConflict(conflict.id);
+    }
+    getDefaultStore().set(syncConflictsAtom, []);
+  }
+
   private async runSyncCycle(gen: number): Promise<void> {
     if (gen !== this.sessionGeneration || !this.started || this.paused || !this.transport || !this.ownerId) return;
     if (!isOnline()) {
@@ -1020,9 +1047,11 @@ export class SyncEngine {
     await this.refreshState({ status: "syncing", lastError: null });
 
     try {
-      // 0. Always reconcile any committed IndexedDB changes before bootstrap/pull so remote
-      // updates can never overwrite locally persisted edits waiting for outbox recovery.
+      // 0. Always reconcile any committed IndexedDB changes and drain legacy conflict records
+      // before pulling/pushing so local edits are never overwritten or stuck in manual prompts.
       await this.reconcileDirtyLocalDocuments();
+      if (gen !== this.sessionGeneration) return;
+      await this.drainLegacyConflicts();
       if (gen !== this.sessionGeneration) return;
 
       const bootstrapped = await this.syncStore.isBootstrapped();
@@ -1034,12 +1063,13 @@ export class SyncEngine {
         await this.syncStore.setBootstrapped(true);
       }
 
-      // 1. Push bounded batches of ready outbox operations
-      await this.flushOutboxBatches(gen);
+      // 1. Pull incremental remote changes FIRST so any concurrent edits made while offline
+      // reconcile cleanly against pending outbox ops before we push, avoiding stale rollbacks.
+      await this.pullIncrementalChanges(gen);
       if (gen !== this.sessionGeneration) return;
 
-      // 2. Pull incremental remote changes since cursor
-      await this.pullIncrementalChanges(gen);
+      // 2. Push bounded batches of ready outbox operations (including any newly merged docs)
+      await this.flushOutboxBatches(gen);
       if (gen !== this.sessionGeneration) return;
 
       this.authRefreshAttempted = false;
@@ -1612,9 +1642,11 @@ export class SyncEngine {
 
   private async applyChanges(changes: PullChangeItem[]): Promise<void> {
     const store = getDefaultStore();
-    const [tombstones, dirtyMarkers] = await Promise.all([
+    const [revisions, tombstones, dirtyMarkers, docBases] = await Promise.all([
+      this.syncStore.getRevisions(),
       this.syncStore.getTombstones(),
       readDirtySyncMarkers(this.workspaceId),
+      this.syncStore.getDocumentBases(),
     ]);
 
     for (const change of changes) {
@@ -1624,6 +1656,13 @@ export class SyncEngine {
       }
 
       const key = entityKeyOf(change.entityType, change.entityId);
+      // CRITICAL INVARIANT: Never let an older/already-superseded remote revision roll back
+      // a newer revision we already reconciled and pushed!
+      const knownRev = revisions[key];
+      if (typeof knownRev === "number" && change.revision <= knownRev) {
+        continue;
+      }
+
       const tombstoneRev = tombstones[key];
       if (change.action === "upsert" && tombstoneRev && change.revision <= tombstoneRev) {
         // Never resurrect a deleted record from a stale change event
@@ -1644,6 +1683,8 @@ export class SyncEngine {
 
       if (change.action === "delete") {
         await this.syncStore.setTombstone(key, change.revision);
+        tombstones[key] = change.revision;
+        revisions[key] = change.revision;
         if (hasPending && change.entityType === "document") {
           const pendingOps = await this.syncStore.getPendingForEntity(key);
           const localPayload = await resolveLocalDocPayload(pendingOps);
@@ -1658,6 +1699,7 @@ export class SyncEngine {
         }
         if (change.entityType === "document") {
           await this.syncStore.deleteDocumentBase(change.entityId);
+          delete docBases[change.entityId];
         }
         await this.applyRemoteDeleteLocally(change.entityType, change.entityId);
         continue;
@@ -1677,6 +1719,7 @@ export class SyncEngine {
           remoteRevision: change.revision,
           kind: "edit_conflict",
         });
+        revisions[key] = change.revision;
         continue;
       }
       if (hasPending && change.entityType === "calendar_block" && this.ownerId) {
@@ -1686,6 +1729,7 @@ export class SyncEngine {
         const mergedBlock = mergeCalendarBlockRecords(localBlock, remoteBlock);
         await this.syncStore.removeOperationsForEntity(key);
         await this.syncStore.setRevision(key, change.revision);
+        revisions[key] = change.revision;
         await runWithoutSyncEcho(async () => {
           await applyRemoteCalendarBlock(mergedBlock.id, mergedBlock);
         });
@@ -1703,7 +1747,33 @@ export class SyncEngine {
         continue;
       }
 
+      // Even if outbox enqueue hasn't settled yet (e.g. mid-keystroke race), never blindly
+      // overwrite a document whose local content diverges from its last acknowledged base!
+      if (change.entityType === "document") {
+        const incomingDoc = toClientDocument(payload);
+        const currentDocs = store.get(documentsAtom);
+        const existingLocal = currentDocs.find((d) => d.id === incomingDoc.id);
+        const knownBase = docBases[incomingDoc.id];
+        if (
+          existingLocal &&
+          typeof knownBase === "string" &&
+          existingLocal.content !== knownBase &&
+          existingLocal.content !== incomingDoc.content
+        ) {
+          await this.reconcileConflictingDocument({
+            entityId: incomingDoc.id,
+            localPayload: existingLocal as unknown as Record<string, unknown>,
+            remotePayload: payload,
+            remoteRevision: change.revision,
+            kind: "edit_conflict",
+          });
+          revisions[key] = change.revision;
+          continue;
+        }
+      }
+
       await this.syncStore.setRevision(key, change.revision);
+      revisions[key] = change.revision;
 
       await runWithoutSyncEcho(async () => {
         switch (change.entityType) {
@@ -1721,6 +1791,7 @@ export class SyncEngine {
             const incoming = toClientDocument(payload);
             const currentDocs = store.get(documentsAtom);
             await this.syncStore.setDocumentBase(incoming.id, incoming.content);
+            docBases[incoming.id] = incoming.content;
             if (typeof incoming.trashedAt === "number") {
               await applyRemoteDocuments((docs, trashed) => ({
                 active: docs.filter((d) => d.id !== incoming.id),

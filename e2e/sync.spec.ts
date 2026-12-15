@@ -647,7 +647,7 @@ test.describe("Phase 6.6 Invisible Synchronization & Account Simplicity", () => 
       });
       await closeSystemMenu(phone);
 
-      // Laptop reconnects -> automatic 3-way merge preserves BOTH edits with ZERO conflict dialogs!
+      // Laptop reconnects -> automatic 3-way merge preserves BOTH edits with ZERO conflict dialogs and ZERO rollback!
       await laptopCtx.unroute(`${serverUrl}/**`);
       await laptop.evaluate(() => window.dispatchEvent(new Event("online")));
       await expect(laptop.locator(".cm-content")).toContainText("- Finish reading book", { timeout: 14000 });
@@ -655,6 +655,17 @@ test.describe("Phase 6.6 Invisible Synchronization & Account Simplicity", () => 
       await expect(phone.locator(".cm-content")).toContainText("- Go to gym", { timeout: 14000 });
       await expect(phone.locator(".cm-content")).toContainText("- Finish reading book", { timeout: 14000 });
       await expect(laptop.getByRole("dialog", { name: "Resolve sync conflicts" })).toHaveCount(0);
+
+      // Verify NO delayed pull rolls back Laptop's merged text and Account NEVER shows "Review changes"!
+      await openAccountMenu(laptop);
+      await expect(laptop.locator(".cosmos-menu-panel").getByText("Synced", { exact: true })).toBeVisible({
+        timeout: 12000,
+      });
+      await expect(laptop.locator(".cosmos-menu-panel").getByRole("button", { name: /Review changes/i })).toHaveCount(0);
+      await closeSystemMenu(laptop);
+      await laptop.waitForTimeout(1800);
+      await expect(laptop.locator(".cm-content")).toContainText("- Go to gym");
+      await expect(laptop.locator(".cm-content")).toContainText("- Finish reading book");
     } finally {
       await laptopCtx.close();
       await phoneCtx.close();

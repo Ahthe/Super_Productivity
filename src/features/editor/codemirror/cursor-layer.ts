@@ -1,4 +1,4 @@
-import type { Extension } from "@codemirror/state";
+import { type Extension } from "@codemirror/state";
 import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import type { CursorMotion } from "../../../utils/hooks/use-cursor-motion";
 import { remoteSyncAnnotation } from "./use-markdown-editor";
@@ -16,74 +16,79 @@ type CaretMeasure =
 
 type MoveKind = "typing" | "nav" | "pointer" | "passive";
 
-const MAX_ANIMATED_JUMP_PX = 460;
-const MAX_STREAK_LEN_PX = 180;
-const RAPID_BURST_MS = 65;
-const BLINK_IDLE_MS = 540;
+const BLINK_IDLE_MS = 520;
+const RAPID_BURST_MS = 85;
+const MAX_ANIMATED_JUMP_PX = 1400;
+const MAX_STREAK_LEN_PX = 1400;
 
 /**
- * Evaluates a 1D cubic-bezier curve (approximating CSS cubic-bezier(p1x, p1y, p2x, p2y))
- * so interrupting a mid-flight animation starts cleanly from the actual on-screen visual pixel.
+ * Evaluates a cubic-bezier curve y(x) for x in [0, 1] via 4 Newton-Raphson iterations
+ * so interrupting a mid-flight animation reads the exact visual coordinate without snap-back.
  */
-function sampleCubicBezier(t: number, p1x: number, p1y: number, p2x: number, p2y: number): number {
-  const clamped = Math.max(0, Math.min(1, t));
-  if (clamped === 0 || clamped === 1) return clamped;
-  // Newton-Raphson solve for parameter u where BezierX(u) = clamped
-  let u = clamped;
+function sampleCubicBezier(x: number, x1: number, y1: number, x2: number, y2: number): number {
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  let t = x;
   for (let i = 0; i < 4; i++) {
-    const inv = 1 - u;
-    const x = 3 * inv * inv * u * p1x + 3 * inv * u * u * p2x + u * u * u;
-    const dx = 3 * inv * inv * p1x + 6 * inv * u * (p2x - p1x) + 3 * u * u * (1 - p2x);
-    if (Math.abs(dx) < 1e-5) break;
-    u = Math.max(0, Math.min(1, u - (x - clamped) / dx));
+    const inv = 1 - t;
+    const bx = 3 * inv * inv * t * x1 + 3 * inv * t * t * x2 + t * t * t;
+    const dbx = 3 * inv * inv * x1 + 6 * inv * t * (x2 - x1) + 3 * t * t * (1 - x2);
+    if (Math.abs(dbx) < 1e-5) break;
+    t = Math.min(1, Math.max(0, t - (bx - x) / dbx));
   }
-  const inv = 1 - u;
-  return 3 * inv * inv * u * p1y + 3 * inv * u * u * p2y + u * u * u;
+  const inv = 1 - t;
+  return 3 * inv * inv * t * y1 + 3 * inv * t * t * y2 + t * t * t;
 }
 
 /**
- * Transform-based CodeMirror 6 caret engine reproducing the Obsidian Ninja Cursor (0.0.14)
- * directional motion-streak physics alongside Smooth and Classic modes.
+ * High-precision visual caret engine modeled directly after Obsidian Ninja Cursor (v0.0.14).
  *
- * - Classic: Immediate native-style movement.
- * - Smooth:  Gentle interpolation (62ms) without directional stretching.
- * - Ninja:   75ms cubic-bezier(0.34, 1.26, 0.84, 1) glide paired with an angled
- *            directional gradient streak (`atan2(dx, y1 - y2) + PI/2`) whose length
- *            and thickness scale with travel distance and movement angle.
+ * - Classic: Immediate crisp caret positioning (zero animations). Also forced under prefers-reduced-motion.
+ * - Smooth: Gentle 42–68ms cubic-bezier interpolation without directional streak.
+ * - Ninja: Authentic Obsidian Ninja Cursor v0.0.14 physics — an 8px solid flyer block with an
+ *   attached rotated gradient streak (`atan2(dx, y1 - y2) + PI/2`, `|sin(θ)|*8 + |cos(θ)|*h`,
+ *   `transform-origin: 4px center`, `opacity: 0.5`) sweeping from (x1, y1) to (x2, y2) over
+ *   75ms `cubic-bezier(0.34, 1.26, 0.84, 1)` and dissolving cleanly back into the 2px resting caret.
+ *
+ * The real CodeMirror document, selection, and input state always update immediately.
+ * Only the compositor-driven visual overlay animates; native caret is restored during IME composition
+ * and non-empty selections so there are never duplicate cursors.
  */
 export function createCursorLayer(motion: CursorMotion): Extension {
   const plugin = ViewPlugin.fromClass(
     class {
-      layerEl: HTMLDivElement;
-      caretEl: HTMLDivElement;
-      streakEl: HTMLDivElement;
-      hasPos = false;
-      curX = 0;
-      curY = 0;
-      lastScrollTop = 0;
-      lastScrollLeft = 0;
-      animFromX = 0;
-      animFromY = 0;
-      animToX = 0;
-      animToY = 0;
-      animStart = 0;
-      animDuration = 0;
-      animIsNinja = false;
-      caretAnim: Animation | null = null;
-      streakAnim: Animation | null = null;
-      lastMoveAt = 0;
-      blinkTimer: number | null = null;
-      pendingMoveKind: MoveKind = "passive";
-      suppressNextAnim = true;
-      reducedMotionQuery: MediaQueryList | null;
-      measureSpec: {
-        read: (view: EditorView) => CaretMeasure;
-        write: (measured: CaretMeasure, view: EditorView) => void;
-      };
+      private layerEl: HTMLDivElement;
+      private flyerEl: HTMLDivElement;
+      private streakEl: HTMLDivElement;
+      private caretEl: HTMLDivElement;
+      private caretAnim: Animation | null = null;
+      private flyerAnim: Animation | null = null;
+      private blinkTimer: number | null = null;
 
+      private hasPos = false;
+      private curX = 0;
+      private curY = 0;
+      private animFromX = 0;
+      private animFromY = 0;
+      private animToX = 0;
+      private animToY = 0;
+      private animStart = 0;
+      private animDuration = 0;
+      private animIsNinja = false;
+      private lastMoveAt = 0;
+      private lastScrollTop = 0;
+      private lastScrollLeft = 0;
+
+      private pendingMoveKind: MoveKind = "passive";
+      private suppressNextAnim = true;
+      private reducedMotionQuery: MediaQueryList | null = null;
       private domComposing = false;
       private onCompositionStart: () => void;
       private onCompositionEnd: () => void;
+      private measureSpec: {
+        read: (view: EditorView) => CaretMeasure;
+        write: (measured: CaretMeasure, view: EditorView) => void;
+      };
 
       constructor(readonly view: EditorView) {
         this.reducedMotionQuery =
@@ -96,14 +101,19 @@ export function createCursorLayer(motion: CursorMotion): Extension {
         this.layerEl.className = "sp-cursor-layer";
         this.layerEl.setAttribute("aria-hidden", "true");
 
-        // Directional motion-streak tail (Obsidian Ninja Cursor 0.0.14 style)
+        // Obsidian Ninja Cursor 0.0.14 flying 8px head + attached angled gradient streak child
+        this.flyerEl = doc.createElement("div");
+        this.flyerEl.className = "sp-ninja-flyer";
+        this.flyerEl.style.visibility = "hidden";
+        this.flyerEl.style.opacity = "0";
+
         this.streakEl = doc.createElement("div");
         this.streakEl.className = "sp-cursor-streak";
         this.streakEl.style.visibility = "hidden";
-        this.streakEl.style.opacity = "0";
-        this.layerEl.appendChild(this.streakEl);
+        this.flyerEl.appendChild(this.streakEl);
+        this.layerEl.appendChild(this.flyerEl);
 
-        // Primary caret head
+        // Resting 2px caret
         this.caretEl = doc.createElement("div");
         this.caretEl.className = "sp-cursor-caret";
         this.caretEl.dataset.motion = motion;
@@ -155,14 +165,16 @@ export function createCursorLayer(motion: CursorMotion): Extension {
       }
 
       currentVisualPos(now: number): { x: number; y: number } {
-        if (!this.caretAnim || this.animDuration <= 0) {
+        if ((!this.caretAnim && !this.flyerAnim) || this.animDuration <= 0) {
           return { x: this.curX, y: this.curY };
         }
         const elapsed = now - this.animStart;
         if (elapsed >= this.animDuration) {
           return { x: this.animToX, y: this.animToY };
         }
-        const t = elapsed / this.animDuration;
+        // Obsidian keyframes reach x2 at offset 0.90
+        const tRaw = elapsed / this.animDuration;
+        const t = this.animIsNinja ? Math.min(1, tRaw / 0.9) : tRaw;
         const eased = this.animIsNinja
           ? sampleCubicBezier(t, 0.34, 1.26, 0.84, 1)
           : sampleCubicBezier(t, 0.22, 1, 0.36, 1);
@@ -186,12 +198,14 @@ export function createCursorLayer(motion: CursorMotion): Extension {
           this.caretAnim.cancel();
           this.caretAnim = null;
         }
-        if (this.streakAnim) {
-          this.streakAnim.cancel();
-          this.streakAnim = null;
+        if (this.flyerAnim) {
+          this.flyerAnim.cancel();
+          this.flyerAnim = null;
         }
+        this.flyerEl.style.visibility = "hidden";
+        this.flyerEl.style.opacity = "0";
         this.streakEl.style.visibility = "hidden";
-        this.streakEl.style.opacity = "0";
+        this.caretEl.style.opacity = "1";
         this.animDuration = 0;
       }
 
@@ -218,7 +232,7 @@ export function createCursorLayer(motion: CursorMotion): Extension {
         if (
           moveKind === "passive" &&
           this.hasPos &&
-          this.caretAnim &&
+          (this.caretAnim || this.flyerAnim) &&
           Math.abs(x - this.curX) < 0.75 &&
           Math.abs(y - this.curY) < 0.75
         ) {
@@ -279,25 +293,16 @@ export function createCursorLayer(motion: CursorMotion): Extension {
               },
             );
           } else {
-            // Authentic Obsidian Ninja Cursor (0.0.14) directional motion physics:
-            // 75ms cubic-bezier(0.34, 1.26, 0.84, 1) caret glide + angled fading directional streak.
-            const duration = isBurst ? 58 : 75;
+            // Exact Obsidian Ninja Cursor (v0.0.14) motion physics:
+            // An 8px solid flyer block (.x-cursor) + attached gradient tail (.x-cursor:after)
+            // glides from (x1, y1) -> (x2, y2) in 75ms cubic-bezier(0.34, 1.26, 0.84, 1),
+            // dissolving directly into the crisp 2px resting caret at landing.
+            const duration = isBurst ? 65 : 75;
             const dyCartesian = prevVisual.y - y;
             const dragAngle = Math.atan2(dx, dyCartesian) + Math.PI / 2;
-            const streakWidth = Math.min(dist, MAX_STREAK_LEN_PX);
-            const streakHeight =
-              Math.abs(Math.sin(dragAngle)) * 6 + Math.abs(Math.cos(dragAngle)) * h;
-            const yOffset = (h - streakHeight) / 2;
-            const startY = prevVisual.y + yOffset;
-            const endY = y + yOffset;
-            const angleDeg = (dragAngle * 180) / Math.PI;
-
-            // Directional stretch on the gliding caret head + crisp settle
-            const horiz = Math.abs(dy) < h * 0.55;
-            const stretchScaleX = horiz ? Math.min(2.6, 1 + Math.min(dist, 96) / 36) : 0.94;
-            const stretchScaleY = horiz ? 0.96 : Math.min(1.42, 1 + Math.min(dist, 120) / 140);
-            const midX = prevVisual.x + dx * 0.55;
-            const midY = prevVisual.y + dy * 0.55;
+            const dragWidth = Math.min(dist, MAX_STREAK_LEN_PX);
+            const dragHeight = Math.abs(Math.sin(dragAngle)) * 8 + Math.abs(Math.cos(dragAngle)) * h;
+            const yOffset = (h - dragHeight) / 2;
 
             this.animFromX = prevVisual.x;
             this.animFromY = prevVisual.y;
@@ -307,62 +312,69 @@ export function createCursorLayer(motion: CursorMotion): Extension {
             this.animDuration = duration;
             this.animIsNinja = true;
 
+            this.flyerEl.style.visibility = "visible";
+            this.flyerEl.style.height = `${h.toFixed(1)}px`;
+            this.flyerEl.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0)`;
+
+            this.streakEl.style.visibility = "visible";
+            this.streakEl.style.width = `${Math.max(4, dragWidth).toFixed(1)}px`;
+            this.streakEl.style.height = `${Math.max(4, dragHeight).toFixed(1)}px`;
+            this.streakEl.style.top = `${yOffset.toFixed(2)}px`;
+            this.streakEl.style.transform = `rotate(${dragAngle.toFixed(4)}rad)`;
+
+            this.flyerAnim = this.flyerEl.animate(
+              [
+                {
+                  transform: `translate3d(${prevVisual.x.toFixed(2)}px, ${prevVisual.y.toFixed(2)}px, 0)`,
+                  opacity: 0,
+                  offset: 0,
+                },
+                {
+                  opacity: 1,
+                  offset: 0.04,
+                },
+                {
+                  opacity: 0.95,
+                  offset: 0.8,
+                },
+                {
+                  transform: `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0)`,
+                  opacity: 0.9,
+                  offset: 0.9,
+                },
+                {
+                  transform: `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0)`,
+                  opacity: 0,
+                  offset: 1,
+                },
+              ],
+              {
+                duration,
+                easing: "cubic-bezier(0.34, 1.26, 0.84, 1)",
+              },
+            );
+
+            // Yield resting 2px caret opacity during the 75ms Ninja flight so only the
+            // crisp 8px Ninja block + streak is visible (zero double cursor), then settle at 100%.
             this.caretAnim = this.caretEl.animate(
               [
-                {
-                  transform: `translate3d(${prevVisual.x.toFixed(2)}px, ${prevVisual.y.toFixed(2)}px, 0) scaleX(1) scaleY(1)`,
-                },
-                {
-                  transform: `translate3d(${midX.toFixed(2)}px, ${midY.toFixed(2)}px, 0) scaleX(${stretchScaleX.toFixed(2)}) scaleY(${stretchScaleY.toFixed(2)})`,
-                  offset: 0.35,
-                },
-                {
-                  transform: `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) scaleX(1) scaleY(1)`,
-                },
+                { opacity: 0, offset: 0 },
+                { opacity: 0, offset: 0.78 },
+                { opacity: 1, offset: 1 },
               ],
               {
                 duration,
-                easing: "cubic-bezier(0.34, 1.26, 0.84, 1)",
+                easing: "linear",
               },
             );
 
-            // Render the trailing directional slash/streak (matches Obsidian `.x-cursor:after`),
-            // staying strictly between (prevVisual -> target) without overshooting behind prevVisual.
-            const streakStartX = prevVisual.x + dx * 0.45;
-            const streakStartY = startY + (endY - startY) * 0.45;
-            this.streakEl.style.visibility = "visible";
-            this.streakEl.style.width = `${Math.max(4, streakWidth).toFixed(1)}px`;
-            this.streakEl.style.height = `${Math.max(3, streakHeight).toFixed(1)}px`;
-            this.streakEl.style.transform = `translate3d(${x.toFixed(2)}px, ${endY.toFixed(2)}px, 0) rotate(${angleDeg.toFixed(2)}deg)`;
-
-            this.streakAnim = this.streakEl.animate(
-              [
-                {
-                  transform: `translate3d(${streakStartX.toFixed(2)}px, ${streakStartY.toFixed(2)}px, 0) rotate(${angleDeg.toFixed(2)}deg) scaleX(0.75)`,
-                  opacity: 0.64,
-                },
-                {
-                  transform: `translate3d(${(prevVisual.x + dx * 0.85).toFixed(2)}px, ${(startY + (endY - startY) * 0.85).toFixed(2)}px, 0) rotate(${angleDeg.toFixed(2)}deg) scaleX(0.95)`,
-                  opacity: 0.46,
-                  offset: 0.48,
-                },
-                {
-                  transform: `translate3d(${x.toFixed(2)}px, ${endY.toFixed(2)}px, 0) rotate(${angleDeg.toFixed(2)}deg) scaleX(0.08)`,
-                  opacity: 0,
-                },
-              ],
-              {
-                duration,
-                easing: "cubic-bezier(0.34, 1.26, 0.84, 1)",
-              },
-            );
-
-            const activeStreak = this.streakAnim;
-            activeStreak.onfinish = () => {
-              if (this.streakAnim === activeStreak) {
-                this.streakAnim = null;
+            const activeFlyer = this.flyerAnim;
+            activeFlyer.onfinish = () => {
+              if (this.flyerAnim === activeFlyer) {
+                this.flyerAnim = null;
+                this.flyerEl.style.visibility = "hidden";
+                this.flyerEl.style.opacity = "0";
                 this.streakEl.style.visibility = "hidden";
-                this.streakEl.style.opacity = "0";
               }
             };
           }
@@ -372,6 +384,7 @@ export function createCursorLayer(motion: CursorMotion): Extension {
             active.onfinish = () => {
               if (this.caretAnim === active) {
                 this.caretAnim = null;
+                this.caretEl.style.opacity = "1";
                 this.animDuration = 0;
               }
             };
@@ -425,8 +438,8 @@ export function createCursorLayer(motion: CursorMotion): Extension {
             this.pendingMoveKind = "nav";
           }
         } else if (passiveShift) {
-          // CRITICAL FIX (6.6G): NEVER let a follow-up geometryChanged / viewportChanged
-          // event overwrite a pending active typing/nav animation in the same frame!
+          // Never let a follow-up geometryChanged / viewportChanged event overwrite
+          // a pending active typing/nav animation in the same frame.
           if (this.pendingMoveKind === "passive") {
             if (update.focusChanged) {
               this.suppressNextAnim = true;

@@ -199,9 +199,11 @@ test.describe("Editor fluidity, Ninja cursor and smart labels", () => {
       await editor.click();
 
       const caret = page.locator(".sp-cursor-caret");
+      const flyer = page.locator(".sp-ninja-flyer");
       const streak = page.locator(".sp-cursor-streak");
       await expect(caret).toBeVisible();
       await expect(caret).toHaveAttribute("data-motion", "ninja");
+      await expect(flyer).toHaveCount(1);
       await expect(streak).toHaveCount(1);
 
       // Install a lightweight observer capturing active WAAPI animations & mid-flight transforms
@@ -209,11 +211,12 @@ test.describe("Editor fluidity, Ninja cursor and smart labels", () => {
         const w = window as unknown as {
           __spSamples?: Array<{
             caretAnims: number;
-            streakAnims: number;
+            flyerAnims: number;
+            flyerWidth: number;
+            streakVisible: boolean;
             streakOpacity: number;
             streakTransform: string;
             streakWidth: number;
-            caretTransform: string;
           }>;
           __spStopSampling?: () => void;
         };
@@ -222,17 +225,19 @@ test.describe("Editor fluidity, Ninja cursor and smart labels", () => {
         const sample = () => {
           if (!active) return;
           const c = document.querySelector<HTMLElement>(".sp-cursor-caret");
+          const f = document.querySelector<HTMLElement>(".sp-ninja-flyer");
           const s = document.querySelector<HTMLElement>(".sp-cursor-streak");
-          if (c && s && w.__spSamples) {
+          if (c && f && s && w.__spSamples) {
+            const fcs = getComputedStyle(f);
             const scs = getComputedStyle(s);
-            const ccs = getComputedStyle(c);
             w.__spSamples.push({
               caretAnims: c.getAnimations().length,
-              streakAnims: s.getAnimations().length,
+              flyerAnims: f.getAnimations().length,
+              flyerWidth: Number.parseFloat(fcs.width || "0"),
+              streakVisible: scs.visibility === "visible",
               streakOpacity: Number.parseFloat(scs.opacity || "0"),
               streakTransform: scs.transform,
               streakWidth: Number.parseFloat(scs.width || "0"),
-              caretTransform: ccs.transform,
             });
           }
           requestAnimationFrame(sample);
@@ -243,7 +248,7 @@ test.describe("Editor fluidity, Ninja cursor and smart labels", () => {
         };
       });
 
-      // Type across a line + press Enter + ArrowLeft to trigger horizontal and diagonal Ninja motion
+      // Type across a line + press Enter + ArrowUp to trigger horizontal and full-line diagonal Ninja motion
       await page.keyboard.type("Obsidian Ninja Cursor motion check", { delay: 32 });
       await page.keyboard.press("Enter");
       await page.keyboard.type("Second line", { delay: 32 });
@@ -254,11 +259,12 @@ test.describe("Editor fluidity, Ninja cursor and smart labels", () => {
         const w = window as unknown as {
           __spSamples?: Array<{
             caretAnims: number;
-            streakAnims: number;
+            flyerAnims: number;
+            flyerWidth: number;
+            streakVisible: boolean;
             streakOpacity: number;
             streakTransform: string;
             streakWidth: number;
-            caretTransform: string;
           }>;
           __spStopSampling?: () => void;
         };
@@ -266,19 +272,21 @@ test.describe("Editor fluidity, Ninja cursor and smart labels", () => {
         return w.__spSamples ?? [];
       });
 
-      // Verify Ninja actually animated both caret AND angled directional streak mid-flight
-      expect(ninjaSamples.some((s) => s.caretAnims > 0)).toBe(true);
-      expect(ninjaSamples.some((s) => s.streakAnims > 0 && s.streakOpacity > 0.05 && s.streakWidth > 2)).toBe(true);
+      // Verify Ninja actually animated the 8px flyer block AND attached rotated gradient streak mid-flight
+      expect(ninjaSamples.some((s) => s.flyerAnims > 0 && s.flyerWidth >= 7.5)).toBe(true);
+      expect(
+        ninjaSamples.some((s) => s.flyerAnims > 0 && s.streakVisible && s.streakOpacity >= 0.45 && s.streakWidth > 4),
+      ).toBe(true);
       expect(
         ninjaSamples.some((s) => s.streakTransform !== "none" && s.streakTransform.startsWith("matrix(")),
       ).toBe(true);
 
-      // Verify streak settles cleanly to invisible (no persistent trail)
+      // Verify flyer settles cleanly to hidden/invisible (no persistent trail)
       await expect
-        .poll(() => streak.evaluate((el) => Number.parseFloat(getComputedStyle(el).opacity || "0")))
+        .poll(() => flyer.evaluate((el) => Number.parseFloat(getComputedStyle(el).opacity || "0")))
         .toBeLessThanOrEqual(0.01);
 
-      // Verify Appearance panel has compact live preview and Smooth disables directional streak
+      // Verify Appearance panel has compact live preview and Smooth disables Ninja flyer
       await page.getByRole("button", { name: "System" }).click();
       await page.getByRole("button", { name: "Appearance" }).click();
       await expect(page.locator(".cosmos-menu-panel [data-cursor-preview]")).toBeVisible();
@@ -288,16 +296,16 @@ test.describe("Editor fluidity, Ninja cursor and smart labels", () => {
       await editor.click();
 
       await page.evaluate(() => {
-        const w = window as unknown as { __spSmooth?: { caretAnims: number; streakAnims: number }; __spStop?: () => void };
-        w.__spSmooth = { caretAnims: 0, streakAnims: 0 };
+        const w = window as unknown as { __spSmooth?: { caretAnims: number; flyerAnims: number }; __spStop?: () => void };
+        w.__spSmooth = { caretAnims: 0, flyerAnims: 0 };
         let active = true;
         const tick = () => {
           if (!active) return;
           const c = document.querySelector<HTMLElement>(".sp-cursor-caret");
-          const s = document.querySelector<HTMLElement>(".sp-cursor-streak");
-          if (c && s && w.__spSmooth) {
+          const f = document.querySelector<HTMLElement>(".sp-ninja-flyer");
+          if (c && f && w.__spSmooth) {
             w.__spSmooth.caretAnims = Math.max(w.__spSmooth.caretAnims, c.getAnimations().length);
-            w.__spSmooth.streakAnims = Math.max(w.__spSmooth.streakAnims, s.getAnimations().length);
+            w.__spSmooth.flyerAnims = Math.max(w.__spSmooth.flyerAnims, f.getAnimations().length);
           }
           requestAnimationFrame(tick);
         };
@@ -309,12 +317,12 @@ test.describe("Editor fluidity, Ninja cursor and smart labels", () => {
       await page.keyboard.type("Smooth glide", { delay: 30 });
       await page.waitForTimeout(100);
       const smoothResult = await page.evaluate(() => {
-        const w = window as unknown as { __spSmooth?: { caretAnims: number; streakAnims: number }; __spStop?: () => void };
+        const w = window as unknown as { __spSmooth?: { caretAnims: number; flyerAnims: number }; __spStop?: () => void };
         w.__spStop?.();
-        return w.__spSmooth ?? { caretAnims: 0, streakAnims: 0 };
+        return w.__spSmooth ?? { caretAnims: 0, flyerAnims: 0 };
       });
       expect(smoothResult.caretAnims).toBeGreaterThan(0);
-      expect(smoothResult.streakAnims).toBe(0);
+      expect(smoothResult.flyerAnims).toBe(0);
 
       // Verify Classic produces zero animations
       await page.getByRole("button", { name: "System" }).click();
@@ -346,7 +354,7 @@ test.describe("Editor fluidity, Ninja cursor and smart labels", () => {
       await page.keyboard.type("a");
       await expect(caret).toBeVisible();
 
-      // Verify scrolling does NOT trigger stray streak animation
+      // Verify scrolling does NOT trigger stray Ninja flyer animation
       await page.keyboard.insertText(`\n${Array.from({ length: 45 }, (_, i) => `Line ${i + 1}`).join("\n")}`);
       await page.waitForTimeout(120);
       await page.evaluate(() => {
@@ -354,8 +362,8 @@ test.describe("Editor fluidity, Ninja cursor and smart labels", () => {
         if (scroller) scroller.scrollTop = 0;
       });
       await page.waitForTimeout(40);
-      const streakDuringScroll = await streak.evaluate((el) => el.getAnimations().length);
-      expect(streakDuringScroll).toBe(0);
+      const flyerDuringScroll = await flyer.evaluate((el) => el.getAnimations().length);
+      expect(flyerDuringScroll).toBe(0);
     } finally {
       await desktopCtx.close();
     }
