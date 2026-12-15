@@ -1,0 +1,153 @@
+/*
+ * Super Productivity — Centralized Semantic Design Tokens
+ * Single source of truth for surfaces, ink, accents, controls, spacing, radii, and motion.
+ * Never use `currentColor` as a filled button background when foreground text inherits it.
+ */
+
+:root {
+  color-scheme: light;
+
+  /* Core surfaces */
+  --sp-paper: #ffffff;
+  --sp-surface: #fafafa;
+  --sp-elevated: #ffffff;
+  --sp-menu: #ffffff;
+
+  /* Typography ink */
+  --sp-text: #202124;
+  --sp-text-secondary: #5c6470;
+  --sp-text-muted: #6f7782;
+
+  /* Borders & interactive fills */
+  --sp-border: #e5e7eb;
+  --sp-border-strong: #d1d5db;
+  --sp-hover: rgba(32, 33, 36, 0.055);
+  --sp-active: rgba(32, 33, 36, 0.09);
+  --sp-selected: rgba(32, 33, 36, 0.085);
+
+  /* Semantic accents */
+  --sp-accent: #176b54;
+  --sp-accent-soft: rgba(23, 107, 84, 0.11);
+  --sp-danger: #b42336;
+  --sp-danger-soft: rgba(180, 35, 54, 0.1);
+  --sp-warning: #9a5b00;
+  --sp-warning-soft: rgba(180, 115, 0, 0.12);
+
+  /* Explicit button tokens — separate background and foreground */
+  --sp-primary-button: #181c22;
+  --sp-primary-button-hover: #2d343f;
+  --sp-primary-button-active: #0f1216;
+  --sp-primary-button-text: #ffffff;
+  --sp-secondary-button: rgba(32, 33, 36, 0.06);
+  --sp-secondary-button-hover: rgba(32, 33, 36, 0.11);
+  --sp-secondary-button-text: #202124;
+
+  /* Inputs & focus */
+  --sp-input-bg: #f6f7f8;
+  --sp-input-border: #d5d9df;
+  --sp-input-border-focus: #176b54;
+  --sp-focus-ring: #176b54;
+  --sp-backdrop: rgba(12, 16, 23, 0.34);
+
+  /* Elevation shadows */
+  --sp-shadow-menu: 0 12px 32px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06);
+  --sp-shadow-dialog: 0 24px 64px rgba(15, 23, 42, 0.18), 0 4px 16px rgba(15, 23, 42, 0.08);
+  --sp-shadow-subtle: 0 1px 3px rgba(15, 23, 42, 0.08);
+
+  /* Global aliases so legacy/shared components always resolve valid values */
+  --background: var(--sp-paper);
+  --foreground: var(--sp-text);
+  --card: var(--sp-surface);
+  --muted-foreground: var(--sp-text-secondary);
+
+  /* Spacing scale */
+  --sp-space-1: 4px;
+  --sp-space-2: 8px;
+  --sp-space-3: 12px;
+  --sp-space-4: 16px;
+  --sp-space-5: 20px;
+  --sp-space-6: 24px;
+  --sp-space-8: 32px;
+  --sp-space-10: 40px;
+  --sp-space-12: 48px;
+
+  /* Radius scale */
+  --sp-radius-xs: 6px;
+  --sp-radius-sm: 8px;
+  --sp-radius-md: 12px;
+  --sp-radius-lg: 16px;
+
+  /* Shared motion tokens */
+  --sp-dur-instant: 75ms;
+  --sp-dur-press: 100ms;
+  --sp-dur-hover: 120ms;
+  --sp-dur-menu: 140ms;
+  --sp-dur-submenu: 155ms;
+  --sp-dur-dialog: 180ms;
+  --sp-dur-page: 180ms;
+  --sp-dur-data: 240ms;
+  --sp-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --sp-ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Dynamic viewport defaults (refined at runtime only when visualViewport diverges) */
+  --sp-app-height: 100dvh;
+  --sp-viewport-top: 0px;
+  --sp-footer-clearance: 56px;
+}
+
+.dark {
+  color-scheme: dark;
+
+  /* Core surfaces */
+  --sp-paper: #0d1117;
+  --sp-surface: #151a21;
+  --sp-elevated: #171c23;
+  --sp-menu: #171c23;
+
+  /* Typography ink */
+  --sp-text: #e6edf3;
+  --sp-text-secondary: #9ba7b4;
+  --sp-text-muted: #828e9b;
+
+  /* Borders & interactive fills */
+  --sp-border: #292f38;
+  --sp-border-strong: #37404c;
+  --sp-hover: rgba(230, 237, 243, 0.07);
+  --sp-active: rgba(230, 237, 243, 0.12);
+  --sp-selected: rgba(230, 237, 243, 0.11);
+
+  /* Semantic accents */
+  --sp-accent: #83d5b6;
+  --sp-accent-soft: rgba(131, 213, 182, 0.14);
+  --sp-danger: #ff7b87;
+  --sp-danger-soft: rgba(255, 123, 135, 0.14);
+  --sp-warning: #f2be5c;
+  --sp-warning-soft: rgba(242, 190, 92, 0.14);
+
+  /* Explicit button tokens — high contrast light-on-dark primary action */
+  --sp-primary-button: #e6edf3;
+  --sp-primary-button-hover: #ffffff;
+  --sp-primary-button-active: #cfd8e3;
+  --sp-primary-button-text: #0d1117;
+  --sp-secondary-button: rgba(230, 237, 243, 0.08);
+  --sp-secondary-button-hover: rgba(230, 237, 243, 0.14);
+  --sp-secondary-button-text: #e6edf3;
+
+  /* Inputs & focus */
+  --sp-input-bg: #11161d;
+  --sp-input-border: #2f3742;
+  --sp-input-border-focus: #83d5b6;
+  --sp-focus-ring: #83d5b6;
+  --sp-backdrop: rgba(3, 6, 11, 0.62);
+
+  /* Elevation shadows */
+  --sp-shadow-menu: 0 14px 38px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35);
+  --sp-shadow-dialog: 0 28px 72px rgba(0, 0, 0, 0.65), 0 4px 18px rgba(0, 0, 0, 0.4);
+  --sp-shadow-subtle: 0 1px 3px rgba(0, 0, 0, 0.35);
+
+  /* Global aliases */
+  --background: var(--sp-paper);
+  --foreground: var(--sp-text);
+  --card: var(--sp-surface);
+  --muted-foreground: var(--sp-text-secondary);
+}

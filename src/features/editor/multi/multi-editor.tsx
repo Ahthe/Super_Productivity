@@ -7,6 +7,7 @@ import { MultiDocumentProvider } from "./multi-context";
 import type { SingleEditorRef, MultiEditorRef } from "../editor-ref";
 import { m } from "motion/react";
 import { updatePaper } from "../../goals/tasks";
+import { requestEditorFocus } from "../../../utils/focus-policy";
 
 type MultiDocumentEditorProps = {
   ref?: React.Ref<MultiEditorRef>;
@@ -23,7 +24,8 @@ export const MultiDocumentEditor = ({
   const [documents, setDocuments] = useAtom(documentsAtom);
   const editorRef = useRef<SingleEditorRef | null>(null);
 
-  const activeId = documents[activeIndex].id;
+  const activeDoc = documents[activeIndex] ?? documents[0];
+  const activeId = activeDoc?.id ?? "";
   const saveDocument = useCallback(
     (content: string, tr?: import("@codemirror/state").Transaction) => {
       setDocuments((prev) => {
@@ -50,7 +52,7 @@ export const MultiDocumentEditor = ({
       get view() {
         return editorRef.current?.view ?? null;
       },
-      getCurrentContent: () => editorRef.current?.getCurrentContent() ?? documents[activeIndex].content,
+      getCurrentContent: () => editorRef.current?.getCurrentContent() ?? activeDoc?.content ?? "",
       setContent: (content: string) => {
         saveDocument(content);
         editorRef.current?.setContent(content);
@@ -61,13 +63,14 @@ export const MultiDocumentEditor = ({
   );
 
   useEffect(() => {
-    if (activeId) editorRef.current?.view?.focus();
+    if (!activeId) return;
+    requestEditorFocus(() => editorRef.current?.view, "page-switch", { immediate: true });
   }, [activeId]);
 
   return (
     <div className="relative h-full w-full overflow-hidden">
       <m.div
-        key={documents[activeIndex].id}
+        key={activeId}
         className="h-full w-full"
         initial={transitionsEnabled ? { opacity: 0 } : false}
         animate={{ opacity: 1 }}
@@ -76,8 +79,8 @@ export const MultiDocumentEditor = ({
       >
         <CodeMirrorEditor
           ref={editorRef}
-          initialContent={documents[activeIndex].content}
-          documentId={documents[activeIndex].id}
+          initialContent={activeDoc?.content ?? ""}
+          documentId={activeId}
           onChange={saveDocument}
         />
       </m.div>

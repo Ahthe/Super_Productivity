@@ -1,5 +1,16 @@
 import { atom, getDefaultStore } from "jotai";
 import { applyRemoteDocuments, documentsAtom, type Document } from "../../utils/atoms/multi-document";
+import {
+  acknowledgeDirtySyncMarkers,
+  readDirtySyncMarkers,
+  readWorkspacePages,
+  type DirtySyncAck,
+} from "../pages/repository";
+import {
+  mergeRemoteHistoricalActivity,
+  removeRemoteHistoricalActivity,
+  type DurableCompletionRecord,
+} from "../goals/historical-activity";
 import { editorContentAtom } from "../../utils/atoms/editor";
 import { LOCAL_STORAGE_KEYS } from "../../utils/constants";
 import { storage as openCalendarDB } from "../calendar/storage";
@@ -50,6 +61,7 @@ const UPSERT_PRIORITY: Record<SyncEntityType, number> = {
   calendar_block: 6,
   snapshot: 7,
   completed_task: 8,
+  historical_activity: 9,
 };
 
 export function getOrCreateDeviceId(): string {
@@ -107,13 +119,16 @@ function stripRevision<T extends Record<string, unknown>>(obj: T): Omit<T, "revi
 
 function toClientDocument(raw: Record<string, unknown>): Document {
   const clean = stripRevision(raw);
+  const trashedAt = typeof clean.trashedAt === "number" ? clean.trashedAt : undefined;
   return {
     id: String(clean.id),
     content: typeof clean.content === "string" ? clean.content : "",
     lastModified: typeof clean.lastModified === "number" ? clean.lastModified : Date.now(),
-    dateKey: typeof clean.dateKey === "string" ? clean.dateKey : undefined,
+    dateKey: trashedAt === undefined && typeof clean.dateKey === "string" ? clean.dateKey : undefined,
     title: typeof clean.title === "string" ? clean.title : undefined,
-    pinned: Boolean(clean.pinned),
+    pinned: trashedAt === undefined ? Boolean(clean.pinned) : false,
+    trashedAt,
+    trashedDateKey: typeof clean.trashedDateKey === "string" ? clean.trashedDateKey : undefined,
     tasks: Array.isArray(clean.tasks) ? (clean.tasks as Document["tasks"]) : undefined,
     completed:
       clean.completed && typeof clean.completed === "object"
@@ -201,7 +216,51 @@ function documentContentDiffers(a: Record<string, unknown>, b: Record<string, un
     String(a.content ?? "") !== String(b.content ?? "") ||
     String(a.title ?? "") !== String(b.title ?? "") ||
     String(a.dateKey ?? "") !== String(b.dateKey ?? "") ||
-    Boolean(a.pinned) !== Boolean(b.pinned)
+    Boolean(a.pinned) !== Boolean(b.pinned) ||
+    (a.trashedAt ?? null) !== (b.trashedAt ?? null) ||
+    String(a.trashedDateKey ?? "") !== String(b.trashedDateKey ?? "")
+  );
+}
+
+function stableJsonEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a == null && b == null) return true;
+  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+}
+
+function documentPayloadMatches(opPayload: Record<string, unknown>, doc: Document): boolean {
+  if (
+    String(opPayload.content ?? "") !== doc.content ||
+    String(opPayload.title ?? "") !== String(doc.title ?? "") ||
+    String(opPayload.dateKey ?? "") !== String(doc.dateKey ?? "") ||
+    Boolean(opPayload.pinned) !== Boolean(doc.pinned) ||
+    (opPayload.trashedAt ?? null) !== (doc.trashedAt ?? null) ||
+    String(opPayload.trashedDateKey ?? "") !== String(doc.trashedDateKey ?? "")
+  ) {
+    return false;
+  }
+  return (
+    stableJsonEqual(opPayload.tasks ?? [], doc.tasks ?? []) &&
+    stableJsonEqual(opPayload.completed ?? {}, doc.completed ?? {}) &&
+    stableJsonEqual(opPayload.modules ?? [], doc.modules ?? []) &&
+    stableJsonEqual(opPayload.scheduleDates ?? {}, doc.scheduleDates ?? {}) &&
+    stableJsonEqual(opPayload.scheduleInstants ?? {}, doc.scheduleInstants ?? {}) &&
+    stableJsonEqual(opPayload.retainedBlocks ?? {}, doc.retainedBlocks ?? {})
+  );
+}
+
+function isAutoCreatedBlankPlaceholder(doc: Document, allDocs: Document[], isBootstrapped: boolean): boolean {
+  if (isBootstrapped) return false;
+  if (allDocs.length !== 1) return false;
+  return (
+    doc.content === "" &&
+    !doc.title &&
+    !doc.pinned &&
+    doc.trashedAt === undefined &&
+    (!doc.tasks || doc.tasks.length === 0) &&
+    (!doc.modules || doc.modules.length === 0) &&
+    (!doc.completed || Object.keys(doc.completed).length === 0) &&
+    (!doc.retainedBlocks || Object.keys(doc.retainedBlocks).length === 0)
   );
 }
 
@@ -209,6 +268,7 @@ export class SyncEngine {
   private syncStore: SyncStore;
   private transport: SyncTransport | null = null;
   private ownerId: string | null = null;
+  private workspaceId: string;
   private deviceId: string;
   private syncing = false;
   private started = false;
@@ -226,8 +286,9 @@ export class SyncEngine {
   private previousSingleContent: string;
   private syncQueue: Promise<void> = Promise.resolve();
 
-  constructor(options?: { syncStore?: SyncStore; transport?: SyncTransport; deviceId?: string }) {
-    this.syncStore = options?.syncStore ?? createSyncStore(scope);
+  constructor(options?: { syncStore?: SyncStore; transport?: SyncTransport; deviceId?: string; workspaceId?: string }) {
+    this.workspaceId = options?.workspaceId ?? scope;
+    this.syncStore = options?.syncStore ?? createSyncStore(this.workspaceId);
     this.transport = options?.transport ?? null;
     this.deviceId = options?.deviceId ?? getOrCreateDeviceId();
     const store = getDefaultStore();
@@ -420,8 +481,28 @@ export class SyncEngine {
       action: event.action,
       baseRevision,
       payload: event.payload,
+      localVersion: event.localVersion,
+      localGeneration: event.localGeneration,
       coalesce: true,
     });
+
+    // Conditionally acknowledge ONLY the exact version/generation just enqueued so a slower
+    // older async enqueue can never clear a recovery marker belonging to a newer local edit.
+    if (
+      (event.entityType === "document" || event.entityType === "document_order") &&
+      (event.localVersion !== undefined || event.localGeneration !== undefined)
+    ) {
+      await acknowledgeDirtySyncMarkers(
+        [
+          {
+            key,
+            version: event.localVersion,
+            generation: event.localGeneration,
+          },
+        ],
+        this.workspaceId,
+      );
+    }
 
     await this.refreshState();
 
@@ -461,6 +542,9 @@ export class SyncEngine {
     if (stuckIds.length > 0) {
       await this.syncStore.markInFlight(stuckIds, false);
     }
+
+    // Reconcile any committed local IndexedDB page writes that crashed before reaching the outbox
+    await this.reconcileDirtyLocalDocuments();
 
     this.started = true;
     await this.refreshState({ lastError: null });
@@ -513,6 +597,140 @@ export class SyncEngine {
     }
 
     await this.syncNow();
+  }
+
+  /**
+   * Version-aware durable crash recovery.
+   * Compares every unacknowledged IndexedDB mutation marker against actual committed local
+   * state and all pending/in-flight outbox operations. Stale unsent ops are safely coalesced
+   * with the newest local state; in-flight ops are preserved while newer mutations queue
+   * behind them; markers are acknowledged strictly conditionally by version & generation.
+   */
+  public async reconcileDirtyLocalDocuments(ownerOverride?: string): Promise<{ recovered: number; acknowledged: number }> {
+    const owner = ownerOverride ?? this.ownerId;
+    if (!owner) return { recovered: 0, acknowledged: 0 };
+
+    const markers = await readDirtySyncMarkers(this.workspaceId);
+    const entries = Object.entries(markers);
+    if (!entries.length) return { recovered: 0, acknowledged: 0 };
+
+    const [{ active, trashed }, revisions, bootstrapped] = await Promise.all([
+      readWorkspacePages(this.workspaceId),
+      this.syncStore.getRevisions(),
+      this.syncStore.isBootstrapped(),
+    ]);
+
+    const allDocs = [...active, ...trashed];
+    const allDocsMap = new Map<string, Document>(allDocs.map((d) => [d.id, d]));
+    const activeOrder = active.map((d) => d.id);
+    const acks: DirtySyncAck[] = [];
+    let recovered = 0;
+
+    for (const [key, marker] of entries) {
+      if (marker.entityType === "document_order") {
+        // Skip only an auto-created blank placeholder order before initial cloud bootstrap
+        if (
+          !bootstrapped &&
+          active.length === 1 &&
+          trashed.length === 0 &&
+          isAutoCreatedBlankPlaceholder(active[0], allDocs, false)
+        ) {
+          acks.push({ key, version: marker.version, generation: marker.generation });
+          continue;
+        }
+
+        const pendingOps = await this.syncStore.getPendingForEntity(key);
+        const queuedOps = pendingOps.filter((op) => !op.inFlight);
+        const inFlightOps = pendingOps.filter((op) => op.inFlight);
+        const latestOp = queuedOps.at(-1) ?? inFlightOps.at(-1);
+
+        const orderMatches =
+          latestOp?.action === "upsert" &&
+          stableJsonEqual(latestOp.payload.orderedIds ?? [], activeOrder) &&
+          (latestOp.localGeneration === undefined || latestOp.localGeneration >= marker.generation);
+
+        if (!orderMatches) {
+          const baseRevision =
+            queuedOps.at(-1)?.baseRevision ?? inFlightOps.at(-1)?.baseRevision ?? revisions[key] ?? null;
+          await this.syncStore.enqueue({
+            ownerId: owner,
+            deviceId: this.deviceId,
+            entityType: "document_order",
+            entityId: "order",
+            action: "upsert",
+            baseRevision,
+            payload: { orderedIds: activeOrder },
+            localVersion: marker.version,
+            localGeneration: marker.generation,
+            coalesce: true,
+          });
+          recovered++;
+        }
+        acks.push({ key, version: marker.version, generation: marker.generation });
+        continue;
+      }
+
+      // Document marker (active upsert, trash upsert, restore upsert, or permanent delete)
+      const doc = allDocsMap.get(marker.entityId);
+      const effectiveAction: "upsert" | "delete" = doc ? "upsert" : "delete";
+
+      // Only clear untouched blank auto-created placeholder before initial bootstrap;
+      // genuine local edits made offline before bootstrap MUST be preserved and queued!
+      if (effectiveAction === "upsert" && doc && isAutoCreatedBlankPlaceholder(doc, allDocs, bootstrapped)) {
+        acks.push({ key, version: marker.version, generation: marker.generation });
+        continue;
+      }
+
+      const pendingOps = await this.syncStore.getPendingForEntity(key);
+      const queuedOps = pendingOps.filter((op) => !op.inFlight);
+      const inFlightOps = pendingOps.filter((op) => op.inFlight);
+      const latestOp = queuedOps.at(-1) ?? inFlightOps.at(-1);
+
+      let alreadyRepresented = false;
+      if (latestOp) {
+        if (effectiveAction === "delete") {
+          alreadyRepresented =
+            latestOp.action === "delete" &&
+            (latestOp.localGeneration === undefined || latestOp.localGeneration >= marker.generation);
+        } else if (doc) {
+          const versionOk =
+            marker.version === "legacy" ||
+            !doc.version ||
+            latestOp.localVersion === undefined ||
+            latestOp.localVersion === doc.version;
+          const genOk =
+            latestOp.localGeneration === undefined || latestOp.localGeneration >= marker.generation;
+          alreadyRepresented =
+            latestOp.action === "upsert" && versionOk && genOk && documentPayloadMatches(latestOp.payload, doc);
+        }
+      }
+
+      if (!alreadyRepresented) {
+        const baseRevision =
+          queuedOps.at(-1)?.baseRevision ?? inFlightOps.at(-1)?.baseRevision ?? revisions[key] ?? null;
+        await this.syncStore.enqueue({
+          ownerId: owner,
+          deviceId: this.deviceId,
+          entityType: "document",
+          entityId: marker.entityId,
+          action: effectiveAction,
+          baseRevision,
+          payload: effectiveAction === "delete" ? { id: marker.entityId } : (doc as unknown as Record<string, unknown>),
+          localVersion: effectiveAction === "upsert" ? (doc?.version ?? marker.version) : marker.version,
+          localGeneration: marker.generation,
+          coalesce: true,
+        });
+        recovered++;
+      }
+
+      acks.push({ key, version: marker.version, generation: marker.generation });
+    }
+
+    if (acks.length > 0) {
+      await acknowledgeDirtySyncMarkers(acks, this.workspaceId);
+    }
+
+    return { recovered, acknowledged: acks.length };
   }
 
   public async pause(reason?: string): Promise<void> {
@@ -578,6 +796,10 @@ export class SyncEngine {
     await this.refreshState({ status: "syncing", lastError: null });
 
     try {
+      // 0. Always reconcile any committed IndexedDB changes before bootstrap/pull so remote
+      // updates can never overwrite locally persisted edits waiting for outbox recovery.
+      await this.reconcileDirtyLocalDocuments();
+
       const bootstrapped = await this.syncStore.isBootstrapped();
       if (!bootstrapped) {
         const snapshot = await this.transport.bootstrap();
@@ -656,6 +878,9 @@ export class SyncEngine {
               } else {
                 await this.syncStore.setRevision(key, result.revision);
               }
+              // Advance any queued follow-up mutation created while this op was in flight
+              // so it commits cleanly with exact optimistic concurrency on the next batch.
+              await this.syncStore.advanceFollowUpBaseRevision(key, op.baseRevision, result.revision);
             }
           } else if (result.status === "rejected" && result.reason === "deleted_tombstone") {
             // Remote entity was already deleted; honor deletion tombstone and prevent resurrection.
@@ -718,8 +943,20 @@ export class SyncEngine {
 
   private async applyBootstrap(data: BootstrapResponse): Promise<void> {
     const store = getDefaultStore();
-    const pendingOps = await this.syncStore.getAllOperations();
+    const [pendingOps, dirtyMarkers] = await Promise.all([
+      this.syncStore.getAllOperations(),
+      readDirtySyncMarkers(this.workspaceId),
+    ]);
     const pendingKeys = new Set(pendingOps.map((op) => op.entityKey));
+    for (const key of Object.keys(dirtyMarkers)) {
+      pendingKeys.add(key);
+    }
+    const protectedDocIds = new Set<string>();
+    for (const key of pendingKeys) {
+      if (key.startsWith("document:")) {
+        protectedDocIds.add(key.slice("document:".length));
+      }
+    }
 
     // Persist server revisions and tombstones
     const mergedRevs = { ...(await this.syncStore.getRevisions()), ...data.revisions };
@@ -780,52 +1017,59 @@ export class SyncEngine {
         const remoteDocs = data.documents.map(toClientDocument);
         const remoteById = new Map(remoteDocs.map((d) => [d.id, d]));
 
-        await applyRemoteDocuments((localDocs) => {
-          const hasAnyPendingDocs = localDocs.some((d) => pendingKeys.has(entityKeyOf("document", d.id)));
-          // If local workspace has zero pending docs (fresh device bootstrap), adopt remote docs directly.
-          if (!hasAnyPendingDocs) {
-            if (data.documentOrder.length > 0) {
-              const ordered: Document[] = [];
-              const seen = new Set<string>();
-              for (const id of data.documentOrder) {
-                const doc = remoteById.get(id);
-                if (doc) {
-                  ordered.push(doc);
-                  seen.add(id);
+        await applyRemoteDocuments(
+          (localDocs, localTrashed) => {
+            const allLocal = [...localDocs, ...localTrashed];
+            const hasAnyPendingDocs = allLocal.some((d) => pendingKeys.has(entityKeyOf("document", d.id)));
+            // If local workspace has zero pending docs (fresh device bootstrap), adopt remote docs directly.
+            if (!hasAnyPendingDocs) {
+              if (data.documentOrder.length > 0) {
+                const ordered: Document[] = [];
+                const seen = new Set<string>();
+                for (const id of data.documentOrder) {
+                  const doc = remoteById.get(id);
+                  if (doc) {
+                    ordered.push(doc);
+                    seen.add(id);
+                  }
+                }
+                for (const doc of remoteDocs) {
+                  if (!seen.has(doc.id)) ordered.push(doc);
+                }
+                return ordered;
+              }
+              return remoteDocs;
+            }
+
+            // Otherwise merge carefully without overwriting dirty local documents (active or trashed).
+            const merged = new Map<string, Document>();
+            for (const localDoc of allLocal) {
+              const key = entityKeyOf("document", localDoc.id);
+              const remoteDoc = remoteById.get(localDoc.id);
+              if (remoteDoc && !pendingKeys.has(key)) {
+                merged.set(localDoc.id, remoteDoc);
+              } else {
+                merged.set(localDoc.id, localDoc);
+              }
+            }
+            for (const remoteDoc of remoteDocs) {
+              if (!merged.has(remoteDoc.id)) {
+                // Avoid duplicate live daily page on the same date in local IndexedDB unique index
+                const dateCollision =
+                  remoteDoc.dateKey &&
+                  typeof remoteDoc.trashedAt !== "number" &&
+                  [...merged.values()].find(
+                    (d) => typeof d.trashedAt !== "number" && d.dateKey === remoteDoc.dateKey && d.id !== remoteDoc.id,
+                  );
+                if (!dateCollision) {
+                  merged.set(remoteDoc.id, remoteDoc);
                 }
               }
-              for (const doc of remoteDocs) {
-                if (!seen.has(doc.id)) ordered.push(doc);
-              }
-              return ordered;
             }
-            return remoteDocs;
-          }
-
-          // Otherwise merge carefully without overwriting dirty local documents.
-          const merged = new Map<string, Document>();
-          for (const localDoc of localDocs) {
-            const key = entityKeyOf("document", localDoc.id);
-            const remoteDoc = remoteById.get(localDoc.id);
-            if (remoteDoc && !pendingKeys.has(key)) {
-              merged.set(localDoc.id, remoteDoc);
-            } else {
-              merged.set(localDoc.id, localDoc);
-            }
-          }
-          for (const remoteDoc of remoteDocs) {
-            if (!merged.has(remoteDoc.id)) {
-              // Avoid duplicate live daily page on the same date in local IndexedDB unique index
-              const dateCollision =
-                remoteDoc.dateKey &&
-                [...merged.values()].find((d) => d.dateKey === remoteDoc.dateKey && d.id !== remoteDoc.id);
-              if (!dateCollision) {
-                merged.set(remoteDoc.id, remoteDoc);
-              }
-            }
-          }
-          return [...merged.values()];
-        });
+            return [...merged.values()];
+          },
+          { protectedIds: protectedDocIds },
+        );
       }
 
       // 4. Calendar blocks
@@ -872,12 +1116,23 @@ export class SyncEngine {
           [...compMap.values()].sort((a, b) => b.completedAt.localeCompare(a.completedAt)),
         );
       }
+
+      // 7. Minimal privacy-safe historical activity preserved across permanent page deletions
+      if (Array.isArray(data.historicalActivity) && data.historicalActivity.length > 0) {
+        const incoming = data.historicalActivity
+          .map((raw) => stripRevision(raw) as unknown as DurableCompletionRecord)
+          .filter((item) => !pendingKeys.has(entityKeyOf("historical_activity", item.id)));
+        await mergeRemoteHistoricalActivity(incoming);
+      }
     });
   }
 
   private async applyChanges(changes: PullChangeItem[]): Promise<void> {
     const store = getDefaultStore();
-    const tombstones = await this.syncStore.getTombstones();
+    const [tombstones, dirtyMarkers] = await Promise.all([
+      this.syncStore.getTombstones(),
+      readDirtySyncMarkers(this.workspaceId),
+    ]);
 
     for (const change of changes) {
       // Skip our own echoed changes (we already recorded their revision in pushBatch)
@@ -892,13 +1147,23 @@ export class SyncEngine {
         continue;
       }
 
-      const hasPending = await this.syncStore.hasPendingForEntity(key);
+      const hasDirtyMarker = Boolean(dirtyMarkers[key]);
+      const hasPending = (await this.syncStore.hasPendingForEntity(key)) || hasDirtyMarker;
+
+      const resolveLocalDocPayload = async (pendingOps: OutboxOperation[]): Promise<Record<string, unknown>> => {
+        if (hasDirtyMarker && change.entityType === "document") {
+          const { active, trashed } = await readWorkspacePages(this.workspaceId);
+          const committed = [...active, ...trashed].find((d) => d.id === change.entityId);
+          if (committed) return committed as unknown as Record<string, unknown>;
+        }
+        return pendingOps.at(-1)?.payload ?? {};
+      };
 
       if (change.action === "delete") {
         await this.syncStore.setTombstone(key, change.revision);
         if (hasPending && change.entityType === "document") {
           const pendingOps = await this.syncStore.getPendingForEntity(key);
-          const localPayload = pendingOps.at(-1)?.payload ?? {};
+          const localPayload = await resolveLocalDocPayload(pendingOps);
           await this.syncStore.putConflict({
             id: `${key}:delete:${change.revision}`,
             entityType: change.entityType,
@@ -920,7 +1185,7 @@ export class SyncEngine {
       const payload = change.payload ?? {};
       if (hasPending && (change.entityType === "document" || change.entityType === "calendar_block")) {
         const pendingOps = await this.syncStore.getPendingForEntity(key);
-        const localPayload = pendingOps.at(-1)?.payload ?? {};
+        const localPayload = await resolveLocalDocPayload(pendingOps);
         if (
           change.entityType !== "document" ||
           documentContentDiffers(localPayload, payload)
@@ -959,6 +1224,13 @@ export class SyncEngine {
           case "document": {
             const incoming = toClientDocument(payload);
             const currentDocs = store.get(documentsAtom);
+            if (typeof incoming.trashedAt === "number") {
+              await applyRemoteDocuments((docs, trashed) => ({
+                active: docs.filter((d) => d.id !== incoming.id),
+                trashed: [incoming, ...trashed.filter((d) => d.id !== incoming.id)],
+              }));
+              break;
+            }
             // Check for daily-page date collision against a DIFFERENT local document ID
             const colliding = incoming.dateKey
               ? currentDocs.find((d) => d.dateKey === incoming.dateKey && d.id !== incoming.id)
@@ -982,17 +1254,20 @@ export class SyncEngine {
                 return;
               }
               // Replace untouched empty placeholder daily page with the real cloud daily page
-              await applyRemoteDocuments((docs) => docs.map((d) => (d.id === colliding.id ? incoming : d)));
+              await applyRemoteDocuments((docs, trashed) => ({
+                active: docs.map((d) => (d.id === colliding.id ? incoming : d)),
+                trashed: trashed.filter((d) => d.id !== incoming.id),
+              }));
               return;
             }
-            await applyRemoteDocuments((docs) => {
+            await applyRemoteDocuments((docs, trashed) => {
               const idx = docs.findIndex((d) => d.id === incoming.id);
-              if (idx >= 0) {
-                const next = [...docs];
-                next[idx] = incoming;
-                return next;
-              }
-              return [...docs, incoming];
+              const nextActive =
+                idx >= 0 ? docs.map((d, i) => (i === idx ? incoming : d)) : [...docs, incoming];
+              return {
+                active: nextActive,
+                trashed: trashed.filter((d) => d.id !== incoming.id),
+              };
             });
             break;
           }
@@ -1074,6 +1349,11 @@ export class SyncEngine {
             writeLocalCompletedTasks([task, ...existing].sort((a, b) => b.completedAt.localeCompare(a.completedAt)));
             break;
           }
+          case "historical_activity": {
+            const rec = stripRevision(payload) as unknown as DurableCompletionRecord;
+            await mergeRemoteHistoricalActivity([rec]);
+            break;
+          }
         }
       });
     }
@@ -1084,7 +1364,10 @@ export class SyncEngine {
     await runWithoutSyncEcho(async () => {
       switch (entityType) {
         case "document": {
-          await applyRemoteDocuments((docs) => docs.filter((d) => d.id !== entityId));
+          await applyRemoteDocuments((docs, trashed) => ({
+            active: docs.filter((d) => d.id !== entityId),
+            trashed: trashed.filter((d) => d.id !== entityId),
+          }));
           break;
         }
         case "goal_category": {
@@ -1120,6 +1403,10 @@ export class SyncEngine {
           writeLocalCompletedTasks(readLocalCompletedTasks().filter((t) => t.id !== entityId));
           break;
         }
+        case "historical_activity": {
+          await removeRemoteHistoricalActivity(entityId);
+          break;
+        }
         default:
           break;
       }
@@ -1138,15 +1425,19 @@ export class SyncEngine {
 
     if (resolution === "use_cloud") {
       await this.syncStore.removeOperationsForEntity(key);
+      await acknowledgeDirtySyncMarkers([{ key }], this.workspaceId);
       await this.syncStore.setRevision(key, conflict.remoteRevision);
       if (conflict.kind === "delete_conflict") {
         await this.applyRemoteDeleteLocally(conflict.entityType, conflict.entityId);
       } else if (conflict.entityType === "document") {
         const remoteDoc = toClientDocument(conflict.remotePayload);
-        await applyRemoteDocuments((docs) => {
-          const filtered = docs.filter((d) => d.id !== conflict.entityId && d.id !== remoteDoc.id);
-          return [...filtered, remoteDoc];
-        });
+        await applyRemoteDocuments(
+          (docs) => {
+            const filtered = docs.filter((d) => d.id !== conflict.entityId && d.id !== remoteDoc.id);
+            return [...filtered, remoteDoc];
+          },
+          { forceOverwriteIds: new Set([conflict.entityId, remoteDoc.id]) },
+        );
       } else if (conflict.entityType === "calendar_block") {
         await applyRemoteCalendarBlock(conflict.entityId, stripRevision(conflict.remotePayload) as unknown as Block);
       }
@@ -1157,6 +1448,7 @@ export class SyncEngine {
 
     if (resolution === "keep_local") {
       await this.syncStore.removeOperationsForEntity(key);
+      await acknowledgeDirtySyncMarkers([{ key }], this.workspaceId);
       await this.syncStore.setRevision(key, conflict.remoteRevision);
       await this.syncStore.enqueue({
         ownerId: this.ownerId,
@@ -1191,12 +1483,16 @@ export class SyncEngine {
       };
 
       await this.syncStore.removeOperationsForEntity(key);
+      await acknowledgeDirtySyncMarkers([{ key }], this.workspaceId);
       await this.syncStore.setRevision(entityKeyOf("document", remoteDoc.id), conflict.remoteRevision);
 
-      await applyRemoteDocuments((docs) => {
-        const rest = docs.filter((d) => d.id !== conflict.entityId && d.id !== remoteDoc.id);
-        return [...rest, remoteDoc, copyDoc];
-      });
+      await applyRemoteDocuments(
+        (docs) => {
+          const rest = docs.filter((d) => d.id !== conflict.entityId && d.id !== remoteDoc.id);
+          return [...rest, remoteDoc, copyDoc];
+        },
+        { forceOverwriteIds: new Set([conflict.entityId, remoteDoc.id]) },
+      );
 
       await this.syncStore.enqueue({
         ownerId: this.ownerId,
@@ -1235,12 +1531,16 @@ export class SyncEngine {
       };
 
       await this.syncStore.removeOperationsForEntity(key);
+      await acknowledgeDirtySyncMarkers([{ key }], this.workspaceId);
       await this.syncStore.setRevision(entityKeyOf("document", mergedDoc.id), conflict.remoteRevision);
 
-      await applyRemoteDocuments((docs) => {
-        const rest = docs.filter((d) => d.id !== conflict.entityId && d.id !== mergedDoc.id);
-        return [...rest, mergedDoc];
-      });
+      await applyRemoteDocuments(
+        (docs) => {
+          const rest = docs.filter((d) => d.id !== conflict.entityId && d.id !== mergedDoc.id);
+          return [...rest, mergedDoc];
+        },
+        { forceOverwriteIds: new Set([conflict.entityId, mergedDoc.id]) },
+      );
 
       await this.syncStore.enqueue({
         ownerId: this.ownerId,

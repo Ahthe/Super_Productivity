@@ -2,14 +2,8 @@ import { useAtomValue } from "jotai";
 import { useEffect, useState } from "react";
 import { saveStatusAtom } from "../../utils/atoms/multi-document";
 import { scheduledBlocks } from "../calendar/schedule";
-import {
-  authStateAtom,
-  requestPasswordReset,
-  signInWithEmail,
-  signInWithGoogle,
-  signOutAccount,
-  signUpWithEmail,
-} from "./auth";
+import { authStateAtom, signOutAccount } from "./auth";
+import { openAuthDialog } from "./auth-dialog";
 import type { preview } from "./backup";
 import { getSyncEngine, syncStateAtom, type SyncDisplayStatus } from "./engine";
 import {
@@ -31,21 +25,28 @@ import {
 import "./sync.css";
 
 function count(value: number, unit: string) {
-  return value + " " + unit + (value === 1 ? "" : "s");
+  return `${value} ${unit}${value === 1 ? "" : "s"}`;
 }
 
-function statusLabel(status: SyncDisplayStatus): string {
+function statusLabel(
+  status: SyncDisplayStatus,
+  pendingCount: number,
+  lastSyncedAt: string | null,
+  saveStatus: "saving" | "error" | "saved",
+): string {
+  if (saveStatus === "error") return "Couldn't save changes";
   switch (status) {
-    case "saved":
-      return "Saved";
-    case "syncing":
-      return "Syncing";
-    case "offline":
-      return "Offline";
-    case "paused":
-      return "Sync paused";
     case "conflict":
-      return "Conflict detected";
+      return "Review changes";
+    case "syncing":
+      return "Syncing…";
+    case "paused":
+      return "Sync pending";
+    case "offline":
+      return "Saved on this device";
+    case "saved":
+      if (pendingCount > 0) return "Sync pending";
+      return lastSyncedAt ? "Synced" : "Saved on this device";
   }
 }
 
@@ -59,18 +60,12 @@ function formatLastSync(iso: string | null): string {
   return new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
-type AuthFormMode = "signin" | "signup" | "reset";
-
-export function Account() {
+export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
   const saved = useAtomValue(saveStatusAtom);
   const auth = useAtomValue(authStateAtom);
   const syncState = useAtomValue(syncStateAtom);
 
-  const [authMode, setAuthMode] = useState<AuthFormMode>("signin");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
-  const [authMessage, setAuthMessage] = useState("");
   const [authError, setAuthError] = useState("");
   const [confirmSignOut, setConfirmSignOut] = useState(false);
 
@@ -78,7 +73,7 @@ export function Account() {
   const [migrationBusy, setMigrationBusy] = useState(false);
   const [continuedLocally, setContinuedLocally] = useState(false);
 
-  // Existing local backup / restore state (preserved from Astra's implementation)
+  // Existing local backup / restore state
   const [selected, set] = useState<Awaited<ReturnType<typeof preview>>>();
   const [error, fail] = useState("");
   const [busy, pending] = useState(false);
@@ -119,49 +114,6 @@ export function Account() {
     }
   }
 
-  async function submitAuth(e: React.FormEvent) {
-    e.preventDefault();
-    setAuthError("");
-    setAuthMessage("");
-    if (!email.trim()) {
-      setAuthError("Enter your email address.");
-      return;
-    }
-    setAuthBusy(true);
-    try {
-      if (authMode === "reset") {
-        const res = await requestPasswordReset(email);
-        if (res.error) setAuthError(res.error);
-        else setAuthMessage("Check your email for a password reset link.");
-        return;
-      }
-      if (password.length < 6) {
-        setAuthError("Password must be at least 6 characters.");
-        return;
-      }
-      if (authMode === "signin") {
-        const res = await signInWithEmail(email, password);
-        if (res.error) setAuthError(res.error);
-        else {
-          setPassword("");
-          setContinuedLocally(false);
-        }
-      } else {
-        const res = await signUpWithEmail(email, password);
-        if (res.error) setAuthError(res.error);
-        else if (res.needsConfirmation) {
-          setAuthMessage("Check your email to confirm your account, then sign in.");
-          setPassword("");
-        } else {
-          setPassword("");
-          setContinuedLocally(false);
-        }
-      }
-    } finally {
-      setAuthBusy(false);
-    }
-  }
-
   async function handleSignOut(syncFirst = false) {
     setAuthBusy(true);
     setAuthError("");
@@ -182,106 +134,10 @@ export function Account() {
 
   const locked = busy || saved !== "saved";
 
-  const renderAuthForm = (heading?: string) => (
-    <form className="sp-sync-form" onSubmit={(e) => void submitAuth(e)}>
-      {heading && <p className="sp-sync-meta">{heading}</p>}
-      <fieldset className="sp-sync-tabs" aria-label="Account mode">
-        <button
-          type="button"
-          aria-pressed={authMode === "signin"}
-          onClick={() => {
-            setAuthMode("signin");
-            setAuthError("");
-            setAuthMessage("");
-          }}
-        >
-          Sign in
-        </button>
-        <button
-          type="button"
-          aria-pressed={authMode === "signup"}
-          onClick={() => {
-            setAuthMode("signup");
-            setAuthError("");
-            setAuthMessage("");
-          }}
-        >
-          Create account
-        </button>
-      </fieldset>
-      <label className="sp-sync-field">
-        <span>Email</span>
-        <input
-          className="sp-sync-input"
-          type="email"
-          autoComplete="email"
-          placeholder="you@example.com"
-          required
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-        />
-      </label>
-      {authMode !== "reset" && (
-        <label className="sp-sync-field">
-          <span>Password</span>
-          <input
-            className="sp-sync-input"
-            type="password"
-            autoComplete={authMode === "signup" ? "new-password" : "current-password"}
-            placeholder="At least 6 characters"
-            required
-            minLength={6}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
-        </label>
-      )}
-      {authError && (
-        <p role="alert" className="sp-sync-error">
-          {authError}
-        </p>
-      )}
-      {authMessage && (
-        <p aria-live="polite" className="sp-sync-notice">
-          {authMessage}
-        </p>
-      )}
-      <button type="submit" className="sp-sync-primary" disabled={authBusy}>
-        {authBusy
-          ? "Please wait…"
-          : authMode === "reset"
-            ? "Send reset link"
-            : authMode === "signup"
-              ? "Create account"
-              : "Sign in"}
-      </button>
-      {auth.googleEnabled && authMode !== "reset" && (
-        <button
-          type="button"
-          disabled={authBusy}
-          onClick={() => {
-            setAuthError("");
-            void signInWithGoogle().then((res) => {
-              if (res.error) setAuthError(res.error);
-            });
-          }}
-        >
-          Continue with Google
-        </button>
-      )}
-      <button
-        type="button"
-        className="sp-sync-link"
-        onClick={() => {
-          setAuthMode(authMode === "reset" ? "signin" : "reset");
-          setAuthError("");
-          setAuthMessage("");
-        }}
-      >
-        {authMode === "reset" ? "Back to sign in" : "Forgot password?"}
-      </button>
-    </form>
-  );
+  const launchAuth = (mode: "signin" | "signup", heading?: string) => {
+    onCloseMenu?.();
+    openAuthDialog({ mode, heading });
+  };
 
   return (
     <div className="system-storage">
@@ -290,9 +146,9 @@ export function Account() {
           <>
             <div className="sp-sync-header">
               <strong>Guest mode</strong>
-              <span className="sp-sync-status" data-status="saved">
+              <span className="sp-sync-status" data-status={saved === "error" ? "conflict" : "saved"}>
                 <span className="sp-sync-dot" aria-hidden="true" />
-                Saved
+                {saved === "error" ? "Couldn't save changes" : "Saved on this device"}
               </span>
             </div>
             <p className="sp-sync-meta">
@@ -306,7 +162,7 @@ export function Account() {
             <strong>Checking account</strong>
             <span className="sp-sync-status" data-status="syncing">
               <span className="sp-sync-dot" aria-hidden="true" />
-              Syncing
+              Syncing…
             </span>
           </div>
         )}
@@ -315,13 +171,30 @@ export function Account() {
           <>
             <div className="sp-sync-header">
               <strong>Guest mode</strong>
-              <span className="sp-sync-status" data-status="saved">
+              <span className="sp-sync-status" data-status={saved === "error" ? "conflict" : "saved"}>
                 <span className="sp-sync-dot" aria-hidden="true" />
-                Saved
+                {saved === "error" ? "Couldn't save changes" : "Saved on this device"}
               </span>
             </div>
             <p className="sp-sync-meta">Sign in to sync across devices, or keep writing locally.</p>
-            {renderAuthForm()}
+            {auth.notice && (
+              <p role="alert" className="sp-sync-error">
+                {auth.notice}
+              </p>
+            )}
+            <button
+              type="button"
+              className="sp-sync-primary"
+              onClick={() => launchAuth("signin")}
+            >
+              Sign in
+            </button>
+            <button
+              type="button"
+              onClick={() => launchAuth("signup")}
+            >
+              Create account
+            </button>
           </>
         )}
 
@@ -331,13 +204,19 @@ export function Account() {
               <strong>Account paused</strong>
               <span className="sp-sync-status" data-status="paused">
                 <span className="sp-sync-dot" aria-hidden="true" />
-                Sync paused
+                Sync pending
               </span>
             </div>
             <p className="sp-sync-meta">
               Your session expired. Unsynced edits ({syncState.pendingCount}) are safely kept on this device.
             </p>
-            {renderAuthForm("Sign in again to resume syncing.")}
+            <button
+              type="button"
+              className="sp-sync-primary"
+              onClick={() => launchAuth("signin", "Sign in again to resume syncing.")}
+            >
+              Sign in again
+            </button>
           </>
         )}
 
@@ -349,17 +228,23 @@ export function Account() {
               </span>
               <span
                 className="sp-sync-status"
-                data-status={inOwnAccountWorkspace ? syncState.status : "paused"}
+                data-status={saved === "error" ? "conflict" : inOwnAccountWorkspace ? syncState.status : "paused"}
               >
                 <span className="sp-sync-dot" aria-hidden="true" />
-                {inOwnAccountWorkspace ? statusLabel(syncState.status) : "Local only"}
+                {inOwnAccountWorkspace
+                  ? statusLabel(syncState.status, syncState.pendingCount, syncState.lastSyncedAt, saved)
+                  : saved === "error"
+                    ? "Couldn't save changes"
+                    : "Saved on this device"}
               </span>
             </div>
 
             {inOwnAccountWorkspace ? (
               <>
                 <p className="sp-sync-meta">
-                  Last sync · {formatLastSync(syncState.lastSyncedAt)}
+                  {syncState.status === "offline"
+                    ? "Offline · Writing continues locally and syncs when reconnected."
+                    : `Last sync · ${formatLastSync(syncState.lastSyncedAt)}`}
                   {syncState.pendingCount > 0 ? ` · ${count(syncState.pendingCount, "pending change")}` : ""}
                 </p>
 
@@ -373,9 +258,12 @@ export function Account() {
                   <button
                     type="button"
                     className="sp-sync-primary"
-                    onClick={() => window.dispatchEvent(new Event("sp-open-conflicts"))}
+                    onClick={() => {
+                      onCloseMenu?.();
+                      window.dispatchEvent(new Event("sp-open-conflicts"));
+                    }}
                   >
-                    Review conflicts ({syncState.conflictCount})
+                    Review changes ({syncState.conflictCount})
                   </button>
                 )}
 
@@ -438,7 +326,10 @@ export function Account() {
                       <p>
                         Local workspace:{" "}
                         {[
-                          count(migrationPreview.pages, "page"),
+                          count(migrationPreview.pages, "active page"),
+                          ...(migrationPreview.trashedPages > 0
+                            ? [count(migrationPreview.trashedPages, "deleted page")]
+                            : []),
                           count(migrationPreview.goals, "goal"),
                           count(migrationPreview.blocks, "block"),
                           count(migrationPreview.snapshots, "snapshot"),
@@ -448,21 +339,36 @@ export function Account() {
                       <p>Inspecting your local workspace…</p>
                     )}
                     <p>Your original local workspace stays untouched.</p>
+                    {authError && (
+                      <p role="alert" className="sp-sync-error">
+                        {authError}
+                      </p>
+                    )}
                     <button
                       type="button"
                       className="sp-sync-primary"
                       disabled={migrationBusy || locked}
                       onClick={() => {
                         if (!auth.user) return;
+                        setAuthError("");
                         setMigrationBusy(true);
                         void importWorkspaceToAccount({
                           userId: auth.user.id,
                           email: auth.user.email,
                           sourceScope: guest,
-                        }).catch(() => {
-                          setMigrationBusy(false);
-                          setAuthError("Could not import local workspace.");
-                        });
+                        })
+                          .then((res) => {
+                            if (res.reason === "already_initialized") {
+                              setMigrationBusy(false);
+                              setAuthError(
+                                "This account workspace already has saved data. Open your cloud workspace instead so existing notes are not overwritten.",
+                              );
+                            }
+                          })
+                          .catch(() => {
+                            setMigrationBusy(false);
+                            setAuthError("Could not import local workspace.");
+                          });
                       }}
                     >
                       {migrationBusy ? "Importing…" : "Import my existing local workspace"}
@@ -505,10 +411,7 @@ export function Account() {
                     >
                       Open my cloud workspace
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setContinuedLocally(false)}
-                    >
+                    <button type="button" onClick={() => setContinuedLocally(false)}>
                       Import local workspace…
                     </button>
                     <button type="button" disabled={authBusy} onClick={() => void handleSignOut(false)}>
@@ -534,9 +437,7 @@ export function Account() {
           onChange={(e) => switchWorkspace(e.target.value)}
         >
           <option value={guest}>Original workspace</option>
-          {scopeAccountId && (
-            <option value={scope}>Account workspace</option>
-          )}
+          {scopeAccountId && <option value={scope}>Account workspace</option>}
           {list.map((c, i) => (
             <option key={c.id} value={c.id}>
               Copy {i + 1} · {new Date(c.created).toLocaleDateString()}
@@ -577,6 +478,7 @@ export function Account() {
           <p>
             {[
               count(selected.data.pages.length, "page"),
+              ...(selected.trashedPages > 0 ? [count(selected.trashedPages, "deleted page")] : []),
               count(selected.goals, "goal"),
               count(selected.data.blocks.length + scheduledBlocks(selected.data.pages).length, "block"),
               count(selected.snapshots, "snapshot"),
@@ -585,6 +487,7 @@ export function Account() {
           <p>Opens a separate local copy. Your current pages stay here.</p>
           <button
             type="button"
+            className="sp-sync-primary"
             disabled={locked}
             onClick={() =>
               runBackupAction(async () => switchWorkspace(await (await import("./backup")).restore(selected.data)))
@@ -595,7 +498,11 @@ export function Account() {
         </>
       )}
 
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <p role="alert" className="sp-sync-error">
+          {error}
+        </p>
+      )}
     </div>
   );
 }

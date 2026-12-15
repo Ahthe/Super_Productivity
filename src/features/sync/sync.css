@@ -1,3 +1,5 @@
+/* Account, Auth Dialog, Sync Status & Conflict Review */
+
 .sp-sync-section {
   display: flex;
   flex-direction: column;
@@ -12,8 +14,9 @@
 }
 
 .sp-sync-email {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 500;
+  color: var(--sp-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -24,10 +27,12 @@
   align-items: center;
   gap: 6px;
   font-size: 11px;
+  font-weight: 500;
   line-height: 1;
   padding: 4px 8px;
   border-radius: 999px;
-  background: color-mix(in srgb, currentColor 7%, transparent);
+  background: var(--sp-hover);
+  color: var(--sp-text-secondary);
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -36,33 +41,27 @@
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  background: currentColor;
-  opacity: 0.55;
+  background: var(--sp-text-muted);
 }
 
 .sp-sync-status[data-status="saved"] .sp-sync-dot {
-  background: #16a34a;
-  opacity: 0.9;
+  background: var(--sp-accent);
 }
 
 .sp-sync-status[data-status="syncing"] .sp-sync-dot {
-  background: #2563eb;
-  opacity: 0.9;
+  background: #3b82f6;
 }
 
 .sp-sync-status[data-status="offline"] .sp-sync-dot {
-  background: #737373;
-  opacity: 0.85;
+  background: var(--sp-text-muted);
 }
 
 .sp-sync-status[data-status="paused"] .sp-sync-dot {
-  background: #d97706;
-  opacity: 0.9;
+  background: var(--sp-warning);
 }
 
 .sp-sync-status[data-status="conflict"] .sp-sync-dot {
-  background: #dc2626;
-  opacity: 0.95;
+  background: var(--sp-danger);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -84,111 +83,55 @@
 }
 
 .sp-sync-meta {
-  font-size: 11.5px;
-  opacity: 0.68;
+  font-size: 12px;
+  color: var(--sp-text-secondary);
   line-height: 1.45;
-  margin-top: 0;
-}
-
-.sp-sync-form {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 4px;
-}
-
-.sp-sync-field {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  font-size: 11.5px;
-}
-
-.sp-sync-field span {
-  opacity: 0.72;
-}
-
-.system-storage .sp-sync-field {
-  display: flex;
-  align-items: stretch;
-  justify-content: flex-start;
-  min-height: 0;
-  margin-top: 0;
-  background: transparent;
-  cursor: default;
-}
-
-.system-storage .sp-sync-input {
-  width: 100%;
-  min-height: 36px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
-  background: color-mix(in srgb, currentColor 4%, transparent);
-  color: inherit;
-  font-size: 13px;
-  outline: none;
-}
-
-.system-storage .sp-sync-input:focus-visible {
-  border-color: color-mix(in srgb, currentColor 45%, transparent);
-  outline: 2px solid color-mix(in srgb, currentColor 18%, transparent);
-}
-
-.sp-sync-tabs {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px;
-  padding: 3px;
   margin: 0;
-  border: 0;
-  border-radius: 8px;
-  background: color-mix(in srgb, currentColor 6%, transparent);
 }
 
-.system-storage .sp-sync-tabs button {
-  min-height: 30px;
-  margin-top: 0;
-  border-radius: 6px;
-  background: transparent;
-  font-size: 12px;
-  opacity: 0.75;
+/* Explicit high-contrast primary action tokens — NEVER currentColor! */
+.sp-btn-primary,
+.system-storage .sp-sync-primary,
+.sp-dialog .sp-sync-primary {
+  background: var(--sp-primary-button);
+  color: var(--sp-primary-button-text);
+  font-weight: 600;
+  border: 1px solid transparent;
 }
 
-.system-storage .sp-sync-tabs button[aria-pressed="true"] {
-  background: color-mix(in srgb, currentColor 11%, transparent);
-  opacity: 1;
-  font-weight: 500;
+.sp-btn-primary:focus-visible,
+.system-storage .sp-sync-primary:focus-visible,
+.sp-dialog .sp-sync-primary:focus-visible {
+  outline: 2px solid var(--sp-focus-ring);
+  outline-offset: 2px;
 }
 
-.system-storage .sp-sync-primary {
-  background: currentColor;
-  color: #ffffff;
-  font-weight: 500;
+.sp-btn-primary:disabled,
+.system-storage .sp-sync-primary:disabled,
+.sp-dialog .sp-sync-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
-.dark .system-storage .sp-sync-primary {
-  color: #0a0a0a;
+.sp-btn-primary:hover:not(:disabled),
+.system-storage .sp-sync-primary:hover:not(:disabled),
+.sp-dialog .sp-sync-primary:hover:not(:disabled) {
+  background: var(--sp-primary-button-hover);
+  color: var(--sp-primary-button-text);
 }
 
-.system-storage .sp-sync-link {
-  min-height: 30px;
-  margin-top: 2px;
-  background: transparent;
-  font-size: 12px;
-  opacity: 0.72;
-  justify-content: flex-start;
-  padding: 0 2px;
-}
-
-.system-storage .sp-sync-link:hover {
-  opacity: 1;
+.sp-btn-primary:active:not(:disabled),
+.system-storage .sp-sync-primary:active:not(:disabled),
+.sp-dialog .sp-sync-primary:active:not(:disabled) {
+  background: var(--sp-primary-button-active);
+  color: var(--sp-primary-button-text);
+  transform: scale(0.99);
 }
 
 .sp-sync-row {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
+  gap: 8px;
 }
 
 .system-storage .sp-sync-row button {
@@ -197,35 +140,300 @@
 
 .sp-sync-divider {
   height: 1px;
-  margin: 10px 0 4px;
-  background: color-mix(in srgb, currentColor 10%, transparent);
+  margin: 12px 0 6px;
+  background: var(--sp-border);
 }
 
 .sp-sync-subhead {
   font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.03em;
   text-transform: uppercase;
-  opacity: 0.55;
+  color: var(--sp-text-muted);
   margin-top: 2px;
 }
 
 .sp-sync-notice {
-  font-size: 12px;
-  line-height: 1.45;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: color-mix(in srgb, currentColor 6%, transparent);
+  font-size: 12.5px;
+  line-height: 1.5;
+  padding: 10px 12px;
+  border-radius: var(--sp-radius-sm);
+  background: var(--sp-hover);
+  color: var(--sp-text);
+  border: 1px solid var(--sp-border);
+}
+
+.sp-sync-notice p {
+  margin: 4px 0 0;
+  color: var(--sp-text-secondary);
+}
+
+.sp-sync-notice p:first-child {
+  margin-top: 0;
 }
 
 .sp-sync-error {
-  font-size: 12px;
-  line-height: 1.4;
-  color: #b91c1c;
+  font-size: 12.5px;
+  line-height: 1.45;
+  padding: 8px 10px;
+  border-radius: var(--sp-radius-sm);
+  background: var(--sp-danger-soft);
+  color: var(--sp-danger);
+  border: 1px solid color-mix(in srgb, var(--sp-danger) 28%, transparent);
+  margin: 0;
 }
 
-.dark .sp-sync-error {
-  color: #fca5a5;
+/* Dedicated Auth Dialog — desktop 396px, mobile keyboard-aware sheet */
+.sp-dialog.sp-auth-dialog {
+  width: min(400px, calc(100vw - 24px));
+  max-height: calc(var(--sp-app-height, 100dvh) - 24px);
+  padding: 20px 22px 22px;
+  border-radius: var(--sp-radius-lg);
+  background: var(--sp-elevated);
+  color: var(--sp-text);
+  border: 1px solid var(--sp-border);
+  box-shadow: var(--sp-shadow-dialog);
+  overflow: hidden;
+}
+
+.sp-auth-dialog .sp-auth-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 0 14px;
+  gap: 12px;
+}
+
+.sp-auth-dialog .sp-auth-header h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--sp-text);
+}
+
+.sp-auth-dialog .sp-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: var(--sp-radius-sm);
+  color: var(--sp-text-secondary);
+  background: transparent;
+}
+
+.sp-auth-dialog .sp-icon-btn:hover {
+  background: var(--sp-hover);
+  color: var(--sp-text);
+}
+
+.sp-auth-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px;
+}
+
+.sp-auth-form,
+.sp-auth-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sp-auth-subtitle {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--sp-text-secondary);
+}
+
+.sp-auth-subtitle strong {
+  color: var(--sp-text);
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.sp-sync-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  margin: 0;
+  border: 1px solid var(--sp-border);
+  border-radius: var(--sp-radius-sm);
+  background: var(--sp-input-bg);
+}
+
+.sp-auth-dialog .sp-sync-tabs button {
+  min-height: 36px;
+  min-width: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sp-text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  transition:
+    background-color var(--sp-dur-hover) var(--sp-ease-out),
+    color var(--sp-dur-hover) var(--sp-ease-out);
+}
+
+.sp-auth-dialog .sp-sync-tabs button[aria-pressed="true"] {
+  background: var(--sp-elevated);
+  color: var(--sp-text);
+  box-shadow: var(--sp-shadow-subtle);
+}
+
+.sp-auth-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sp-auth-field label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--sp-text-secondary);
+}
+
+.sp-auth-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sp-auth-dialog .sp-auth-inline-link {
+  min-height: 28px;
+  min-width: 0;
+  padding: 0 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--sp-accent);
+  background: transparent;
+}
+
+.sp-auth-dialog .sp-auth-inline-link:hover {
+  background: var(--sp-accent-soft);
+}
+
+.sp-sync-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border-radius: var(--sp-radius-sm);
+  border: 1px solid var(--sp-input-border);
+  background: var(--sp-input-bg);
+  color: var(--sp-text);
+  font-size: 14px;
+  line-height: 1.35;
+  outline: none;
+  transition:
+    border-color var(--sp-dur-hover) var(--sp-ease-out),
+    box-shadow var(--sp-dur-hover) var(--sp-ease-out);
+}
+
+.sp-sync-input::placeholder {
+  color: var(--sp-text-muted);
+}
+
+.sp-sync-input:focus-visible {
+  border-color: var(--sp-input-border-focus);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--sp-focus-ring) 24%, transparent);
+}
+
+.sp-password-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.sp-password-input {
+  padding-right: 44px;
+}
+
+.sp-auth-dialog .sp-password-toggle {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  color: var(--sp-text-secondary);
+  background: transparent;
+}
+
+.sp-auth-dialog .sp-password-toggle:hover {
+  background: var(--sp-hover);
+  color: var(--sp-text);
+}
+
+.sp-auth-dialog .sp-btn {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: var(--sp-radius-sm);
+  font-size: 14px;
+  font-weight: 550;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition:
+    background-color var(--sp-dur-hover) var(--sp-ease-out),
+    color var(--sp-dur-hover) var(--sp-ease-out),
+    transform var(--sp-dur-press) var(--sp-ease-out);
+}
+
+.sp-auth-dialog .sp-btn-secondary {
+  background: var(--sp-secondary-button);
+  color: var(--sp-secondary-button-text);
+  border: 1px solid var(--sp-border);
+}
+
+.sp-auth-dialog .sp-btn-secondary:hover:not(:disabled) {
+  background: var(--sp-secondary-button-hover);
+}
+
+.sp-auth-dialog .sp-btn-ghost {
+  background: transparent;
+  color: var(--sp-text-secondary);
+}
+
+.sp-auth-dialog .sp-btn-ghost:hover:not(:disabled) {
+  background: var(--sp-hover);
+  color: var(--sp-text);
+}
+
+@media (max-width: 560px) {
+  .sp-dialog.sp-auth-dialog {
+    width: calc(100vw - 16px);
+    max-width: 440px;
+    max-height: calc(var(--sp-app-height, 100dvh) - 16px);
+    padding: 18px 18px calc(18px + env(safe-area-inset-bottom, 0px));
+    border-radius: var(--sp-radius-lg);
+  }
+
+  /* 16px prevents iOS/mobile browser auto-zoom on focus */
+  .sp-sync-input {
+    font-size: 16px;
+  }
+
+  .sp-auth-dialog .sp-icon-btn,
+  .sp-auth-dialog .sp-password-toggle {
+    min-width: 44px;
+    min-height: 44px;
+    width: 44px;
+    height: 44px;
+  }
 }
 
 /* Conflict review sheet */
@@ -239,9 +447,10 @@
 }
 
 .sp-conflict-card {
-  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
-  border-radius: 10px;
+  border: 1px solid var(--sp-border);
+  border-radius: var(--sp-radius-md);
   padding: 12px;
+  background: var(--sp-surface);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -250,6 +459,7 @@
 .sp-conflict-card h3 {
   font-size: 13.5px;
   font-weight: 600;
+  color: var(--sp-text);
   margin: 0;
 }
 
@@ -266,9 +476,10 @@
 }
 
 .sp-conflict-pane {
-  border-radius: 8px;
+  border-radius: var(--sp-radius-sm);
   padding: 8px 10px;
-  background: color-mix(in srgb, currentColor 5%, transparent);
+  background: var(--sp-hover);
+  border: 1px solid var(--sp-border);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -276,13 +487,14 @@
 
 .sp-conflict-pane strong {
   font-size: 11px;
-  opacity: 0.68;
+  color: var(--sp-text-secondary);
 }
 
 .sp-conflict-pane pre {
   margin: 0;
   font-size: 12px;
   line-height: 1.45;
+  color: var(--sp-text);
   white-space: pre-wrap;
   word-break: break-word;
   max-height: 140px;
@@ -299,11 +511,19 @@
 .sp-conflict-card .sp-conflict-actions button {
   min-height: 36px;
   padding: 0 12px;
-  border-radius: 8px;
+  border-radius: var(--sp-radius-sm);
   font-size: 12.5px;
-  background: color-mix(in srgb, currentColor 8%, transparent);
+  font-weight: 500;
+  background: var(--sp-secondary-button);
+  color: var(--sp-secondary-button-text);
 }
 
-.sp-conflict-card .sp-conflict-actions button:hover {
-  background: color-mix(in srgb, currentColor 14%, transparent);
+.sp-conflict-card .sp-conflict-actions button:hover:not(:disabled) {
+  background: var(--sp-secondary-button-hover);
+}
+
+@media (pointer: coarse) {
+  .sp-conflict-card .sp-conflict-actions button {
+    min-height: 44px;
+  }
 }

@@ -1,5 +1,5 @@
 import { Prec, StateEffect, StateField, Transaction, type EditorState } from "@codemirror/state";
-import { Decoration, EditorView, WidgetType, keymap, showTooltip } from "@codemirror/view";
+import { Decoration, EditorView, WidgetType, keymap, showTooltip, tooltips, type TooltipView } from "@codemirror/view";
 import { invertedEffects, isolateHistory, undo } from "@codemirror/commands";
 import { getDefaultStore } from "jotai";
 import { createRoot } from "react-dom/client";
@@ -7,6 +7,7 @@ import { lazy, Suspense } from "react";
 import { documentsAtom } from "../../utils/atoms/multi-document";
 import { goalsAtom } from "../goals/model";
 import { registry, slashMatch, type Module, type Kind } from "./registry";
+import { requestEditorFocus } from "../../utils/focus-policy";
 import "./modules.css";
 
 const Panel = lazy(() => import("./panel"));
@@ -46,6 +47,18 @@ const menu = StateField.define<Menu>({
     return slashMatch(tr.newDoc.sliceString(0, main.head), "");
   },
 });
+
+const CMD_ICONS: Record<Kind, string> = {
+  heatmap:
+    '<svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true"><rect x="1.5" y="1.5" width="3.5" height="3.5" rx="1"/><rect x="6.25" y="1.5" width="3.5" height="3.5" rx="1" opacity=".45"/><rect x="11" y="1.5" width="3.5" height="3.5" rx="1" opacity=".8"/><rect x="1.5" y="6.25" width="3.5" height="3.5" rx="1" opacity=".6"/><rect x="6.25" y="6.25" width="3.5" height="3.5" rx="1"/><rect x="11" y="6.25" width="3.5" height="3.5" rx="1" opacity=".3"/><rect x="1.5" y="11" width="3.5" height="3.5" rx="1" opacity=".3"/><rect x="6.25" y="11" width="3.5" height="3.5" rx="1" opacity=".75"/><rect x="11" y="11" width="3.5" height="3.5" rx="1"/></svg>',
+  dashboard:
+    '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="9" width="3" height="5" rx="0.75"/><rect x="6.5" y="5.5" width="3" height="8.5" rx="0.75"/><rect x="11" y="2.5" width="3" height="11.5" rx="0.75"/></svg>',
+  calendar:
+    '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="12" height="11" rx="2"/><path d="M5 1.8v2.4M11 1.8v2.4M2 6.5h12"/></svg>',
+  progress:
+    '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5" opacity=".3"/><path d="M8 2.5A5.5 5.5 0 1 1 2.8 9.8"/></svg>',
+};
+
 function accept(view: EditorView, kind?: Kind) {
   const hit = view.state.field(menu);
   if (!hit || view.composing) return false;
@@ -65,37 +78,112 @@ function accept(view: EditorView, kind?: Kind) {
     userEvent: "input.complete",
     scrollIntoView: true,
   });
-  view.focus();
+  requestEditorFocus(() => view, "slash-insert", { immediate: true });
   return true;
 }
+
+/**
+ * Supplies CodeMirror's built-in tooltip manager with the live visual-viewport
+ * safe rectangle (accounting for mobile keyboard and footer clearance) so menus
+ * flip above/below and stay within bounds automatically without layout fighting.
+ */
+const safeTooltipConfig = tooltips({
+  position: "fixed",
+  tooltipSpace() {
+    const vv = typeof window !== "undefined" ? window.visualViewport : null;
+    const top = (vv?.offsetTop ?? 0) + 10;
+    const left = (vv?.offsetLeft ?? 0) + 10;
+    const width = vv?.width ?? (typeof window !== "undefined" ? window.innerWidth : 1024);
+    const height = vv?.height ?? (typeof window !== "undefined" ? window.innerHeight : 768);
+    const footerClearance = 60;
+    return {
+      top,
+      left,
+      right: left + Math.max(200, width - 20),
+      bottom: Math.max(top + 120, (vv?.offsetTop ?? 0) + height - footerClearance),
+    };
+  },
+});
+
 const tooltip = showTooltip.compute([menu], (state) => {
   const hit = state.field(menu);
   if (!hit) return null;
   return {
     pos: hit.from,
-    create(view) {
+    clip: false,
+    create(view): TooltipView {
       const dom = document.createElement("div");
       dom.className = "sp-commands";
       dom.setAttribute("role", "listbox");
+      dom.setAttribute("aria-label", "Insert view");
       const data = getDefaultStore().get(goalsAtom);
       const scope = data.goals.find((g) => g.id === hit.goalId) ?? data.categories.find((c) => c.id === hit.categoryId);
+
       hit.kinds.forEach((k, i) => {
         const button = document.createElement("button");
         button.type = "button";
         button.setAttribute("role", "option");
         button.setAttribute("aria-selected", String(hit.index === i));
-        button.textContent = registry[k].name;
+
+        const main = document.createElement("span");
+        main.className = "sp-cmd-main";
+        const icon = document.createElement("span");
+        icon.className = "sp-cmd-icon";
+        icon.innerHTML = CMD_ICONS[k];
+        const label = document.createElement("span");
+        label.textContent = registry[k].name;
+        main.append(icon, label);
+
         const detail = document.createElement("small");
-        detail.textContent = scope?.name ?? (k === "calendar" ? "Day" : k === "progress" ? "Choose goal" : "Overview");
-        button.append(detail);
+        detail.textContent = scope?.name ?? (k === "calendar" ? "Today" : k === "progress" ? "Choose goal" : "Overview");
+
+        button.append(main, detail);
         button.onmousedown = (e) => e.preventDefault();
         button.onclick = () => accept(view, k);
         dom.append(button);
       });
-      return { dom };
+
+      const onViewportChange = () => view.requestMeasure();
+
+      return {
+        dom,
+        resize: false,
+        mount() {
+          window.visualViewport?.addEventListener("resize", onViewportChange);
+          window.visualViewport?.addEventListener("scroll", onViewportChange);
+        },
+        destroy() {
+          window.visualViewport?.removeEventListener("resize", onViewportChange);
+          window.visualViewport?.removeEventListener("scroll", onViewportChange);
+        },
+        positioned(space) {
+          const rect = dom.getBoundingClientRect();
+          const minTop = space.top;
+          const maxTop = Math.max(minTop, space.bottom - rect.height);
+          if (rect.top < minTop || rect.bottom > space.bottom) {
+            const clampedTop = Math.min(maxTop, Math.max(minTop, rect.top));
+            dom.style.top = `${Math.round(clampedTop)}px`;
+          }
+          const minLeft = space.left;
+          const maxLeft = Math.max(minLeft, space.right - rect.width);
+          if (rect.left < minLeft || rect.right > space.right) {
+            const clampedLeft = Math.min(maxLeft, Math.max(minLeft, rect.left));
+            dom.style.left = `${Math.round(clampedLeft)}px`;
+          }
+        },
+        update(update) {
+          const next = update.state.field(menu);
+          if (!next) return;
+          const buttons = dom.querySelectorAll<HTMLButtonElement>('button[role="option"]');
+          buttons.forEach((btn, i) => {
+            btn.setAttribute("aria-selected", String(next.index === i));
+          });
+        },
+      };
     },
   };
 });
+
 const bindings = Prec.highest(
   keymap.of([
     ...["ArrowDown", "ArrowUp", "Escape"].map((key, i) => ({
@@ -119,7 +207,7 @@ const bindings = Prec.highest(
           .findLast(
             (m) => m.at === cursor.head || (m.at === line.from && !state.sliceDoc(line.from, cursor.head).trim()),
           );
-        const el = item && view.dom.querySelector<HTMLElement>('[data-module="' + item.id + '"]');
+        const el = item && view.dom.querySelector<HTMLElement>(`[data-module="${item.id}"]`);
         if (!el) return false;
         el.focus();
         return true;
@@ -127,6 +215,7 @@ const bindings = Prec.highest(
     },
   ]),
 );
+
 const cleanup = new WeakMap<HTMLElement, () => void>();
 class Block extends WidgetType {
   constructor(
@@ -145,7 +234,7 @@ class Block extends WidgetType {
     el.dataset.module = this.item.id;
     el.tabIndex = 0;
     el.contentEditable = "false";
-    el.setAttribute("aria-label", registry[this.item.kind].name + " module");
+    el.setAttribute("aria-label", `${registry[this.item.kind].name} module`);
     const root = createRoot(el);
     const update = (patch: Partial<Module> | null) => {
       if (!el.isConnected) return;
@@ -161,15 +250,15 @@ class Block extends WidgetType {
         selection: { anchor },
         annotations: isolateHistory.of("full"),
       });
-      view.focus();
+      requestEditorFocus(() => view, "slash-insert", { immediate: true });
     };
     el.onkeydown = (e) => {
       if (e.target !== el) return;
       if (e.key === "Backspace" || e.key === "Delete" || e.key === "\\") update(null);
-      else if (e.key === "Escape") view.focus();
+      else if (e.key === "Escape") requestEditorFocus(() => view, "explicit-write", { immediate: true });
       else if ((e.ctrlKey || e.metaKey) && e.key === "z") {
         undo(view);
-        view.focus();
+        requestEditorFocus(() => view, "explicit-write", { immediate: true });
       } else return;
       e.preventDefault();
       e.stopPropagation();
@@ -209,9 +298,11 @@ class Block extends WidgetType {
     cleanup.delete(el);
   }
 }
+
 function pinned(state: EditorState) {
   return state.field(modules).filter((m) => m.pinned);
 }
+
 export function inlineModules(page?: string) {
   const store = getDefaultStore();
   return [
@@ -221,11 +312,14 @@ export function inlineModules(page?: string) {
         at: Math.min(state.doc.length, Math.max(0, m.at)),
       })),
     ),
+    safeTooltipConfig,
     menu,
     tooltip,
     bindings,
     EditorView.domEventHandlers({
-      blur: (_, view) => {
+      blur: (event, view) => {
+        const nextTarget = event.relatedTarget as HTMLElement | null;
+        if (nextTarget?.closest(".sp-commands")) return;
         if (view.state.field(menu)) view.dispatch({ effects: move.of(null) });
       },
     }),

@@ -1,4 +1,78 @@
+import { getDefaultStore } from "jotai";
 import type { Document } from "../../utils/atoms/multi-document";
+import { goalsAtom } from "../goals/model";
+import { timeRange } from "../calendar/schedule";
+import { DAY } from "../calendar/timeline";
+
+function formatShortTime(minutes: number, suffix = true): string {
+  const hour = Math.floor((minutes % DAY) / 60);
+  return (
+    String(hour % 12 || 12) +
+    ":" +
+    String(minutes % 60).padStart(2, "0") +
+    (suffix ? (hour >= 12 ? " PM" : " AM") : "")
+  );
+}
+
+/**
+ * Formats raw markdown paper text into clean human-readable preview text for
+ * page cards and search results without ever mutating the underlying Markdown.
+ */
+export function humanPreview(content: string, maxLines = 4, maxChars = 140): string {
+  if (!content.trim()) return "";
+  const data = getDefaultStore().get(goalsAtom);
+  const names = new Map(
+    [...data.categories, ...data.goals.filter((g) => !g.archived)].map((g) => [g.alias.toLowerCase(), g.name]),
+  );
+
+  const out: string[] = [];
+  let inFence = false;
+  for (const rawLine of content.split("\n")) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (/^(`{3,}|~{3,})/.test(trimmed)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+
+    let text = trimmed;
+    const taskMatch = text.match(/^[-*]\s+\[([ xX])\]\s*(.*)$/);
+    let prefix = "";
+    if (taskMatch) {
+      prefix = taskMatch[1].toLowerCase() === "x" ? "✓ " : "○ ";
+      text = taskMatch[2];
+    } else if (/^#{1,6}\s+/.test(text)) {
+      text = text.replace(/^#{1,6}\s+/, "");
+    }
+
+    // Replace trailing recognized #tag with display name
+    const tagMatch = text.match(/(?:^|\s)#(\S+)$/);
+    if (tagMatch) {
+      const resolved = names.get(tagMatch[1].toLowerCase());
+      if (resolved) {
+        text = (text.slice(0, tagMatch.index).trimEnd() + (tagMatch.index ? " · " : "") + resolved).trim();
+      }
+    }
+
+    // Format recognized @time syntax cleanly
+    const parsedTime = timeRange(taskMatch ? text : "Time " + text);
+    if (parsedTime && (taskMatch || parsedTime.title === "Time")) {
+      const formatted =
+        formatShortTime(parsedTime.start, Math.floor(parsedTime.start / 720) !== Math.floor(parsedTime.end / 720)) +
+        "–" +
+        formatShortTime(parsedTime.end);
+      text = taskMatch ? `${parsedTime.title} · ${formatted}`.trim() : formatted;
+    }
+
+    const lineOut = (prefix + text).trim();
+    if (lineOut) out.push(lineOut);
+    if (out.length >= maxLines) break;
+  }
+
+  const joined = out.join("\n");
+  return joined.length > maxChars ? `${joined.slice(0, maxChars - 1).trimEnd()}…` : joined;
+}
 
 export function dockIndices(pinned: boolean[], active: number): number[] {
   const fixed: number[] = [];

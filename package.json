@@ -19,6 +19,7 @@
     "test:unit:coverage": "vitest src --coverage",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
+    "benchmark:editor": "node scripts/benchmark-editor.mjs",
     "knip": "pnpm dlx knip"
   },
   "dependencies": {

@@ -327,7 +327,7 @@ export const CommandMenu = ({
       {open && (
         <>
           <div
-            className="fixed inset-0 z-40 bg-black/20 backdrop-blur-[1px] transition-opacity dark:bg-black/50"
+            className="fixed inset-0 z-40 bg-[var(--sp-backdrop)] backdrop-blur-[2px] transition-opacity"
             onClick={(e) => {
               // Only close if clicking on the backdrop itself, not its children
               if (e.target === e.currentTarget) {
@@ -342,51 +342,49 @@ export const CommandMenu = ({
           <Command
             role="dialog"
             label="Command Menu"
-            className={
-              "fixed top-[20%] left-1/2 z-50 w-[90vw] max-w-[640px] -translate-x-1/2 scale-100 transform overflow-hidden rounded-xl border border-neutral-200 bg-white opacity-100 shadow-2xl transition-all duration-100 dark:border-zinc-800 dark:bg-zinc-900"
-            }
+            className="fixed top-[14%] left-1/2 z-50 w-[min(92vw,600px)] -translate-x-1/2 scale-100 transform overflow-hidden rounded-[var(--sp-radius-lg)] border border-[var(--sp-border)] bg-[var(--sp-menu)] text-[var(--sp-text)] opacity-100 shadow-[var(--sp-shadow-dialog)] transition-all duration-150"
             onClick={(e) => {
               // Prevent clicks inside the command menu from closing it
               e.stopPropagation();
             }}
           >
-            <div className="relative border-b border-neutral-200 dark:border-zinc-800">
-              <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
-                <MagnifyingGlassIcon className="size-4" weight="thin" />
+            <div className="relative border-b border-[var(--sp-border)]">
+              <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-[var(--sp-text-secondary)]">
+                <MagnifyingGlassIcon className="size-4" weight="regular" />
               </div>
               <Command.Input
                 ref={inputRef}
                 value={inputValue}
                 onValueChange={setInputValue}
                 placeholder="Type a command or search..."
-                className="w-full border-none bg-transparent py-2.5 pr-3 pl-9 text-sm text-neutral-900 outline-none placeholder:text-neutral-400 focus:ring-0 dark:text-neutral-100 dark:placeholder:text-neutral-500" // focus:ring-0 でフォーカス時のリングを消去
+                className="w-full border-none bg-transparent py-3 pr-3 pl-10 text-base text-[var(--sp-text)] outline-none placeholder:text-[var(--sp-text-muted)] focus:ring-0 sm:text-sm"
               />
             </div>
 
             <Command.List
               ref={listRef}
-              className="max-h-[min(60vh,350px)] scrollbar-thin scrollbar-thumb-neutral-200 scrollbar-track-transparent overflow-y-auto p-2 dark:scrollbar-thumb-zinc-700" // 高さを調整
+              className="max-h-[min(58dvh,380px)] overflow-y-auto overscroll-contain p-2"
             >
-              <Command.Empty className="py-6 text-center text-sm text-neutral-500 dark:text-neutral-400">
+              <Command.Empty className="py-6 text-center text-sm text-[var(--sp-text-secondary)]">
                 No results found.
               </Command.Empty>
 
               {onPage && (
                 <Command.Group
                   heading="Pages"
-                  className="mb-1 px-1 text-xs font-medium tracking-wider text-neutral-500 dark:text-neutral-400"
+                  className="mb-1.5 px-1 text-[11px] font-semibold tracking-wider text-[var(--sp-text-muted)] uppercase"
                 >
                   {Object.entries(pageCommands).map(([action, name]) => (
                     <Command.Item
                       key={action}
                       value={name}
-                      className="my-1 flex cursor-pointer items-center gap-2 rounded-lg px-2 py-2 text-sm font-normal tracking-normal text-neutral-900 aria-selected:bg-primary-500/10 dark:text-neutral-100 dark:aria-selected:bg-primary-500/20"
+                      className="my-0.5 flex min-h-10 cursor-pointer items-center gap-2.5 rounded-[var(--sp-radius-sm)] px-2.5 py-2 text-sm font-normal tracking-normal text-[var(--sp-text)] normal-case aria-selected:bg-[var(--sp-selected)]"
                       onSelect={() => {
                         onClose();
                         onPage(action as PageAction);
                       }}
                     >
-                      <FileIcon className="size-5" weight="light" />
+                      <FileIcon className="size-4 text-[var(--sp-text-secondary)]" weight="regular" />
                       {name}
                     </Command.Item>
                   ))}
@@ -394,7 +392,7 @@ export const CommandMenu = ({
               )}
               <Command.Group
                 heading="Interface"
-                className="mb-1 px-1 text-xs font-medium tracking-wider text-neutral-500 dark:text-neutral-400"
+                className="mb-1.5 px-1 text-[11px] font-semibold tracking-wider text-[var(--sp-text-muted)] uppercase"
               >
                 {commandsList().flatMap((command) =>
                   INTERFACE_IDS.has(command.id)
@@ -403,39 +401,36 @@ export const CommandMenu = ({
                           key={command.id}
                           value={command.name}
                           onSelect={command.perform}
-                          className="group mt-1 flex cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm text-neutral-900 transition-colors hover:bg-neutral-100 aria-selected:bg-primary-500/10 aria-selected:text-primary-600 dark:text-neutral-100 dark:hover:bg-zinc-800 dark:aria-selected:bg-primary-500/20 dark:aria-selected:text-primary-400"
+                          className="group my-0.5 flex min-h-10 cursor-pointer items-center justify-between gap-2 rounded-[var(--sp-radius-sm)] px-2.5 py-2 text-sm font-normal tracking-normal text-[var(--sp-text)] normal-case transition-colors hover:bg-[var(--sp-hover)] aria-selected:bg-[var(--sp-selected)]"
                         >
-                          <div className="flex items-center gap-2">
-                            <div className="flex size-5 flex-shrink-0 items-center justify-center rounded-md bg-neutral-100/80 text-neutral-900 transition-colors group-hover:bg-neutral-200 group-aria-selected:bg-primary-500/20 dark:bg-zinc-700/60 dark:text-neutral-100 dark:group-hover:bg-zinc-600 dark:group-aria-selected:bg-primary-600/20">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <div className="flex size-5 flex-shrink-0 items-center justify-center text-[var(--sp-text-secondary)] group-aria-selected:text-[var(--sp-text)]">
                               {command.icon}
                             </div>
                             <span className="flex-grow truncate">
-                              {" "}
                               {command.name}
                               {command.id === "paper-mode" && currentPaperMode && (
-                                <span className="ml-1.5 text-xs text-neutral-500 dark:text-neutral-400">
+                                <span className="ml-1.5 text-xs text-[var(--sp-text-secondary)]">
                                   ({currentPaperMode})
                                 </span>
                               )}
                               {command.id === "editor-width" && currentEditorWidth && (
-                                <span className="ml-1.5 text-xs text-neutral-500 dark:text-neutral-400">
+                                <span className="ml-1.5 text-xs text-[var(--sp-text-secondary)]">
                                   ({currentEditorWidth})
                                 </span>
                               )}
                               {command.id === "font-family" && (
-                                <span className="ml-1.5 text-xs text-neutral-500 dark:text-neutral-400">
+                                <span className="ml-1.5 text-xs text-[var(--sp-text-secondary)]">
                                   ({FONT_FAMILIES[fontFamily].displayValue})
                                 </span>
                               )}
                               {command.id === "focus-mode" && (
-                                <span className="ml-1.5 text-xs text-neutral-500 dark:text-neutral-400">
-                                  ({focusMode})
-                                </span>
+                                <span className="ml-1.5 text-xs text-[var(--sp-text-secondary)]">({focusMode})</span>
                               )}
                             </span>
                           </div>
                           {command.shortcut && (
-                            <kbd className="hidden flex-shrink-0 rounded border border-neutral-200 bg-neutral-50 px-1.5 py-0.5 text-xs font-medium text-neutral-500 select-none group-hover:border-neutral-300 sm:inline-block dark:border-zinc-700 dark:bg-zinc-800 dark:text-neutral-400">
+                            <kbd className="hidden flex-shrink-0 rounded border border-[var(--sp-border)] bg-[var(--sp-surface)] px-1.5 py-0.5 text-xs font-medium text-[var(--sp-text-secondary)] select-none sm:inline-block">
                               {command.shortcut}
                             </kbd>
                           )}
@@ -447,7 +442,7 @@ export const CommandMenu = ({
 
               <Command.Group
                 heading="Operations"
-                className="mb-1 px-1 text-xs font-medium tracking-wider text-neutral-500 dark:text-neutral-400"
+                className="mb-1.5 px-1 text-[11px] font-semibold tracking-wider text-[var(--sp-text-muted)] uppercase"
               >
                 {commandsList().flatMap((command) =>
                   OPERATION_IDS.has(command.id)
@@ -456,16 +451,16 @@ export const CommandMenu = ({
                           key={command.id}
                           value={command.name}
                           onSelect={command.perform}
-                          className="group mt-1 flex cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm text-neutral-900 transition-colors hover:bg-neutral-100 aria-selected:bg-primary-500/10 aria-selected:text-primary-600 dark:text-neutral-100 dark:hover:bg-zinc-800 dark:aria-selected:bg-primary-500/20 dark:aria-selected:text-primary-400"
+                          className="group my-0.5 flex min-h-10 cursor-pointer items-center justify-between gap-2 rounded-[var(--sp-radius-sm)] px-2.5 py-2 text-sm font-normal tracking-normal text-[var(--sp-text)] normal-case transition-colors hover:bg-[var(--sp-hover)] aria-selected:bg-[var(--sp-selected)]"
                         >
-                          <div className="flex items-center gap-2">
-                            <div className="flex size-5 flex-shrink-0 items-center justify-center rounded-md bg-neutral-100/80 text-neutral-900 transition-colors group-hover:bg-neutral-200 group-aria-selected:bg-primary-500/20 dark:bg-zinc-700/60 dark:text-neutral-100 dark:group-hover:bg-zinc-600 dark:group-aria-selected:bg-primary-600/20">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <div className="flex size-5 flex-shrink-0 items-center justify-center text-[var(--sp-text-secondary)] group-aria-selected:text-[var(--sp-text)]">
                               {command.icon}
                             </div>
                             <span className="flex-grow truncate">{command.name}</span>
                           </div>
                           {command.shortcut && (
-                            <kbd className="hidden flex-shrink-0 rounded border border-neutral-200 bg-neutral-50 px-1.5 py-0.5 text-xs font-medium text-neutral-500 select-none group-hover:border-neutral-300 sm:inline-block dark:border-zinc-700 dark:bg-zinc-800 dark:text-neutral-400">
+                            <kbd className="hidden flex-shrink-0 rounded border border-[var(--sp-border)] bg-[var(--sp-surface)] px-1.5 py-0.5 text-xs font-medium text-[var(--sp-text-secondary)] select-none sm:inline-block">
                               {command.shortcut}
                             </kbd>
                           )}
@@ -477,7 +472,7 @@ export const CommandMenu = ({
 
               <Command.Group
                 heading="Navigation"
-                className="mb-1 px-1 text-xs font-medium tracking-wider text-neutral-500 dark:text-neutral-400"
+                className="mb-1.5 px-1 text-[11px] font-semibold tracking-wider text-[var(--sp-text-muted)] uppercase"
               >
                 {commandsList().flatMap((command) =>
                   NAVIGATION_IDS.has(command.id)
@@ -486,16 +481,16 @@ export const CommandMenu = ({
                           key={command.id}
                           value={command.name}
                           onSelect={command.perform}
-                          className="group mt-1 flex cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm text-neutral-900 transition-colors hover:bg-neutral-100 aria-selected:bg-primary-500/10 aria-selected:text-primary-600 dark:text-neutral-100 dark:hover:bg-zinc-800 dark:aria-selected:bg-primary-500/20 dark:aria-selected:text-primary-400"
+                          className="group my-0.5 flex min-h-10 cursor-pointer items-center justify-between gap-2 rounded-[var(--sp-radius-sm)] px-2.5 py-2 text-sm font-normal tracking-normal text-[var(--sp-text)] normal-case transition-colors hover:bg-[var(--sp-hover)] aria-selected:bg-[var(--sp-selected)]"
                         >
-                          <div className="flex items-center gap-2">
-                            <div className="flex size-5 flex-shrink-0 items-center justify-center rounded-md bg-neutral-100/80 text-neutral-900 transition-colors group-hover:bg-neutral-200 group-aria-selected:bg-primary-500/20 dark:bg-zinc-700/60 dark:text-neutral-100 dark:group-hover:bg-zinc-600 dark:group-aria-selected:bg-primary-600/20">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <div className="flex size-5 flex-shrink-0 items-center justify-center text-[var(--sp-text-secondary)] group-aria-selected:text-[var(--sp-text)]">
                               {command.icon}
                             </div>
                             <span className="flex-grow truncate">{command.name}</span>
                           </div>
                           {command.shortcut && (
-                            <kbd className="hidden flex-shrink-0 rounded border border-neutral-200 bg-neutral-50 px-1.5 py-0.5 text-xs font-medium text-neutral-500 select-none group-hover:border-neutral-300 sm:inline-block dark:border-zinc-700 dark:bg-zinc-800 dark:text-neutral-400">
+                            <kbd className="hidden flex-shrink-0 rounded border border-[var(--sp-border)] bg-[var(--sp-surface)] px-1.5 py-0.5 text-xs font-medium text-[var(--sp-text-secondary)] select-none sm:inline-block">
                               {command.shortcut}
                             </kbd>
                           )}
@@ -506,16 +501,17 @@ export const CommandMenu = ({
               </Command.Group>
             </Command.List>
 
-            <div className="flex items-center justify-between border-t border-neutral-200 px-3 py-2 text-xs text-neutral-500 dark:border-zinc-800 dark:text-neutral-400">
+            <div className="flex items-center justify-between border-t border-[var(--sp-border)] px-3 py-2 text-xs text-[var(--sp-text-secondary)]">
               <div className="flex items-center gap-1">
-                <kbd className="rounded border border-neutral-200 bg-neutral-50 px-1.5 py-0.5 font-medium text-neutral-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-neutral-400">
+                <kbd className="rounded border border-[var(--sp-border)] bg-[var(--sp-surface)] px-1.5 py-0.5 font-medium text-[var(--sp-text-secondary)]">
                   ⌘
                 </kbd>
-                <kbd className="rounded border border-neutral-200 bg-neutral-50 px-1.5 py-0.5 font-medium text-neutral-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-neutral-400">
+                <kbd className="rounded border border-[var(--sp-border)] bg-[var(--sp-surface)] px-1.5 py-0.5 font-medium text-[var(--sp-text-secondary)]">
                   k
                 </kbd>
                 <span className="ml-1">to close</span>
               </div>
+              <span className="hidden sm:inline">Esc to dismiss</span>
             </div>
           </Command>
         </>

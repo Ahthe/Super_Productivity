@@ -159,6 +159,7 @@ export const taskMouseInteraction = (taskHandler?: TaskHandler) => {
   return ViewPlugin.fromClass(
     class implements TaskPluginValue {
       taskHandler: TaskHandler | undefined;
+      lastHoveredKey: string | null = null;
 
       constructor(readonly view: EditorView) {
         this.taskHandler = taskHandler;
@@ -183,11 +184,19 @@ export const taskMouseInteraction = (taskHandler?: TaskHandler) => {
       }
 
       handleMouseMove(event: MouseEvent) {
-        // Performance optimization: Only check on real mouse movement
-        // Skip duplicate events at the same coordinates
+        // Skip redundant dispatches when mouse movement doesn't change the hovered checkbox
         const pos = this.view.posAtCoords({ x: event.clientX, y: event.clientY });
-        if (pos === null) return;
+        if (pos === null) {
+          if (this.lastHoveredKey !== null) {
+            this.lastHoveredKey = null;
+            this.view.dispatch({ effects: hoverTask.of(null) });
+          }
+          return;
+        }
         const task = this.getTaskAt(pos);
+        const nextKey = task?.key ?? null;
+        if (nextKey === this.lastHoveredKey) return;
+        this.lastHoveredKey = nextKey;
 
         this.view.dispatch({
           effects: hoverTask.of(task),
@@ -195,6 +204,8 @@ export const taskMouseInteraction = (taskHandler?: TaskHandler) => {
       }
 
       handleMouseLeave() {
+        if (this.lastHoveredKey === null) return;
+        this.lastHoveredKey = null;
         this.view.dispatch({
           effects: hoverTask.of(null),
         });

@@ -13,6 +13,11 @@ import {
   useCursorColor,
   type CursorColor,
 } from "../../utils/hooks/use-cursor-color";
+import {
+  CURSOR_MOTION_OPTIONS,
+  useCursorMotion,
+  type CursorMotion,
+} from "../../utils/hooks/use-cursor-motion";
 import { useEditorMode, type EditorMode } from "../../utils/hooks/use-editor-mode";
 import { type MouseEvent as ReactMouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import {
@@ -24,6 +29,8 @@ import {
   TargetIcon,
   FilesIcon,
   CalendarCheckIcon,
+  DownloadSimpleIcon,
+  InfoIcon,
 } from "@phosphor-icons/react";
 import { COLOR_THEME, type ColorTheme } from "../../utils/theme-initializer";
 import {
@@ -36,6 +43,7 @@ import {
   ArrowsOutLineHorizontalIcon,
   PictureInPictureIcon,
 } from "@phosphor-icons/react";
+import { Link } from "react-router-dom";
 import { taskStorage } from "../editor/tasks/task-storage";
 import { snapshotStorage } from "../snapshots/snapshot-storage";
 import { formatDateKey } from "../../utils/storage";
@@ -43,31 +51,41 @@ import { useTaskAutoFlush, type TaskAutoFlushMode } from "../../utils/hooks/use-
 import { useFocusMode, type FocusMode } from "../../utils/hooks/use-focus-mode";
 import { useAtom, useAtomValue } from "jotai";
 import { pageCommands, type OpenPage } from "../pages/navigation";
+import {
+  isTouchInteraction,
+  setFocusIntent,
+  shouldPreserveEditorFocusOnControlMouseDown,
+} from "../../utils/focus-policy";
 
 const cx = (...classes: Array<string | false | null | undefined>) => classes.filter(Boolean).join(" ");
 
 const panelClassName =
-  "cosmos-menu-panel absolute bottom-full left-0 z-20 mb-2 w-[268px] max-w-[calc(100vw-1rem)] select-none overflow-hidden rounded-xl bg-white/95 p-2 text-[13px] text-neutral-950 shadow-xl backdrop-blur-xl focus:outline-none dark:bg-neutral-950/95 dark:text-neutral-50";
+  "cosmos-menu-panel absolute bottom-full left-0 z-30 mb-2 w-[276px] max-w-[calc(100vw-1rem)] select-none overflow-hidden p-1.5 text-[13px] focus:outline-none";
 
 const rowBaseClassName =
-  "flex min-h-11 w-full items-center justify-between gap-3 rounded-md px-3 text-left transition-[background-color,transform,color] duration-150 ease-out";
+  "flex min-h-11 w-full items-center justify-between gap-3 rounded-[var(--sp-radius-sm)] px-2.5 text-left transition-[background-color,transform,color] duration-150 ease-out";
 
 const actionRowClassName = cx(
   rowBaseClassName,
-  "focus:outline-none hover:bg-neutral-100/80 active:scale-[0.985] data-[focus]:bg-neutral-100/80 dark:hover:bg-white/10 dark:data-[focus]:bg-white/10",
+  "text-[var(--sp-text)] hover:bg-[var(--sp-hover)] active:scale-[0.99] focus:outline-none",
 );
 
-const staticRowClassName = cx(rowBaseClassName, "hover:bg-neutral-50/80 dark:hover:bg-white/[0.06]");
+const staticRowClassName = cx(rowBaseClassName, "text-[var(--sp-text)] hover:bg-[var(--sp-hover)]");
 
-const dividerClassName = "my-1 h-px bg-neutral-200/60 dark:bg-white/10";
+const dividerClassName = "my-1.5 h-px bg-[var(--sp-border)]";
 
 type SystemMenuProps = {
   onPage?: OpenPage;
   onOpenHistoryModal?: (tabIndex: number) => void;
-  onRestoreEditorFocus?: () => void;
+  onRestoreEditorFocus?: (reason?: "menu-close-keyboard" | "menu-control-change") => void;
+  onBlurEditor?: () => void;
   isFloating?: boolean;
-  // Omitted when Document Picture-in-Picture is unavailable, which hides the Float row
   onToggleFloat?: () => void;
+  canInstallApp?: boolean;
+  onInstallApp?: () => void;
+  installInstructions?: string | null;
+  cursorMotionControl?: ReactNode;
+  onOpenChange?: (open: boolean) => void;
 };
 
 type SegmentOption<T extends string> = {
@@ -85,7 +103,7 @@ type MenuRowProps = {
 };
 
 const preserveEditorFocusOnMouseDown = (event: ReactMouseEvent<HTMLElement>) => {
-  if (event.button !== 0) return;
+  if (!shouldPreserveEditorFocusOnControlMouseDown(event)) return;
   event.preventDefault();
 };
 
@@ -115,19 +133,19 @@ const useSnapshotCount = (menuOpen: boolean) => {
   return { snapshotCount };
 };
 
-const ValuePill = ({ children }: { children: ReactNode }) => (
-  <span className="inline-flex max-w-28 min-w-0 items-center justify-center rounded-md bg-neutral-100 px-2.5 py-1 text-[12px] leading-none text-neutral-600 dark:bg-white/10 dark:text-neutral-300">
-    <span className="truncate">{children}</span>
+const ValueLabel = ({ children }: { children: ReactNode }) => (
+  <span className="max-w-32 min-w-0 truncate text-[12px] font-medium text-[var(--sp-text-secondary)] tabular-nums">
+    {children}
   </span>
 );
 
 const MenuRowContent = ({ label, children, icon }: Omit<MenuRowProps, "onClick" | "pressed">) => (
   <>
-    <span className="min-w-0 truncate">{label}</span>
+    <span className="min-w-0 truncate font-[450]">{label}</span>
     {children ? (
       children
     ) : (
-      <span className="flex size-7 shrink-0 items-center justify-center rounded-md text-neutral-900 transition-colors dark:text-neutral-100">
+      <span className="flex size-7 shrink-0 items-center justify-center rounded-md text-[var(--sp-text-secondary)] transition-colors">
         {icon}
       </span>
     )}
@@ -170,7 +188,7 @@ const SegmentedControl = <T extends string>({
   variant?: "icon" | "text";
 }) => (
   <span
-    className="inline-flex h-8 shrink-0 items-center gap-0.5 rounded-md bg-neutral-100 p-0.5 text-neutral-500 dark:bg-white/10 dark:text-neutral-400"
+    className="inline-flex h-8 shrink-0 items-center gap-0.5 rounded-[var(--sp-radius-sm)] bg-[var(--sp-hover)] p-0.5 text-[var(--sp-text-secondary)]"
     title={ariaLabel}
   >
     {options.map((option) => {
@@ -183,11 +201,11 @@ const SegmentedControl = <T extends string>({
           aria-label={option.label}
           aria-pressed={active}
           className={cx(
-            "flex h-7 items-center justify-center rounded text-[11px] leading-none transition-[background-color,color,transform,box-shadow] duration-150 ease-out hover:scale-[1.03] focus:outline-none focus-visible:ring-2 focus-visible:ring-neutral-300 active:scale-95 dark:focus-visible:ring-neutral-600",
+            "flex h-7 items-center justify-center rounded-[6px] text-[11.5px] font-medium leading-none transition-[background-color,color,transform] duration-150 ease-out focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sp-focus-ring)] active:scale-95",
             variant === "icon" ? "w-7" : "min-w-9 px-2",
             active
-              ? "bg-neutral-200 text-neutral-950 dark:bg-white/20 dark:text-neutral-50"
-              : "hover:bg-white/80 hover:text-neutral-900 dark:hover:bg-white/10 dark:hover:text-neutral-50",
+              ? "bg-[var(--sp-selected)] text-[var(--sp-text)] shadow-[var(--sp-shadow-subtle)]"
+              : "hover:bg-[var(--sp-hover)] hover:text-[var(--sp-text)]",
           )}
           onMouseDown={preserveEditorFocusOnMouseDown}
           onClick={(event) => {
@@ -212,7 +230,7 @@ const CursorColorControl = ({
   onChange: (value: CursorColor) => void;
 }) => (
   <span
-    className="inline-flex h-8 shrink-0 items-center gap-0.5 rounded-md bg-neutral-100 p-0.5 dark:bg-white/10"
+    className="inline-flex h-8 shrink-0 items-center gap-0.5 rounded-[var(--sp-radius-sm)] bg-[var(--sp-hover)] p-0.5"
     title="Cursor color"
   >
     {CURSOR_COLOR_OPTIONS.map((option) => {
@@ -226,8 +244,8 @@ const CursorColorControl = ({
           aria-label={color.label}
           aria-pressed={active}
           className={cx(
-            "flex size-7 items-center justify-center rounded transition-[background-color,transform,box-shadow] duration-150 ease-out hover:scale-[1.03] focus:outline-none focus-visible:ring-2 focus-visible:ring-neutral-300 active:scale-95 dark:focus-visible:ring-neutral-600",
-            active ? "bg-neutral-200 dark:bg-white/20" : "hover:bg-white/80 dark:hover:bg-white/10",
+            "flex size-7 items-center justify-center rounded-[6px] transition-[background-color,transform] duration-150 ease-out focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sp-focus-ring)] active:scale-95",
+            active ? "bg-[var(--sp-selected)] shadow-[var(--sp-shadow-subtle)]" : "hover:bg-[var(--sp-hover)]",
           )}
           onMouseDown={preserveEditorFocusOnMouseDown}
           onClick={(event) => {
@@ -236,7 +254,7 @@ const CursorColorControl = ({
           }}
         >
           <span
-            className="size-3.5 rounded-full border border-black/10 dark:border-white/20"
+            className="size-3.5 rounded-full border border-black/15 dark:border-white/25"
             style={{ backgroundColor: isDarkMode ? color.valueDark : color.valueLight }}
           />
         </button>
@@ -249,31 +267,73 @@ export const SystemMenu = ({
   onPage,
   onOpenHistoryModal,
   onRestoreEditorFocus,
+  onBlurEditor,
   isFloating,
   onToggleFloat,
+  canInstallApp = false,
+  onInstallApp,
+  installInstructions,
+  cursorMotionControl,
+  onOpenChange,
 }: SystemMenuProps) => {
   const menuRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [section, show] = useState("");
+  const [showInstallHelp, setShowInstallHelp] = useState(false);
   const panel = useRef<HTMLElement>(null);
   const sections = ["Activity & history", "Appearance", "Preferences", "Account & sync"];
-  const navigate = (name: string, focus = true) => {
+
+  const navigate = (name: string, focusButton = true) => {
     show(name);
+    setShowInstallHelp(false);
     requestAnimationFrame(() => {
       const node = panel.current;
       if (node) {
         node.scrollTop = 0;
-        if (focus) {
+        if (focusButton && !isTouchInteraction()) {
           const target =
             !name && section ? node.querySelector<HTMLButtonElement>(`[data-forward="${section}"] button`) : null;
-          (target ?? node.querySelector<HTMLButtonElement>("button"))?.focus();
+          (target ?? node.querySelector<HTMLButtonElement>("button"))?.focus({ preventScroll: true });
         }
       }
     });
   };
+
+  useEffect(() => {
+    onOpenChange?.(menuOpen);
+  }, [menuOpen, onOpenChange]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDismiss = () => {
+      setMenuOpen(false);
+      show("");
+      setShowInstallHelp(false);
+    };
+    window.addEventListener("sp-dismiss-transient", onDismiss);
+    return () => window.removeEventListener("sp-dismiss-transient", onDismiss);
+  }, [menuOpen]);
+
+  // Allow external shortcuts (e.g. Batcat footer button) to open a specific System section
+  useEffect(() => {
+    const onOpenSection = (event: Event) => {
+      const targetSection = (event as CustomEvent<string>).detail ?? "";
+      if (isTouchInteraction()) {
+        onBlurEditor?.();
+      }
+      setMenuOpen(true);
+      navigate(targetSection, !isTouchInteraction());
+    };
+    window.addEventListener("sp-open-system-section", onOpenSection);
+    return () => window.removeEventListener("sp-open-system-section", onOpenSection);
+  }, [onBlurEditor]);
+
   useEffect(() => {
     if (!menuOpen) return;
     const key = (e: KeyboardEvent) => {
+      // Only intercept Escape / ArrowLeft when no modal dialog is stacked above the System menu
+      if (document.querySelector("dialog[open]") || document.querySelector('[role="dialog"]')) return;
       const target = e.target as HTMLElement | null;
       const inField =
         target instanceof HTMLInputElement ||
@@ -285,7 +345,7 @@ export const SystemMenu = ({
         if (section) navigate("");
         else {
           setMenuOpen(false);
-          onRestoreEditorFocus?.();
+          onRestoreEditorFocus?.("menu-close-keyboard");
         }
       }
     };
@@ -300,6 +360,7 @@ export const SystemMenu = ({
   const { editorMode, setSingleMode, setMultiMode } = useEditorMode();
   const { editorWidth, setNormalWidth, setWideWidth } = useEditorWidth();
   const { cursorColor, setCursorColor } = useCursorColor();
+  const { cursorMotion, setCursorMotion } = useCursorMotion();
   const { charCount } = useCharCount();
   const { wordCount } = useWordCount();
   const { todayCompletedTasks } = useTodayCompletedTasks(menuOpen);
@@ -351,47 +412,58 @@ export const SystemMenu = ({
     onToggleFloat?.();
   };
 
-  const restoreEditorFocusSoon = () => {
-    requestAnimationFrame(() => {
-      onRestoreEditorFocus?.();
-    });
+  const restoreEditorFocusAfterControl = () => {
+    if (isTouchInteraction()) return;
+    onRestoreEditorFocus?.("menu-control-change");
   };
 
   const cycleFont = () => {
     setFontFamily(nextFontFamily(fontFamily));
-    restoreEditorFocusSoon();
+    restoreEditorFocusAfterControl();
   };
 
   useEffect(() => {
     if (!menuOpen) return;
-    const handleClickOutside = (event: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+    const handlePointerDownOutside = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest(".sp-companion-btn")) return;
+      if (menuRef.current && !menuRef.current.contains(target)) {
         setMenuOpen(false);
+        setShowInstallHelp(false);
       }
     };
 
-    document.addEventListener("mousedown", handleClickOutside);
+    document.addEventListener("pointerdown", handlePointerDownOutside);
     return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("pointerdown", handlePointerDownOutside);
     };
   }, [menuOpen]);
 
   return (
     <div className="relative" ref={menuRef}>
       <button
+        ref={triggerRef}
         type="button"
         aria-expanded={menuOpen}
-        className="inline-flex h-9 items-center rounded-md bg-white/90 px-3 text-[13px] text-neutral-950 backdrop-blur-xl transition-[background-color,transform] duration-150 ease-out select-none hover:bg-neutral-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-neutral-300 active:translate-y-px dark:bg-neutral-950/85 dark:text-neutral-50 dark:hover:bg-neutral-900 dark:focus-visible:ring-neutral-600"
+        aria-haspopup="menu"
+        className="sp-footer-btn"
         onMouseDown={preserveEditorFocusOnMouseDown}
         onClick={() => {
+          const opening = !menuOpen;
           show("");
-          setMenuOpen(!menuOpen);
+          setShowInstallHelp(false);
+          if (isTouchInteraction()) {
+            // Dismiss software keyboard once if open, and never summon it when toggling System.
+            onBlurEditor?.();
+            setFocusIntent("navigating");
+          }
+          setMenuOpen(opening);
         }}
         onKeyDown={(e) => {
-          if (e.key === "ArrowDown") {
+          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
             e.preventDefault();
             setMenuOpen(true);
-            navigate("");
+            navigate("", true);
           }
         }}
       >
@@ -402,7 +474,7 @@ export const SystemMenu = ({
           ref={panel}
           className={panelClassName}
           aria-label="System controls"
-          style={{ maxHeight: "calc(100dvh - 68px)", overflowY: "auto" }}
+          style={{ maxHeight: "calc(var(--sp-app-height, 100dvh) - 72px)", overflowY: "auto" }}
           onKeyDown={(e) => {
             if (
               e.target instanceof HTMLInputElement ||
@@ -437,10 +509,11 @@ export const SystemMenu = ({
                   type="button"
                   className="system-back"
                   aria-label="Back to System"
-                  onClick={() => navigate("", !window.matchMedia("(pointer: coarse)").matches)}
+                  onMouseDown={preserveEditorFocusOnMouseDown}
+                  onClick={() => navigate("", !isTouchInteraction())}
                 >
-                  <CaretLeftIcon />
-                  {section}
+                  <CaretLeftIcon size={15} />
+                  <span>{section}</span>
                 </button>
                 <div className={dividerClassName} />
               </>
@@ -469,10 +542,11 @@ export const SystemMenu = ({
                             label={key === "goals" ? "Goals" : pageCommands[key]}
                             onClick={() => {
                               setMenuOpen(false);
+                              if (isTouchInteraction()) onBlurEditor?.();
                               onPage(key);
                             }}
                           >
-                            <Icon size={17} opacity={0.62} />
+                            <Icon size={16} className="shrink-0 text-[var(--sp-text-secondary)]" />
                           </ActionMenuRow>
                         );
                       })}
@@ -483,20 +557,50 @@ export const SystemMenu = ({
                   <div key={name} data-forward={name}>
                     <ActionMenuRow
                       label={name}
-                      onClick={() => navigate(name, !window.matchMedia("(pointer: coarse)").matches)}
+                      onClick={() => navigate(name, !isTouchInteraction())}
                     >
-                      <CaretRightIcon size={14} opacity={0.6} />
+                      <CaretRightIcon size={14} className="shrink-0 text-[var(--sp-text-muted)]" />
                     </ActionMenuRow>
                   </div>
                 ))}
+                {(canInstallApp || onToggleFloat) && <div className={dividerClassName} />}
+                {canInstallApp && onInstallApp ? (
+                  <ActionMenuRow
+                    label="Install app"
+                    onClick={() => {
+                      if (installInstructions) {
+                        setShowInstallHelp((prev) => !prev);
+                      } else {
+                        setMenuOpen(false);
+                        onInstallApp();
+                      }
+                    }}
+                  >
+                    <DownloadSimpleIcon size={16} className="shrink-0 text-[var(--sp-text-secondary)]" />
+                  </ActionMenuRow>
+                ) : null}
+                {showInstallHelp && installInstructions ? (
+                  <p className="mx-2 my-1.5 rounded-[var(--sp-radius-sm)] bg-[var(--sp-hover)] px-2.5 py-2 text-[12px] leading-relaxed text-[var(--sp-text-secondary)]">
+                    {installInstructions}
+                  </p>
+                ) : null}
                 {onToggleFloat ? (
                   <ActionMenuRow
                     label={isFloating ? "Floating" : "Float"}
                     pressed={isFloating}
                     onClick={toggleFloat}
-                    icon={<PictureInPictureIcon className="size-5" weight={isFloating ? "fill" : "regular"} />}
+                    icon={<PictureInPictureIcon className="size-4" weight={isFloating ? "fill" : "regular"} />}
                   />
                 ) : null}
+                <Link
+                  to="/landing"
+                  className={actionRowClassName}
+                  onClick={() => setMenuOpen(false)}
+                >
+                  <MenuRowContent label="About">
+                    <InfoIcon size={16} className="shrink-0 text-[var(--sp-text-secondary)]" />
+                  </MenuRowContent>
+                </Link>
               </>
             )}
             {section === sections[0] && (
@@ -509,37 +613,34 @@ export const SystemMenu = ({
                       onPage("unfinished");
                     }}
                   >
-                    <CaretRightIcon />
+                    <CaretRightIcon size={14} className="shrink-0 text-[var(--sp-text-muted)]" />
                   </ActionMenuRow>
                 )}
                 <StaticMenuRow label="Characters">
-                  <ValuePill>{charCount > 0 ? charCount.toLocaleString() : 0}</ValuePill>
+                  <ValueLabel>{charCount > 0 ? charCount.toLocaleString() : 0}</ValueLabel>
                 </StaticMenuRow>
                 <StaticMenuRow label="Words">
-                  <ValuePill>{wordCount > 0 ? wordCount.toLocaleString() : 0}</ValuePill>
+                  <ValueLabel>{wordCount > 0 ? wordCount.toLocaleString() : 0}</ValueLabel>
                 </StaticMenuRow>
                 <ActionMenuRow
                   label="Closed today"
                   onClick={() => openTaskSnapshotModal(0)}
                   icon={
                     <CheckCircleIcon
-                      className={cx("size-5", todayCompletedTasks > 0 && "text-green-600 dark:text-green-400")}
+                      className={cx("size-4", todayCompletedTasks > 0 && "text-[var(--sp-accent)]")}
                       weight="regular"
                     />
                   }
                 >
-                  <ValuePill>{todayCompletedTasks > 0 ? todayCompletedTasks : 0}</ValuePill>
+                  <ValueLabel>{Math.max(todayCompletedTasks, 0)}</ValueLabel>
                 </ActionMenuRow>
                 <ActionMenuRow label="Snapshots" onClick={() => openTaskSnapshotModal(1)}>
-                  <ValuePill>{snapshotCount > 0 ? snapshotCount : 0}</ValuePill>
+                  <ValueLabel>{Math.max(snapshotCount, 0)}</ValueLabel>
                 </ActionMenuRow>
-
-                <div className={dividerClassName} />
               </>
             )}
             {section === sections[1] && (
               <>
-                {" "}
                 <StaticMenuRow label="Theme">
                   <SegmentedControl
                     ariaLabel="Theme"
@@ -547,7 +648,7 @@ export const SystemMenu = ({
                     options={themeOptions}
                     onChange={(next) => {
                       setTheme(next);
-                      restoreEditorFocusSoon();
+                      restoreEditorFocusAfterControl();
                     }}
                   />
                 </StaticMenuRow>
@@ -558,7 +659,7 @@ export const SystemMenu = ({
                     options={paperOptions}
                     onChange={(next) => {
                       setPaperMode(next);
-                      restoreEditorFocusSoon();
+                      restoreEditorFocusAfterControl();
                     }}
                     variant="text"
                   />
@@ -570,16 +671,16 @@ export const SystemMenu = ({
                     options={widthOptions}
                     onChange={(next) => {
                       next === "normal" ? setNormalWidth() : setWideWidth();
-                      restoreEditorFocusSoon();
+                      restoreEditorFocusAfterControl();
                     }}
                   />
                 </StaticMenuRow>
                 <ActionMenuRow
                   label="Font"
                   onClick={cycleFont}
-                  icon={<TextAaIcon className="size-5" weight="regular" />}
+                  icon={<TextAaIcon className="size-4" weight="regular" />}
                 >
-                  <ValuePill>{currentFontDisplayValue}</ValuePill>
+                  <ValueLabel>{currentFontDisplayValue}</ValueLabel>
                 </ActionMenuRow>
                 <StaticMenuRow label="Cursor">
                   <CursorColorControl
@@ -587,15 +688,31 @@ export const SystemMenu = ({
                     isDarkMode={isDarkMode}
                     onChange={(next) => {
                       setCursorColor(next);
-                      restoreEditorFocusSoon();
+                      restoreEditorFocusAfterControl();
                     }}
                   />
                 </StaticMenuRow>
+                <StaticMenuRow label="Caret">
+                  <SegmentedControl<CursorMotion>
+                    ariaLabel="Cursor motion"
+                    value={cursorMotion}
+                    options={CURSOR_MOTION_OPTIONS.map((o) => ({
+                      value: o.value,
+                      label: o.label,
+                      content: o.label,
+                    }))}
+                    onChange={(next) => {
+                      setCursorMotion(next);
+                      restoreEditorFocusAfterControl();
+                    }}
+                    variant="text"
+                  />
+                </StaticMenuRow>
+                {cursorMotionControl}
               </>
             )}
             {section === sections[2] && (
               <>
-                {" "}
                 <StaticMenuRow label="Focus">
                   <SegmentedControl
                     ariaLabel="Focus mode"
@@ -603,7 +720,7 @@ export const SystemMenu = ({
                     options={focusModeOptions}
                     onChange={(next) => {
                       setFocusMode(next);
-                      restoreEditorFocusSoon();
+                      restoreEditorFocusAfterControl();
                     }}
                     variant="text"
                   />
@@ -616,7 +733,7 @@ export const SystemMenu = ({
                     onChange={(next) => {
                       if (next === editorMode) return;
                       next === "single" ? setSingleMode() : setMultiMode();
-                      restoreEditorFocusSoon();
+                      restoreEditorFocusAfterControl();
                     }}
                     variant="text"
                   />
@@ -629,14 +746,14 @@ export const SystemMenu = ({
                     options={taskFlushOptions}
                     onChange={(next) => {
                       setTaskAutoFlushMode(next);
-                      restoreEditorFocusSoon();
+                      restoreEditorFocusAfterControl();
                     }}
                     variant="text"
                   />
                 </StaticMenuRow>
               </>
             )}
-            {section === sections[3] && <Account />}
+            {section === sections[3] && <Account onCloseMenu={() => setMenuOpen(false)} />}
           </div>
         </section>
       )}

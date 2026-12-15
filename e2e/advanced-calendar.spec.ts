@@ -3,7 +3,10 @@ import { expect, test, type Page } from "@playwright/test";
 async function open(p: Page, text = "") {
   await p.goto("/");
   await p.locator(".cm-content").waitFor();
-  if (text) await p.keyboard.insertText(text);
+  if (text) {
+    await p.locator(".cm-content").click();
+    await p.keyboard.insertText(text);
+  }
   await p.getByRole("button", { name: /Calendar,/ }).click();
   await p.locator(".cal-day").first().waitFor();
 }

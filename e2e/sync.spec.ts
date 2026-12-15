@@ -195,6 +195,7 @@ function createMockSupabaseServer() {
         const blocks: Record<string, unknown>[] = [];
         const snaps: Record<string, unknown>[] = [];
         const completed: Record<string, unknown>[] = [];
+        const historical: Record<string, unknown>[] = [];
         const revisions: Record<string, number> = {};
         const tombstones: Record<string, number> = {};
         let order: string[] = [];
@@ -215,6 +216,7 @@ function createMockSupabaseServer() {
           else if (key.startsWith("calendar_block:")) blocks.push({ ...val.payload, revision: val.revision });
           else if (key.startsWith("snapshot:")) snaps.push({ ...val.payload, revision: val.revision });
           else if (key.startsWith("completed_task:")) completed.push({ ...val.payload, revision: val.revision });
+          else if (key.startsWith("historical_activity:")) historical.push({ ...val.payload, revision: val.revision });
         }
 
         send(res, 200, {
@@ -227,6 +229,7 @@ function createMockSupabaseServer() {
           calendarBlocks: blocks,
           snapshots: snaps,
           completedTasks: completed,
+          historicalActivity: historical,
           revisions,
           tombstones,
           latestSeq: b.changes.at(-1)?.seq ?? 0,
@@ -376,8 +379,34 @@ async function openAccountMenu(page: Page) {
   await page.getByText("Account & sync", { exact: true }).click();
 }
 
+async function signUpViaDialog(page: Page, email: string, password: string) {
+  await openAccountMenu(page);
+  await page.locator(".cosmos-menu-panel").getByRole("button", { name: "Create account" }).click();
+  const dialog = page.locator("dialog.sp-auth-dialog");
+  await dialog.waitFor({ state: "visible" });
+  await dialog.getByLabel("Email").fill(email);
+  await dialog.getByLabel("Password", { exact: true }).fill(password);
+  await dialog.getByLabel("Confirm password", { exact: true }).fill(password);
+  await dialog.locator('form button[type="submit"]').click();
+  return dialog;
+}
+
+async function signInViaDialog(page: Page, email: string, password: string, buttonName: "Sign in" | "Sign in again" = "Sign in") {
+  await openAccountMenu(page);
+  await page.locator(".cosmos-menu-panel").getByRole("button", { name: buttonName }).click();
+  const dialog = page.locator("dialog.sp-auth-dialog");
+  await dialog.waitFor({ state: "visible" });
+  await dialog.getByLabel("Email").fill(email);
+  await dialog.getByLabel("Password", { exact: true }).fill(password);
+  await dialog.locator('form button[type="submit"]').click();
+  return dialog;
+}
+
 test.describe("Phase 6 Supabase auth and cross-device sync", () => {
   test("missing Supabase env keeps guest mode and clean homepage working", async ({ page }) => {
+    await page.addInitScript(() => {
+      (window as unknown as { __SP_DEV_SUPABASE__?: unknown }).__SP_DEV_SUPABASE__ = null;
+    });
     await page.goto("/");
     await page.locator(".cm-content").waitFor();
     // Resting page stays clean: no login screen or account avatar on writing surface
@@ -431,22 +460,18 @@ test.describe("Phase 6 Supabase auth and cross-device sync", () => {
       await expect(laptop.locator(".sp-paper-time")).toHaveText("6:00–7:00 AM");
 
       // 2. Sign up on laptop and verify Phase 6D migration preview & explicit choice
-      await openAccountMenu(laptop);
-      await laptop.getByRole("button", { name: "Create account" }).first().click();
-      await laptop.getByLabel("Email").fill("owner@example.com");
-      await laptop.getByLabel("Password").fill("password123");
-      await laptop.locator('form button[type="submit"]').click();
+      const laptopAuth = await signUpViaDialog(laptop, "owner@example.com", "password123");
 
-      await expect(laptop.getByText("Choose workspace")).toBeVisible();
-      await expect(laptop.getByText(/1 page.*1 goal.*1 block/)).toBeVisible();
-      await expect(laptop.getByRole("button", { name: "Import my existing local workspace" })).toBeVisible();
-      await expect(laptop.getByRole("button", { name: "Open my cloud workspace" })).toBeVisible();
-      await expect(laptop.getByRole("button", { name: "Continue locally" })).toBeVisible();
+      await expect(laptopAuth.getByText("Choose workspace")).toBeVisible();
+      await expect(laptopAuth.getByText(/1 active page.*1 goal.*1 block/)).toBeVisible();
+      await expect(laptopAuth.getByRole("button", { name: "Import my existing local workspace" })).toBeVisible();
+      await expect(laptopAuth.getByRole("button", { name: "Open my cloud workspace" })).toBeVisible();
+      await expect(laptopAuth.getByRole("button", { name: "Continue locally" })).toBeVisible();
 
       // Import local workspace into account and wait for initial sync
       await Promise.all([
         laptop.waitForEvent("load"),
-        laptop.getByRole("button", { name: "Import my existing local workspace" }).click(),
+        laptopAuth.getByRole("button", { name: "Import my existing local workspace" }).click(),
       ]);
       await openAccountMenu(laptop);
       await expect(laptop.getByText("owner@example.com")).toBeVisible();
@@ -462,14 +487,11 @@ test.describe("Phase 6 Supabase auth and cross-device sync", () => {
       const phone = await phoneCtx.newPage();
 
       await phone.goto("/");
-      await openAccountMenu(phone);
-      await phone.getByLabel("Email").fill("owner@example.com");
-      await phone.getByLabel("Password").fill("password123");
-      await phone.locator('form button[type="submit"]').click();
+      const phoneAuth = await signInViaDialog(phone, "owner@example.com", "password123");
 
       await Promise.all([
         phone.waitForEvent("load"),
-        phone.getByRole("button", { name: "Open my cloud workspace" }).click(),
+        phoneAuth.getByRole("button", { name: "Open my cloud workspace" }).click(),
       ]);
 
       // Verify Phone retrieved Laptop's page, time block label, and goal progress while Laptop is off!
@@ -492,13 +514,10 @@ test.describe("Phase 6 Supabase auth and cross-device sync", () => {
       await configureSupabaseContext(laptop2Ctx, serverUrl);
       const laptop2 = await laptop2Ctx.newPage();
       await laptop2.goto("/");
-      await openAccountMenu(laptop2);
-      await laptop2.getByLabel("Email").fill("owner@example.com");
-      await laptop2.getByLabel("Password").fill("password123");
-      await laptop2.locator('form button[type="submit"]').click();
+      const laptop2Auth = await signInViaDialog(laptop2, "owner@example.com", "password123");
       await Promise.all([
         laptop2.waitForEvent("load"),
-        laptop2.getByRole("button", { name: "Open my cloud workspace" }).click(),
+        laptop2Auth.getByRole("button", { name: "Open my cloud workspace" }).click(),
       ]);
       await expect(laptop2.locator(".cm-content")).toContainText("Evening stretch from phone");
 
@@ -528,14 +547,10 @@ test.describe("Phase 6 Supabase auth and cross-device sync", () => {
       await laptop.goto("/");
       await laptop.locator(".cm-content").waitFor();
       await laptop.keyboard.insertText("Shared base line");
-      await openAccountMenu(laptop);
-      await laptop.getByRole("button", { name: "Create account" }).first().click();
-      await laptop.getByLabel("Email").fill("sync@example.com");
-      await laptop.getByLabel("Password").fill("password123");
-      await laptop.locator('form button[type="submit"]').click();
+      const laptopAuth = await signUpViaDialog(laptop, "sync@example.com", "password123");
       await Promise.all([
         laptop.waitForEvent("load"),
-        laptop.getByRole("button", { name: "Import my existing local workspace" }).click(),
+        laptopAuth.getByRole("button", { name: "Import my existing local workspace" }).click(),
       ]);
       await openAccountMenu(laptop);
       await laptop.getByRole("button", { name: "Sync now" }).click();
@@ -545,13 +560,10 @@ test.describe("Phase 6 Supabase auth and cross-device sync", () => {
 
       // Sign in Phone and retrieve base line
       await phone.goto("/");
-      await openAccountMenu(phone);
-      await phone.getByLabel("Email").fill("sync@example.com");
-      await phone.getByLabel("Password").fill("password123");
-      await phone.locator('form button[type="submit"]').click();
+      const phoneAuth = await signInViaDialog(phone, "sync@example.com", "password123");
       await Promise.all([
         phone.waitForEvent("load"),
-        phone.getByRole("button", { name: "Open my cloud workspace" }).click(),
+        phoneAuth.getByRole("button", { name: "Open my cloud workspace" }).click(),
       ]);
       await expect(phone.locator(".cm-content")).toContainText("Shared base line");
 
@@ -563,7 +575,8 @@ test.describe("Phase 6 Supabase auth and cross-device sync", () => {
       await laptop.keyboard.insertText("\nLaptop offline paragraph");
       await expect(laptop.locator(".cm-content")).toContainText("Laptop offline paragraph");
       await openAccountMenu(laptop);
-      await expect(laptop.getByText("Offline", { exact: true })).toBeVisible();
+      await expect(laptop.getByText("Saved on this device")).toBeVisible();
+      await expect(laptop.getByText(/Offline · Writing continues locally/i)).toBeVisible();
 
       // Re-enable localhost dev-server asset loading while keeping Supabase completely unreachable across reload
       await laptopCtx.setOffline(false);
@@ -582,8 +595,8 @@ test.describe("Phase 6 Supabase auth and cross-device sync", () => {
       await laptopCtx.unroute(`${serverUrl}/**`);
       await openAccountMenu(laptop);
       await laptop.getByRole("button", { name: "Sync now" }).click();
-      await expect(laptop.getByText("Conflict detected")).toBeVisible();
-      await laptop.getByRole("button", { name: /Review conflicts/ }).click();
+      await expect(laptop.getByRole("button", { name: /Review changes/ })).toBeVisible();
+      await laptop.getByRole("button", { name: /Review changes/ }).click();
 
       const conflictDialog = laptop.getByRole("dialog", { name: "Resolve sync conflicts" });
       await expect(conflictDialog.getByText("Laptop offline paragraph")).toBeVisible();
@@ -601,13 +614,19 @@ test.describe("Phase 6 Supabase auth and cross-device sync", () => {
       if (await syncBtn.isVisible()) {
         await syncBtn.click();
       }
-      await expect(laptop.getByText("Sync paused")).toBeVisible({ timeout: 10000 });
+      await expect(laptop.getByText("Sync pending")).toBeVisible({ timeout: 10000 });
+      await expect(laptop.getByText(/Session expired/i)).toBeVisible();
       await expect(laptop.getByText(/Unsynced edits \(\d+\)/i)).toBeVisible();
 
       // Re-authenticate on Laptop -> pending edit flushes without data loss
-      await laptop.getByLabel("Email").fill("sync@example.com");
-      await laptop.getByLabel("Password").fill("password123");
-      await laptop.locator('form button[type="submit"]').click();
+      await laptop.locator(".cosmos-menu-panel").getByRole("button", { name: "Sign in again" }).click();
+      const reauthDialog = laptop.locator("dialog.sp-auth-dialog");
+      await reauthDialog.waitFor({ state: "visible" });
+      await reauthDialog.getByLabel("Email").fill("sync@example.com");
+      await reauthDialog.getByLabel("Password", { exact: true }).fill("password123");
+      await reauthDialog.locator('form button[type="submit"]').click();
+      await expect(reauthDialog).toHaveCount(0);
+      await openAccountMenu(laptop);
       await expect(laptop.getByText("sync@example.com")).toBeVisible();
       await laptop.getByRole("button", { name: "Sync now" }).click();
       await expect(laptop.getByText(/Last sync · Just now/)).toBeVisible();
@@ -638,14 +657,10 @@ test.describe("Phase 6 Supabase auth and cross-device sync", () => {
       await page.keyboard.insertText("Original guest note");
 
       // Account A signs up and chooses Open my cloud workspace (guest data must NOT leak into Account A!)
-      await openAccountMenu(page);
-      await page.getByRole("button", { name: "Create account" }).first().click();
-      await page.getByLabel("Email").fill("alice@example.com");
-      await page.getByLabel("Password").fill("password123");
-      await page.locator('form button[type="submit"]').click();
+      const aliceAuth = await signUpViaDialog(page, "alice@example.com", "password123");
       await Promise.all([
         page.waitForEvent("load"),
-        page.getByRole("button", { name: "Open my cloud workspace" }).click(),
+        aliceAuth.getByRole("button", { name: "Open my cloud workspace" }).click(),
       ]);
 
       await expect(page.locator(".cm-content")).not.toContainText("Original guest note");
@@ -664,19 +679,100 @@ test.describe("Phase 6 Supabase auth and cross-device sync", () => {
       await expect(page.locator(".cm-content")).not.toContainText("Alice top secret note");
 
       // Account B signs up on the SAME browser -> cannot see Alice's data or Guest's data!
-      await openAccountMenu(page);
-      await page.getByRole("button", { name: "Create account" }).first().click();
-      await page.getByLabel("Email").fill("bob@example.com");
-      await page.getByLabel("Password").fill("password123");
-      await page.locator('form button[type="submit"]').click();
+      const bobAuth = await signUpViaDialog(page, "bob@example.com", "password123");
       await Promise.all([
         page.waitForEvent("load"),
-        page.getByRole("button", { name: "Open my cloud workspace" }).click(),
+        bobAuth.getByRole("button", { name: "Open my cloud workspace" }).click(),
       ]);
       await expect(page.locator(".cm-content")).not.toContainText("Alice top secret note");
       await expect(page.locator(".cm-content")).not.toContainText("Original guest note");
     } finally {
       await ctx.close();
+      await mockServer.stop();
+    }
+  });
+
+  test("permanent page deletion syncs minimal historical activity to a second device without retaining deleted note text", async ({
+    browser,
+  }) => {
+    const mockServer = createMockSupabaseServer();
+    const serverUrl = await mockServer.start();
+
+    const dev1Ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const dev2Ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    await configureSupabaseContext(dev1Ctx, serverUrl);
+    await configureSupabaseContext(dev2Ctx, serverUrl);
+
+    const dev1 = await dev1Ctx.newPage();
+    const dev2 = await dev2Ctx.newPage();
+
+    try {
+      await dev1.goto("/");
+      await dev1.locator(".cm-content").waitFor();
+
+      // Create dedicated page with a completed task, then sign up and import
+      await dev1.getByRole("button", { name: "System" }).click();
+      await dev1.getByRole("button", { name: "New page" }).click();
+      await dev1.getByRole("button", { name: "Regular page" }).click();
+      await dev1.getByLabel("Page name").fill("TempWorkout");
+      await dev1.getByRole("button", { name: "Create page" }).click();
+      await dev1.locator(".cm-content").click();
+      await dev1.keyboard.insertText("- [ ] Private Secret Run");
+      await dev1.locator(".cm-line .cursor-pointer").first().click();
+      await expect(dev1.locator(".cm-content")).toContainText("[x] Private Secret Run");
+
+      const auth1 = await signUpViaDialog(dev1, "history@example.com", "password123");
+      await Promise.all([
+        dev1.waitForEvent("load"),
+        auth1.getByRole("button", { name: "Import my existing local workspace" }).click(),
+      ]);
+
+      await openAccountMenu(dev1);
+      await dev1.getByRole("button", { name: "Sync now" }).click();
+      await expect(dev1.getByText(/Last sync · Just now/)).toBeVisible();
+      await dev1.keyboard.press("Escape");
+      await dev1.keyboard.press("Escape");
+
+      // Move TempWorkout to trash and permanently delete it
+      await dev1.getByRole("button", { name: "System" }).click();
+      await dev1.getByRole("button", { name: "Browse pages" }).click();
+      await dev1.getByRole("button", { name: "More actions for TempWorkout" }).click();
+      await dev1.getByRole("menuitem", { name: "Move to trash" }).click();
+      await dev1.getByRole("button", { name: "Move to trash" }).click();
+      await dev1.getByRole("tab", { name: /Recently deleted/i }).click();
+      await dev1.getByRole("button", { name: "Delete permanently TempWorkout" }).click();
+      await dev1.getByRole("button", { name: "Delete permanently" }).click();
+      await dev1.getByRole("button", { name: "Close", exact: true }).click();
+
+      await openAccountMenu(dev1);
+      await dev1.getByRole("button", { name: "Sync now" }).click();
+      await expect(dev1.getByText(/Last sync · Just now/)).toBeVisible();
+
+      // Second device connects and receives the durable historical activity without deleted note text
+      await dev2.goto("/");
+      const auth2 = await signInViaDialog(dev2, "history@example.com", "password123");
+      await Promise.all([
+        dev2.waitForEvent("load"),
+        auth2.getByRole("button", { name: "Open my cloud workspace" }).click(),
+      ]);
+      await dev2.locator(".cm-content").waitFor();
+
+      await dev2.getByRole("button", { name: "System", exact: true }).first().click();
+      await dev2.getByRole("button", { name: "Dashboard", exact: true }).click();
+      await expect(dev2.getByRole("dialog", { name: "Dashboard" })).toContainText("1");
+      await dev2.keyboard.press("Escape");
+
+      // Verify deleted note text is absent from device 2's historical activity storage
+      const dev2Hist = await dev2.evaluate(() => {
+        const key = Object.keys(localStorage).find((k) => k.includes("historical-activity"));
+        return key ? localStorage.getItem(key) ?? "" : "";
+      });
+      expect(dev2Hist).not.toBe("");
+      expect(dev2Hist).not.toContain("Private Secret Run");
+      expect(dev2Hist).not.toContain("TempWorkout");
+    } finally {
+      await dev1Ctx.close();
+      await dev2Ctx.close();
       await mockServer.stop();
     }
   });

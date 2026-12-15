@@ -17,7 +17,7 @@ export const Tooltip = ({ children, isVisible, position = "bottom", className = 
 
   return (
     <div
-      className={`absolute left-1/2 -translate-x-1/2 rounded-md bg-gray-800 px-2 py-1 text-xs whitespace-nowrap text-white transition-all delay-200 duration-300 dark:bg-gray-200 dark:text-primary-800 ${
+      className={`pointer-events-none absolute left-1/2 -translate-x-1/2 rounded-[var(--sp-radius-xs)] border border-[var(--sp-border)] bg-[var(--sp-elevated)] px-2 py-1 text-xs whitespace-nowrap text-[var(--sp-text)] shadow-[var(--sp-shadow-sm)] transition-opacity duration-150 ${
         positionClasses[position]
       } ${isVisible ? "opacity-100" : "opacity-0"} ${className}`}
     >

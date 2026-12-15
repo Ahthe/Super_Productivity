@@ -11,7 +11,6 @@ import { lazy, Suspense } from "react";
 import { domAnimation, LazyMotion } from "motion/react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Link } from "react-router-dom";
 import { CodeMirrorEditor } from "../features/editor/codemirror/codemirror-editor";
 import type { MultiEditorRef, SingleEditorRef } from "../features/editor/editor-ref";
 import { DocumentDock } from "../features/editor/multi/dock-menu";
@@ -21,48 +20,58 @@ import { CommandMenu } from "../features/menu/command-menu";
 import { SystemMenu } from "../features/menu/system-menu";
 import { useDocumentPictureInPicture } from "../features/picture-in-picture/use-document-picture-in-picture";
 import { HoursDisplay } from "../features/time-display/hours-display";
+import { BatcatButton } from "../features/companion/batcat-button";
 import { editorContentAtom } from "../utils/atoms/editor";
-import { Footer, FooterButton } from "../utils/components/footer";
+import { Footer } from "../utils/components/footer";
 import { useCommandK } from "../utils/hooks/use-command-k";
 import { useEditorMode } from "../utils/hooks/use-editor-mode";
 import { useMobileDetector } from "../utils/hooks/use-mobile-detector";
 import { PAPER_SURFACE_CLASS } from "../utils/hooks/use-paper-mode";
+import { useViewportSync } from "../utils/hooks/use-viewport";
+import { usePwa } from "../utils/hooks/use-pwa";
+import {
+  blurEditorForNavigation,
+  initFocusPolicy,
+  isTouchInteraction,
+  requestEditorFocus,
+  type RestoreFocusReason,
+} from "../utils/focus-policy";
 
 const Calendar = lazy(() => import("../features/calendar/calendar"));
 const Dashboard = lazy(() => import("../features/dashboard/dashboard"));
+
 export const EditorPage = () => {
+  useViewportSync();
+  const { canInstallApp, installApp, installInstructions } = usePwa();
+
+  useEffect(() => {
+    initFocusPolicy();
+  }, []);
+
   const { editorMode, setMultiMode } = useEditorMode();
   const [docs, setDocs] = useAtom(documentsAtom);
   const [index, setIndex] = useAtom(activeDocumentIndexAtom);
   const [panel, setPanel] = useState<PageAction | null>(null);
+  const [panelLeaving, setPanelLeaving] = useState(false);
   const [calendarEntry, setCalendarEntry] = useState<import("../features/calendar/timeline").CalendarEntry>();
   useEffect(() => {
     const show = (event: Event) => {
       setCalendarEntry((event as CustomEvent).detail);
+      setPanelLeaving(false);
       setPanel("calendar");
     };
     window.addEventListener("sp-open-calendar", show);
     return () => window.removeEventListener("sp-open-calendar", show);
   }, []);
   const swipe = useRef<{ x: number; y: number } | null>(null);
-  const openPage = (action: PageAction, today = dateKey(new Date())) => {
-    setCalendarEntry(undefined);
-    if (action !== "today") {
-      setPanel(action);
-      return;
-    }
-    setPanel(null);
-    const found = docs.findIndex((doc) => doc.dateKey === today);
-    if (found === -1)
-      setDocs((prev) => [...prev, { id: crypto.randomUUID(), dateKey: today, content: "", lastModified: Date.now() }]);
-    setMultiMode();
-    setIndex(found === -1 ? docs.length : found);
-  };
+
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [historyModalTabIndex, setHistoryModalTabIndex] = useState(0);
-  // Track any modal being open
-  const isAnyModalOpen = historyModalOpen || !!panel;
+  const [systemMenuOpen, setSystemMenuOpen] = useState(false);
+  // Track any modal being open (excluding a panel already dismissing while IDB flushes)
+  const isAnyModalOpen = historyModalOpen || (!!panel && !panelLeaving);
   const { isCommandMenuOpen, closeCommandMenu } = useCommandK(isAnyModalOpen);
+  const hasTransientOverlay = isAnyModalOpen || isCommandMenuOpen || systemMenuOpen;
   const multiEditorRef = useRef<MultiEditorRef>(null);
   const singleEditorRef = useRef<SingleEditorRef>(null);
   const editorSlotRef = useRef<HTMLDivElement>(null);
@@ -86,6 +95,35 @@ export const EditorPage = () => {
     [editorMode],
   );
 
+  const blurEditor = useCallback(() => {
+    blurEditorForNavigation(getEditorView());
+  }, [getEditorView]);
+
+  const restoreEditorFocus = useCallback(
+    (reason: RestoreFocusReason = "dialog-close") => {
+      requestEditorFocus(getEditorView, reason);
+    },
+    [getEditorView],
+  );
+
+  const openPage = (action: PageAction, today = dateKey(new Date())) => {
+    setCalendarEntry(undefined);
+    setPanelLeaving(false);
+    if (isTouchInteraction()) {
+      blurEditor();
+    }
+    if (action !== "today") {
+      setPanel(action);
+      return;
+    }
+    setPanel(null);
+    const found = docs.findIndex((doc) => doc.dateKey === today);
+    if (found === -1)
+      setDocs((prev) => [...prev, { id: crypto.randomUUID(), dateKey: today, content: "", lastModified: Date.now() }]);
+    setMultiMode();
+    setIndex(found === -1 ? docs.length : found);
+  };
+
   const { closePictureInPicture, isPictureInPicture, isPictureInPictureSupported, openPictureInPicture } =
     useDocumentPictureInPicture({
       editorSlotRef,
@@ -95,15 +133,10 @@ export const EditorPage = () => {
 
   const togglePictureInPicture = isPictureInPicture ? closePictureInPicture : openPictureInPicture;
 
-  const restoreEditorFocus = useCallback(() => {
-    getEditorView()?.focus();
-  }, [getEditorView]);
-
   // Unified snapshot restore event handler
   useEffect(() => {
     const handleContentRestored = (event: CustomEvent<{ content: string }>) => {
       const restoredContent = event.detail.content;
-      // Route to appropriate editor based on mode
       if (editorMode === "multi" && multiEditorRef.current) {
         multiEditorRef.current.setContent(restoredContent);
       } else if (editorMode === "single" && singleEditorRef.current) {
@@ -118,25 +151,69 @@ export const EditorPage = () => {
 
   const handleCommandMenuClose = () => {
     closeCommandMenu();
-    // Return focus to editor after closing
-    // Use requestAnimationFrame to ensure the menu is fully closed before focusing
-    requestAnimationFrame(() => {
-      restoreEditorFocus();
-    });
+    restoreEditorFocus("command-menu-close");
   };
 
   const openHistoryModal = (tabIndex: number) => {
+    if (isTouchInteraction()) blurEditor();
     setHistoryModalTabIndex(tabIndex);
     setHistoryModalOpen(true);
   };
 
+  const closePanel = useCallback(() => {
+    setPanelLeaving(false);
+    setPanel(null);
+    restoreEditorFocus("dialog-close");
+  }, [restoreEditorFocus]);
+
+  // Dismiss open transient overlays on Android Back / browser Back before leaving the app
+  useEffect(() => {
+    if (window.location.pathname !== "/") return;
+    const state = (window.history.state ?? {}) as Record<string, unknown>;
+    if (hasTransientOverlay) {
+      if (state.spOverlay === false) {
+        window.history.replaceState({ ...state, spOverlay: true }, "");
+      } else if (state.spOverlay !== true) {
+        window.history.pushState({ ...state, spOverlay: true }, "");
+      }
+    } else if (state.spOverlay === true) {
+      window.history.replaceState({ ...state, spOverlay: false }, "");
+    }
+  }, [hasTransientOverlay]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (isCommandMenuOpen) {
+        closeCommandMenu();
+        restoreEditorFocus("command-menu-close");
+        return;
+      }
+      if (historyModalOpen) {
+        setHistoryModalOpen(false);
+        restoreEditorFocus("dialog-close");
+        return;
+      }
+      if (panel) {
+        closePanel();
+        return;
+      }
+      if (systemMenuOpen) {
+        window.dispatchEvent(new CustomEvent("sp-dismiss-transient"));
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [isCommandMenuOpen, closeCommandMenu, restoreEditorFocus, historyModalOpen, panel, closePanel, systemMenuOpen]);
+
+  const activeDoc = docs[index] ?? docs[0];
+
   return (
     <LazyMotion features={domAnimation} strict>
-      <div className={`flex h-screen flex-col overflow-hidden antialiased ${PAPER_SURFACE_CLASS}`}>
+      <div className={`sp-app-shell antialiased ${PAPER_SURFACE_CLASS}`}>
         <SaveWarning />
         <div
           ref={editorSlotRef}
-          className="relative flex flex-1 touch-pan-y touch-pinch-zoom overflow-hidden"
+          className="relative flex min-h-0 flex-1 touch-pan-y touch-pinch-zoom overflow-hidden"
           onTouchCancel={() => {
             swipe.current = null;
           }}
@@ -174,12 +251,12 @@ export const EditorPage = () => {
             editorSurface,
           )}
           {isPictureInPicture ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-4 text-neutral-500 dark:text-neutral-400">
+            <div className="flex flex-1 flex-col items-center justify-center gap-4 text-[var(--sp-text-secondary)]">
               <PictureInPictureIcon className="size-8" weight="regular" />
               <p className="text-sm">Editing in Picture-in-Picture</p>
               <button
                 type="button"
-                className="rounded-md px-3 py-2 text-sm text-neutral-700 transition-colors hover:bg-black/5 focus:outline-none focus-visible:ring-2 focus-visible:ring-neutral-300 dark:text-neutral-200 dark:hover:bg-white/10 dark:focus-visible:ring-neutral-600"
+                className="rounded-md px-3 py-2 text-sm text-[var(--sp-text)] transition-colors hover:bg-[var(--sp-hover)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sp-focus-ring)]"
                 onClick={closePictureInPicture}
               >
                 Return editor
@@ -190,32 +267,41 @@ export const EditorPage = () => {
 
         <Footer
           autoHide={true}
+          forceVisible={hasTransientOverlay}
           leftContent={
             <SystemMenu
               onPage={isPictureInPicture ? undefined : openPage}
               onOpenHistoryModal={openHistoryModal}
               onRestoreEditorFocus={restoreEditorFocus}
+              onBlurEditor={blurEditor}
               isFloating={isPictureInPicture}
               onToggleFloat={isPictureInPictureSupported ? togglePictureInPicture : undefined}
+              canInstallApp={canInstallApp}
+              onInstallApp={() => void installApp()}
+              installInstructions={installInstructions}
+              onOpenChange={setSystemMenuOpen}
             />
           }
           centerContent={
             isMobile || editorMode === "single" || isPictureInPicture ? null : (
               <DocumentDock
                 onNew={() => openPage("new")}
-                onNavigate={(index) => multiEditorRef.current?.navigateToDocument(index)}
+                onNavigate={(targetIndex) => multiEditorRef.current?.navigateToDocument(targetIndex)}
               />
             )
           }
           rightContent={
             <>
               <HoursDisplay
-                dateKey={editorMode === "multi" ? docs[index].dateKey : undefined}
+                dateKey={editorMode === "multi" ? activeDoc?.dateKey : undefined}
                 onOpen={isPictureInPicture ? undefined : () => openPage("calendar")}
               />
-              <FooterButton>
-                <Link to="/landing">SP</Link>
-              </FooterButton>
+              <BatcatButton
+                onClick={() => {
+                  if (isTouchInteraction()) blurEditor();
+                  window.dispatchEvent(new CustomEvent("sp-open-system-section", { detail: "Account & sync" }));
+                }}
+              />
             </>
           }
         />
@@ -223,50 +309,24 @@ export const EditorPage = () => {
         <SyncCoordinator />
         {panel === "dashboard" ? (
           <Suspense fallback={null}>
-            <Dashboard
-              close={() => {
-                setPanel(null);
-                requestAnimationFrame(restoreEditorFocus);
-              }}
-            />
+            <Dashboard close={closePanel} />
           </Suspense>
         ) : panel === "unfinished" ? (
-          <Unfinished
-            close={() => {
-              setPanel(null);
-              requestAnimationFrame(restoreEditorFocus);
-            }}
-            openToday={() => openPage("today")}
-          />
+          <Unfinished close={closePanel} openToday={() => openPage("today")} />
         ) : panel === "goals" ? (
-          <GoalsDialog
-            close={() => {
-              setPanel(null);
-              requestAnimationFrame(restoreEditorFocus);
-            }}
-          />
+          <GoalsDialog close={closePanel} />
         ) : panel === "calendar" ? (
           <Suspense fallback={null}>
             <Calendar
               entry={calendarEntry}
-              initial={calendarEntry?.date || (editorMode === "multi" && docs[index].dateKey) || dateKey(new Date())}
+              initial={calendarEntry?.date || (editorMode === "multi" && activeDoc?.dateKey) || dateKey(new Date())}
               openPaper={(key) => openPage("today", key)}
-              close={() => {
-                setPanel(null);
-                requestAnimationFrame(restoreEditorFocus);
-              }}
+              onLeaving={() => setPanelLeaving(true)}
+              close={closePanel}
             />
           </Suspense>
         ) : (
-          panel && (
-            <PageDialog
-              initial={panel}
-              close={() => {
-                setPanel(null);
-                requestAnimationFrame(restoreEditorFocus);
-              }}
-            />
-          )
+          panel && <PageDialog initial={panel} close={closePanel} />
         )}
         <CommandMenu
           onPage={isPictureInPicture ? undefined : openPage}
@@ -286,7 +346,10 @@ export const EditorPage = () => {
 
         <HistoryModal
           isOpen={historyModalOpen}
-          onClose={() => setHistoryModalOpen(false)}
+          onClose={() => {
+            setHistoryModalOpen(false);
+            restoreEditorFocus("dialog-close");
+          }}
           initialTabIndex={historyModalTabIndex}
         />
       </div>

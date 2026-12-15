@@ -61,39 +61,40 @@ export const useEditorTheme = (
       ".cm-content": {
         fontFamily: fontFamily,
         fontSize: `${EDITOR_LAYOUT.fontSizePx}px`,
-        padding: `${EDITOR_LAYOUT.paddingYPx}px ${EDITOR_LAYOUT.paddingXPx}px`,
+        padding: `${EDITOR_LAYOUT.paddingYPx}px ${EDITOR_LAYOUT.paddingXPx}px calc(${EDITOR_LAYOUT.paddingYPx}px + var(--sp-footer-clearance, 56px))`,
         lineHeight: `${EDITOR_LAYOUT.lineHeightPx}px`,
         maxWidth: isWideMode ? "100%" : `${EDITOR_LAYOUT.maxWidthPx}px`,
         margin: "0 auto",
-        caretColor: "transparent",
+        caretColor: isDarkMode ? CURSOR.valueDark : CURSOR.valueLight,
         fontFeatureSettings: fontFamily.includes("Mynerve") ? '"calt" off, "salt" off' : "normal",
         fontVariantLigatures: fontFamily.includes("Mynerve") ? "none" : "normal",
       },
-      ".cm-epheCursor": {
-        borderLeft: "none",
-        width: "2.5px",
-        borderRadius: "2px",
+      "&.sp-custom-caret-active .cm-content": {
+        caretColor: "transparent",
+      },
+      ".sp-cursor-layer": {
+        position: "absolute",
+        inset: "0",
+        pointerEvents: "none",
+        zIndex: "4",
+        overflow: "visible",
+      },
+      ".sp-cursor-caret": {
+        position: "absolute",
+        top: "0",
+        left: "0",
+        width: "2.25px",
+        borderRadius: "1.5px",
         backgroundColor: isDarkMode ? CURSOR.valueDark : CURSOR.valueLight,
         pointerEvents: "none",
-        transition: "transform 80ms ease",
+        transformOrigin: "center center",
       },
-      ".cm-epheCursorLayer": {
-        animationDuration: "1.2s !important",
-        animationTimingFunction: "ease-in-out !important",
-        pointerEvents: "none",
+      ".sp-cursor-caret[data-blink='idle']": {
+        animation: "sp-caret-blink 1.15s ease-in-out infinite",
       },
-      "&.cm-focused > .cm-scroller > .cm-epheCursorLayer": {
-        animation: "steps(1) cm-blink 1.2s infinite",
-      },
-      "@keyframes cm-blink": {
-        "0%, 18%": { opacity: 1 },
-        "50%": { opacity: 0 },
-        "82%, 100%": { opacity: 1 },
-      },
-      "@keyframes cm-blink2": {
-        "0%, 18%": { opacity: 1 },
-        "50%": { opacity: 0 },
-        "82%, 100%": { opacity: 1 },
+      "@keyframes sp-caret-blink": {
+        "0%, 42%, 100%": { opacity: 1 },
+        "58%, 82%": { opacity: 0 },
       },
       ".cm-content::selection, .cm-content ::selection, .cm-line::selection, .cm-line ::selection": {
         backgroundColor: `${isDarkMode ? CURSOR.selectionDark : CURSOR.selectionLight} !important`,
@@ -107,6 +108,7 @@ export const useEditorTheme = (
         outline: "none",
       },
       ".cm-scroller": {
+        position: "relative",
         fontFamily: fontFamily,
         ...paperBackgroundStyle(paperMode, isDarkMode, isWideMode),
         fontFeatureSettings: fontFamily.includes("Mynerve")
@@ -159,8 +161,8 @@ const EPHE_COLORS = {
     emphasis: "#000000",
   },
   dark: {
-    background: "#121212",
-    foreground: "#F5F5F5",
+    background: "#0d1117",
+    foreground: "#E6EDF3",
     comment: "#757575",
     keyword: "#F5F5F5",
     string: "#AAAAAA",

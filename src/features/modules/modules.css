@@ -1,151 +1,255 @@
 .cm-content:has([data-module]) .cm-placeholder {
   visibility: hidden;
 }
+
+/* Elevated, strictly opaque slash command menu */
+.cm-tooltip.sp-commands,
 .cm-editor .cm-tooltip.sp-commands {
   display: grid;
   gap: 2px;
-  width: min(260px, 85vw);
-  max-height: 40dvh;
-  overflow: auto;
-  background: var(--background);
-  color: var(--foreground);
+  width: min(272px, calc(100vw - 24px));
+  max-height: min(44dvh, 260px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background-color: var(--sp-menu, #ffffff);
+  color: var(--sp-text, #202124);
   padding: 5px;
-  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
-  border-radius: 14px;
-  box-shadow: 0 10px 36px #0002;
+  border: 1px solid var(--sp-border, #e5e7eb);
+  border-radius: var(--sp-radius-md, 12px);
+  box-shadow: var(--sp-shadow-menu, 0 12px 32px rgba(0, 0, 0, 0.25));
+  z-index: 80;
   font:
-    14px / 1.4 system-ui,
+    13.5px / 1.4 "Inter",
+    system-ui,
     sans-serif;
+  scrollbar-width: none;
 }
+
+.dark .cm-tooltip.sp-commands,
+.dark .cm-editor .cm-tooltip.sp-commands {
+  background-color: var(--sp-menu, #171c23);
+  color: var(--sp-text, #e6edf3);
+  border-color: var(--sp-border, #292f38);
+}
+
+.cm-editor .cm-tooltip.sp-commands::-webkit-scrollbar {
+  display: none;
+}
+
+.sp-prefs,
 .sp-commands button,
 .sp-panel > header,
-.sp-panel > header button,
-.sp-prefs,
 .sp-progress > div {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
 }
+
+.sp-panel button,
+.sp-panel select,
 .sp-commands button {
-  padding: 0 12px;
-  min-height: 40px;
-  border-radius: 9px;
+  cursor: pointer;
 }
+
+.sp-commands button {
+  padding: 0 10px;
+  min-height: 38px;
+  border-radius: var(--sp-radius-sm, 8px);
+  color: var(--sp-text, #202124);
+  background: transparent;
+  text-align: left;
+  font-weight: 500;
+  transition: background-color var(--sp-dur-hover, 120ms) var(--sp-ease-out, ease-out);
+}
+
+.sp-agenda button {
+  text-align: left;
+  font-weight: 550;
+  color: var(--sp-text);
+  border-radius: var(--sp-radius-xs);
+  padding: 4px 6px;
+  margin: 0 -6px;
+}
+
+.sp-panel select,
+.sp-prefs button {
+  max-width: 80%;
+  padding: 6px 10px;
+  border-radius: var(--sp-radius-sm);
+  background: var(--sp-menu);
+  border: 1px solid var(--sp-border);
+  color: var(--sp-text);
+  font-size: 13px;
+}
+
+.sp-panel > header button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 34px;
+  height: 34px;
+  justify-content: center;
+  color: var(--sp-text-secondary);
+  border-radius: 10px;
+  font-size: 16px;
+  transition: background-color var(--sp-dur-hover, 120ms) var(--sp-ease-out, ease-out);
+}
+
+@media (pointer: coarse) {
+  .sp-panel select,
+  .sp-prefs button,
+  .sp-commands button,
+  .sp-agenda button,
+  .sp-progress button,
+  .sp-panel > header button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+.sp-commands .sp-cmd-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sp-commands .sp-cmd-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  color: var(--sp-text-secondary, #5c6470);
+}
+
+.sp-commands button[aria-selected="true"] .sp-cmd-icon {
+  color: var(--sp-accent, #176b54);
+}
+
 .sp-commands small,
 .sp-agenda time {
-  opacity: 0.62;
+  color: var(--sp-text-secondary, #5c6470);
+  font-size: 12px;
+  font-weight: 450;
+  white-space: nowrap;
 }
+
 .sp-commands button[aria-selected="true"],
-.sp-commands button:hover,
-.sp-panel > header button:hover,
-.sp-prefs button:hover {
-  background: color-mix(in srgb, currentColor 8%, transparent);
+.sp-commands button:hover {
+  background: var(--sp-selected, rgba(128, 128, 128, 0.14));
 }
+
+.sp-commands button:focus-visible {
+  outline: 2px solid var(--sp-focus-ring, #176b54);
+  outline-offset: -2px;
+}
+
+.sp-agenda button:hover,
+.sp-prefs button:hover,
+.sp-panel > header button:hover {
+  background: var(--sp-hover, rgba(128, 128, 128, 0.1));
+}
+
+.sp-panel > header button[aria-pressed="true"] {
+  color: var(--sp-accent);
+}
+
 [data-module] {
   padding: 6px 0;
   outline: none;
   white-space: normal;
   cursor: default;
 }
+
 .sp-panel,
 .sp-loading {
   font:
-    14px / 1.45 system-ui,
+    14px / 1.45 "Inter",
+    system-ui,
     sans-serif;
   letter-spacing: normal;
-  color: var(--foreground);
-  border: 1px solid color-mix(in srgb, currentColor 13%, transparent);
-  border-radius: 18px;
+  color: var(--sp-text);
+  background: var(--sp-surface);
+  border: 1px solid var(--sp-border);
+  border-radius: 16px;
   padding: 4px;
   overflow-wrap: anywhere;
   container-type: inline-size;
 }
+
 [data-module]:focus .sp-panel {
-  outline: 2px solid #49a487;
+  outline: 2px solid var(--sp-focus-ring);
 }
+
 .sp-panel > header {
   padding: 0 3px;
   font-size: 13px;
 }
+
 .sp-panel > header span {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--sp-text-secondary);
+  font-weight: 500;
 }
-.sp-panel > header button {
-  width: 34px;
-  height: 34px;
-  justify-content: center;
-  opacity: 0.65;
-  border-radius: 12px;
-  font-size: 16px;
-}
-.sp-panel > header button[aria-pressed="true"] {
-  color: #269874;
-  opacity: 1;
-}
-.sp-panel button,
-.sp-panel select,
-.sp-commands button {
-  cursor: pointer;
-}
+
 .sp-agenda,
 .sp-prefs,
 .sp-progress,
 .sp-loading {
   padding: 8px 14px 14px;
 }
+
 .sp-agenda {
   display: grid;
   gap: 8px;
 }
-.sp-agenda button {
-  text-align: left;
-  font-weight: 550;
-}
+
 .sp-agenda time {
   display: inline-block;
   min-width: 116px;
   font-variant-numeric: tabular-nums;
 }
-.sp-panel select,
-.sp-prefs button {
-  max-width: 80%;
-  padding: 6px;
-  border-radius: 9px;
-  background: var(--background);
-  color: inherit;
-}
+
 .sp-progress progress {
   width: 100%;
-  height: 10px;
-  accent-color: #279874;
+  height: 8px;
+  accent-color: var(--sp-accent);
 }
+
 .sp-panel .sp-inline {
   height: auto;
   overflow: visible;
-  border-radius: 15px;
+  border-radius: 14px;
 }
+
 .sp-panel .as-root {
   box-shadow: none;
   padding: 6px;
-  border-radius: 16px;
+  border-radius: 14px;
 }
+
 .sp-panel .as-root > div {
   gap: 6px;
   border-radius: 12px;
 }
+
 .sp-panel [data-heat="true"] .as-root > div {
   margin: 0;
 }
+
 .sp-panel .as-coral,
 .sp-panel .as-navy {
   border-radius: 12px;
   padding: 14px;
 }
+
 @container (min-width: 610px) {
   .sp-panel .as-root > div.grid {
     grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
@@ -154,19 +258,9 @@
     width: 76px;
   }
 }
+
 @container (max-width: 609px) {
   .sp-panel .as-root > div.grid {
     grid-template-columns: 1fr;
-  }
-}
-@media (pointer: coarse) {
-  .sp-panel > header button,
-  .sp-panel select,
-  .sp-prefs button,
-  .sp-commands button,
-  .sp-agenda button,
-  .sp-progress button {
-    min-width: 44px;
-    min-height: 44px;
   }
 }

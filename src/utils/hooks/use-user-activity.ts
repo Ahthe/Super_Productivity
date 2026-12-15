@@ -5,6 +5,36 @@ type UseUserActivityOptions = {
   showDelay?: number;
 };
 
+const NON_WRITING_KEYS = new Set([
+  "Escape",
+  "Tab",
+  "Shift",
+  "Control",
+  "Alt",
+  "Meta",
+  "CapsLock",
+  "F1",
+  "F2",
+  "F3",
+  "F4",
+  "F5",
+  "F6",
+  "F7",
+  "F8",
+  "F9",
+  "F10",
+  "F11",
+  "F12",
+]);
+
+function hasOpenOverlay(): boolean {
+  return Boolean(
+    document.querySelector(".cosmos-menu-panel") ||
+      document.querySelector("dialog[open]") ||
+      document.querySelector('[role="dialog"]'),
+  );
+}
+
 export const useUserActivity = (options: UseUserActivityOptions = {}) => {
   const { showDelay = 800 } = options;
   const [isTyping, setIsTyping] = useState(false);
@@ -14,14 +44,18 @@ export const useUserActivity = (options: UseUserActivityOptions = {}) => {
   const stopScrolling = useDebouncedCallback(() => setIsScrolling(false), showDelay);
 
   useEffect(() => {
-    // keyup is unreliable across tab/window switches (e.g. Cmd+Tab fires keydown
-    // but the keyup may never reach this document), so debounce on keydown only
-    // and clear state on focus loss / visibility change as a safety net.
-    const handleKeyDown = () => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (hasOpenOverlay()) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || NON_WRITING_KEYS.has(event.key)) return;
+      const target = event.target as HTMLElement | null;
+      if (!target?.closest(".cm-content")) return;
       setIsTyping(true);
       stopTyping();
     };
-    const handleScroll = () => {
+    const handleScroll = (event: Event) => {
+      if (hasOpenOverlay()) return;
+      const target = event.target as HTMLElement | null;
+      if (!target?.closest(".cm-scroller")) return;
       setIsScrolling(true);
       stopScrolling();
     };
@@ -35,8 +69,8 @@ export const useUserActivity = (options: UseUserActivityOptions = {}) => {
       if (document.visibilityState === "hidden") handleReset();
     };
 
-    document.addEventListener("keydown", handleKeyDown);
-    document.addEventListener("scroll", handleScroll, true);
+    document.addEventListener("keydown", handleKeyDown, { passive: true });
+    document.addEventListener("scroll", handleScroll, { capture: true, passive: true });
     document.addEventListener("visibilitychange", handleVisibilityChange);
     window.addEventListener("blur", handleReset);
 

@@ -59,6 +59,7 @@ export type BootstrapResponse = {
   calendarBlocks: Record<string, unknown>[];
   snapshots: Record<string, unknown>[];
   completedTasks: Record<string, unknown>[];
+  historicalActivity?: Record<string, unknown>[];
   revisions: Record<string, number>;
   tombstones: Record<string, number>;
   latestSeq: number;

@@ -3,6 +3,11 @@ import { scheduledBlocks } from "../calendar/schedule";
 import { storage as openCalendarDB } from "../calendar/storage";
 import type { Block } from "../calendar/timeline";
 import type { CompletedTask } from "../editor/tasks/task-storage";
+import {
+  HISTORICAL_ACTIVITY_KEY,
+  readHistoricalActivity,
+  type DurableCompletionRecord,
+} from "../goals/historical-activity";
 import type { Goals } from "../goals/model";
 import { openPages } from "../pages/repository";
 import type { Snapshot } from "../snapshots/snapshot-storage";
@@ -17,28 +22,33 @@ const MIGRATION_KEYS = [
   "ephe:snapshots",
   "ephe:editor-content",
   "sp:active-page",
+  HISTORICAL_ACTIVITY_KEY,
 ] as const;
 
 export type WorkspacePreviewSummary = {
   sourceScope: string;
   pages: number;
+  trashedPages: number;
   goals: number;
   categories: number;
   entries: number;
   blocks: number;
   snapshots: number;
   completedTasks: number;
+  historicalActivity: number;
   hasMeaningfulData: boolean;
   fingerprint: string;
 };
 
 type WorkspaceSnapshot = {
   pages: Document[];
+  trashedPages: Document[];
   order: string[];
   blocks: Block[];
   goals: Goals;
   snapshots: Snapshot[];
   completedTasks: CompletedTask[];
+  historicalActivity: DurableCompletionRecord[];
   fields: Partial<Record<(typeof MIGRATION_KEYS)[number], string>>;
 };
 
@@ -48,18 +58,49 @@ async function computeFingerprint(data: unknown): Promise<string> {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/**
+ * Reads active pages (in exact active ordering) and trashed pages independently
+ * from the source workspace without ever inserting trashed pages into active ordering.
+ */
 async function readWorkspaceSnapshot(sourceScope: string): Promise<WorkspaceSnapshot> {
   const pageDb = await openPages(sourceScope);
   const calDb = await openCalendarDB(sourceScope);
   try {
-    const order = (await pageDb.get("settings", "order")) ?? [];
-    let pages: Document[];
-    if (order.length > 0) {
-      const loaded = await Promise.all(order.map((id) => pageDb.get("pages", id)));
-      pages = loaded.filter((p): p is Document => Boolean(p));
+    const rawOrder = await pageDb.get("settings", "order");
+    const orderSetting = Array.isArray(rawOrder) ? rawOrder : [];
+    const allStored = await pageDb.getAll("pages");
+    const byId = new Map(allStored.map((p) => [p.id, p]));
+
+    const activePages: Document[] = [];
+    const activeIds = new Set<string>();
+    if (orderSetting.length > 0) {
+      for (const id of orderSetting) {
+        const doc = byId.get(id);
+        if (doc && typeof doc.trashedAt !== "number" && !activeIds.has(doc.id)) {
+          activePages.push(doc);
+          activeIds.add(doc.id);
+        }
+      }
+      // Recover any live non-trashed pages missing from order
+      for (const doc of allStored) {
+        if (typeof doc.trashedAt !== "number" && !activeIds.has(doc.id)) {
+          activePages.push(doc);
+          activeIds.add(doc.id);
+        }
+      }
     } else {
-      pages = await pageDb.getAll("pages");
+      for (const doc of allStored) {
+        if (typeof doc.trashedAt !== "number") {
+          activePages.push(doc);
+          activeIds.add(doc.id);
+        }
+      }
     }
+
+    const trashedPages = allStored
+      .filter((doc) => typeof doc.trashedAt === "number" && !activeIds.has(doc.id))
+      .sort((a, b) => (b.trashedAt ?? 0) - (a.trashedAt ?? 0));
+
     const blocks = await calDb.getAll("blocks");
     const fields: WorkspaceSnapshot["fields"] = {};
     for (const key of MIGRATION_KEYS) {
@@ -70,14 +111,17 @@ async function readWorkspaceSnapshot(sourceScope: string): Promise<WorkspaceSnap
     const goals: Goals = JSON.parse(fields["sp:guest:goals"] ?? '{"categories":[],"goals":[],"entries":[]}');
     const snapshots: Snapshot[] = JSON.parse(fields["ephe:snapshots"] ?? "[]");
     const completedTasks: CompletedTask[] = JSON.parse(fields["ephe:completed-tasks"] ?? "[]");
+    const historicalActivity = readHistoricalActivity(sourceScope);
 
     return {
-      pages,
-      order: pages.map((p) => p.id),
+      pages: activePages,
+      trashedPages,
+      order: activePages.map((p) => p.id),
       blocks,
       goals,
       snapshots,
       completedTasks,
+      historicalActivity,
       fields,
     };
   } finally {
@@ -94,6 +138,7 @@ export async function inspectWorkspaceSummary(sourceScope = guest): Promise<Work
     : "";
   const hasPageContent =
     snap.pages.length > 1 ||
+    snap.trashedPages.length > 0 ||
     snap.pages.some((p) => p.content.trim().length > 0 || Boolean(p.title?.trim()) || (p.modules?.length ?? 0) > 0);
   const hasMeaningfulData =
     hasPageContent ||
@@ -103,35 +148,97 @@ export async function inspectWorkspaceSummary(sourceScope = guest): Promise<Work
     snap.goals.entries.length > 0 ||
     snap.blocks.length > 0 ||
     snap.snapshots.length > 0 ||
-    snap.completedTasks.length > 0;
+    snap.completedTasks.length > 0 ||
+    snap.historicalActivity.length > 0;
 
   const fingerprint = await computeFingerprint({
-    pages: snap.pages.map((p) => ({ id: p.id, dateKey: p.dateKey, title: p.title, content: p.content })),
-    blocks: snap.blocks.map((b) => ({ id: b.id, date: b.date, start: b.start, end: b.end })),
+    pages: snap.pages.map((p) => ({
+      id: p.id,
+      dateKey: p.dateKey,
+      title: p.title,
+      content: p.content,
+      pinned: Boolean(p.pinned),
+      completed: Object.keys(p.completed ?? {}).sort(),
+      modules: (p.modules ?? []).map((m) => m.id),
+    })),
+    order: snap.order,
+    trashedPages: snap.trashedPages.map((p) => ({
+      id: p.id,
+      trashedAt: p.trashedAt,
+      trashedDateKey: p.trashedDateKey,
+      title: p.title,
+      content: p.content,
+      completed: Object.keys(p.completed ?? {}).sort(),
+      modules: (p.modules ?? []).map((m) => m.id),
+    })),
+    blocks: snap.blocks.map((b) => ({ id: b.id, taskId: b.taskId, date: b.date, start: b.start, end: b.end })),
     goals: snap.goals,
     snapshots: snap.snapshots.map((s) => s.id),
     completedTasks: snap.completedTasks.map((c) => c.id),
+    historicalActivity: snap.historicalActivity.map((h) => ({ id: h.id, date: h.date })),
     singleContent,
   });
 
   return {
     sourceScope,
     pages: snap.pages.length,
+    trashedPages: snap.trashedPages.length,
     goals: snap.goals.goals.length,
     categories: snap.goals.categories.length,
     entries: snap.goals.entries.length,
     blocks: snap.blocks.length + derivedBlocks.length,
     snapshots: snap.snapshots.length,
     completedTasks: snap.completedTasks.length,
+    historicalActivity: snap.historicalActivity.length,
     hasMeaningfulData,
     fingerprint,
   };
 }
 
 /**
- * Copies existing local workspace data into the authenticated account's isolated workspace
- * and queues idempotent upload operations.
+ * Checks whether an account's target workspace already holds initialized user data so
+ * re-import never silently wipes out existing account notes or trash.
+ */
+async function hasExistingInitializedAccountData(targetScope: string): Promise<boolean> {
+  const pageDb = await openPages(targetScope);
+  const calDb = await openCalendarDB(targetScope);
+  try {
+    const existingPages = await pageDb.getAll("pages");
+    const existingBlocks = await calDb.getAll("blocks");
+    if (existingBlocks.length > 0) return true;
+    if (existingPages.length > 1) return true;
+    if (
+      existingPages.some(
+        (p) =>
+          p.content.trim().length > 0 ||
+          Boolean(p.title?.trim()) ||
+          typeof p.trashedAt === "number" ||
+          (p.modules?.length ?? 0) > 0 ||
+          Object.keys(p.completed ?? {}).length > 0,
+      )
+    ) {
+      return true;
+    }
+    return false;
+  } finally {
+    pageDb.close();
+    calDb.close();
+  }
+}
+
+export type ImportWorkspaceResult = {
+  imported: boolean;
+  reason?: "already_imported" | "already_initialized";
+  fingerprint: string;
+  queuedOperations: number;
+};
+
+/**
+ * Copies existing local workspace data (active pages, trashed pages, ordering, blocks,
+ * goals, snapshots, completed history, and durable historical activity) into the
+ * authenticated account's isolated workspace and queues idempotent upload operations.
  * - Never deletes or modifies the original guest workspace.
+ * - Never silently overwrites a previously initialized account workspace.
  * - Prevents duplicate imports on retry using deterministic operation IDs and an import ledger.
  */
 export async function importWorkspaceToAccount(options: {
@@ -139,7 +246,8 @@ export async function importWorkspaceToAccount(options: {
   email?: string;
   sourceScope?: string;
   reload?: boolean;
-}): Promise<{ imported: boolean; fingerprint: string; queuedOperations: number }> {
+  forceOverwrite?: boolean;
+}): Promise<ImportWorkspaceResult> {
   const sourceScope = options.sourceScope ?? guest;
   const targetScope = userScope(options.userId);
   const snap = await readWorkspaceSnapshot(sourceScope);
@@ -147,7 +255,12 @@ export async function importWorkspaceToAccount(options: {
   const syncStore = createSyncStore(targetScope);
 
   try {
-    const existingLedger = await syncStore.getImportLedger();
+    const [existingLedger, bootstrapped, existingTargetData] = await Promise.all([
+      syncStore.getImportLedger(),
+      syncStore.isBootstrapped(),
+      hasExistingInitializedAccountData(targetScope),
+    ]);
+
     if (existingLedger && existingLedger.fingerprint === summary.fingerprint) {
       saveAccountWorkspaceMeta({
         userId: options.userId,
@@ -159,18 +272,44 @@ export async function importWorkspaceToAccount(options: {
       if (options.reload !== false) {
         switchWorkspace(targetScope);
       }
-      return { imported: false, fingerprint: summary.fingerprint, queuedOperations: 0 };
+      return {
+        imported: false,
+        reason: "already_imported",
+        fingerprint: summary.fingerprint,
+        queuedOperations: 0,
+      };
     }
 
-    // Copy pages and blocks into the isolated account IndexedDB databases
+    // Protect previously initialized account workspaces from silent overwrite on re-import
+    if (!options.forceOverwrite && (existingLedger !== null || bootstrapped || existingTargetData)) {
+      return {
+        imported: false,
+        reason: "already_initialized",
+        fingerprint: summary.fingerprint,
+        queuedOperations: 0,
+      };
+    }
+
+    // Copy active pages, trashed pages (preserving trashedAt/trashedDateKey), active order,
+    // and blocks into the isolated account IndexedDB databases.
     const targetPages = await openPages(targetScope);
     const targetCal = await openCalendarDB(targetScope);
     try {
       const pageTx = targetPages.transaction(["pages", "settings"], "readwrite");
       await pageTx.objectStore("pages").clear();
+      // Insert trashed pages first (dateKey is undefined, so live unique date index stays free)
+      for (const trashed of snap.trashedPages) {
+        const sanitizedTrashed: Document = {
+          ...trashed,
+          dateKey: undefined,
+          pinned: false,
+        };
+        await pageTx.objectStore("pages").put(sanitizedTrashed);
+      }
       for (const page of snap.pages) {
         await pageTx.objectStore("pages").put(page);
       }
+      // Active ordering contains strictly active page IDs (never trashed IDs!)
       await pageTx.objectStore("settings").put(snap.order, "order");
       await pageTx.done;
 
@@ -251,6 +390,28 @@ export async function importWorkspaceToAccount(options: {
       queued++;
     }
 
+    // Queue trashed documents before active documents so daily date slots never collide on server
+    for (const trashed of snap.trashedPages) {
+      const sanitizedTrashed: Document = {
+        ...trashed,
+        dateKey: undefined,
+        pinned: false,
+      };
+      await syncStore.enqueue({
+        operationId: `${prefix}document:${trashed.id}`,
+        ownerId: options.userId,
+        deviceId,
+        entityType: "document",
+        entityId: trashed.id,
+        action: "upsert",
+        baseRevision: null,
+        payload: sanitizedTrashed as unknown as Record<string, unknown>,
+        localVersion: sanitizedTrashed.version,
+        coalesce: false,
+      });
+      queued++;
+    }
+
     for (const page of snap.pages) {
       await syncStore.enqueue({
         operationId: `${prefix}document:${page.id}`,
@@ -261,6 +422,7 @@ export async function importWorkspaceToAccount(options: {
         action: "upsert",
         baseRevision: null,
         payload: page as unknown as Record<string, unknown>,
+        localVersion: page.version,
         coalesce: false,
       });
       queued++;
@@ -336,6 +498,21 @@ export async function importWorkspaceToAccount(options: {
         action: "upsert",
         baseRevision: null,
         payload: task as unknown as Record<string, unknown>,
+        coalesce: false,
+      });
+      queued++;
+    }
+
+    for (const rec of snap.historicalActivity) {
+      await syncStore.enqueue({
+        operationId: `${prefix}historical_activity:${rec.id}`,
+        ownerId: options.userId,
+        deviceId,
+        entityType: "historical_activity",
+        entityId: rec.id,
+        action: "upsert",
+        baseRevision: null,
+        payload: rec as unknown as Record<string, unknown>,
         coalesce: false,
       });
       queued++;

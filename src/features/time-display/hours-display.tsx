@@ -58,11 +58,11 @@ export const HoursDisplay = ({ dateKey, onOpen }: { dateKey?: string; onOpen?: (
           setShowTooltip(false);
           onOpen?.();
         }}
-        aria-label={onOpen ? "Calendar, " + formattedToday : undefined}
+        aria-label={onOpen ? `Calendar, ${formattedToday}` : undefined}
         onMouseEnter={() =>
-          setShowTooltip(!dateKey || new Date(dateKey + "T12:00:00").toDateString() === now.toDateString())
+          setShowTooltip(!dateKey || new Date(`${dateKey}T12:00:00`).toDateString() === now.toDateString())
         }
-        className="rounded-md bg-white px-2 py-1 whitespace-nowrap transition-colors select-none hover:bg-neutral-100 dark:bg-neutral-900 dark:hover:bg-neutral-800"
+        className="sp-footer-btn tabular-nums"
       >
         {formattedToday}
       </button>
@@ -70,22 +70,19 @@ export const HoursDisplay = ({ dateKey, onOpen }: { dateKey?: string; onOpen?: (
       {/* biome-ignore lint/a11y/noStaticElementInteractions: tooltip needs mouse events */}
       <div
         ref={tooltipRef}
-        className={`dark:hover:bg-primary-750 absolute bottom-full mb-2 rounded-xl bg-white p-6 shadow-xl transition-all duration-500 ease-out select-none hover:bg-primary-50 hover:shadow-2xl dark:border-gray-700 dark:bg-primary-700 ${
+        className={`absolute right-0 bottom-full mb-2 rounded-[var(--sp-radius-md)] border border-[var(--sp-border)] bg-[var(--sp-menu)] p-5 text-[var(--sp-text)] shadow-[var(--sp-shadow-menu)] transition-[opacity,transform] duration-200 ease-out select-none ${
           showTooltip
             ? "pointer-events-auto translate-y-0 scale-100 opacity-100"
-            : "pointer-events-none translate-y-4 scale-95 opacity-0"
+            : "pointer-events-none translate-y-2 scale-95 opacity-0"
         }`}
         style={{
-          maxWidth: "450px",
-          maxHeight: "650px",
+          maxWidth: "360px",
+          maxHeight: "520px",
           overflow: "hidden",
-          transform: "translateX(-30%)",
-          backdropFilter: "blur(8px)",
-          WebkitBackdropFilter: "blur(8px)",
         }}
         onMouseLeave={() => setShowTooltip(false)}
       >
-        <div className="mb-2 text-center text-sm text-primary-500 dark:text-primary-400">
+        <div className="mb-2 text-center text-xs font-medium text-[var(--sp-text-secondary)] tabular-nums">
           {hoursRemaining > 0 ? `${hoursRemaining}h ${minutesRemaining}m left` : "End of day"}
         </div>
         <div

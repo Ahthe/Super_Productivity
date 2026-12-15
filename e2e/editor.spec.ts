@@ -166,7 +166,7 @@ test.describe("Editor Page", () => {
     const pictureInPicturePage = await popupPromise;
     await expect(page.getByText("Editing in Picture-in-Picture")).toBeVisible();
 
-    await page.getByRole("link", { name: "SP" }).click();
+    await (await openSystemMenu(page)).getByRole("link", { name: "About" }).click();
 
     await expect(page).toHaveURL(/\/landing$/);
     await expect.poll(() => pictureInPicturePage.isClosed()).toBe(true);

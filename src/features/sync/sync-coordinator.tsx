@@ -1,94 +1,127 @@
+import { EyeIcon, EyeSlashIcon, XIcon } from "@phosphor-icons/react";
 import { useAtomValue } from "jotai";
-import { useEffect, useRef, useState } from "react";
-import { XIcon } from "@phosphor-icons/react";
-import { authStateAtom, completePasswordRecovery, initAuth } from "./auth";
+import { useEffect, useId, useRef, useState } from "react";
+import { setFocusIntent } from "../../utils/focus-policy";
+import { authStateAtom, completePasswordRecovery, initAuth, MIN_PASSWORD_LENGTH } from "./auth";
+import { AuthDialog, type AuthDialogMode, type OpenAuthDialogDetail } from "./auth-dialog";
 import { ConflictDialog } from "./conflict-dialog";
 import { getSyncEngine } from "./engine";
 import { accountIdFromScope, scope } from "./scope";
 
 function RecoveryDialog() {
   const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const inFlight = useRef(false);
 
   useEffect(() => {
+    setFocusIntent("form");
     const node = ref.current;
     node?.showModal();
-    return () => node?.close();
+    return () => {
+      node?.close();
+      setFocusIntent("returning");
+    };
   }, []);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (inFlight.current || saving) return;
     setError("");
-    if (password.length < 6) {
-      setError("Use at least 6 characters.");
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      setError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
       return;
     }
     if (password !== confirm) {
       setError("Passwords do not match.");
       return;
     }
+    inFlight.current = true;
     setSaving(true);
-    const res = await completePasswordRecovery(password);
-    setSaving(false);
-    if (res.error) setError(res.error);
+    try {
+      const res = await completePasswordRecovery(password);
+      if (res.error) setError(res.error);
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
   };
 
   return (
-    <dialog ref={ref} className="sp-dialog" aria-labelledby="sp-recovery-title">
-      <header>
-        <h2 id="sp-recovery-title">Set a new password</h2>
-        <button type="button" aria-label="Close" onClick={() => ref.current?.close()}>
-          <XIcon />
+    <dialog ref={ref} className="sp-dialog sp-auth-dialog" aria-labelledby={titleId}>
+      <header className="sp-auth-header">
+        <h2 id={titleId}>Set a new password</h2>
+        <button type="button" className="sp-icon-btn" aria-label="Close" onClick={() => ref.current?.close()}>
+          <XIcon size={18} />
         </button>
       </header>
-      <form onSubmit={(e) => void submit(e)}>
-        <label className="sp-field">
-          New password
-          <input
-            type="password"
-            autoComplete="new-password"
-            required
-            minLength={6}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
-        </label>
-        <label className="sp-field">
-          Confirm password
-          <input
-            type="password"
-            autoComplete="new-password"
-            required
-            minLength={6}
-            value={confirm}
-            onChange={(e) => setConfirm(e.target.value)}
-          />
-        </label>
-        {error && (
-          <p role="alert" className="sp-sync-error">
-            {error}
-          </p>
-        )}
-        <div className="sp-actions">
-          <button type="submit" className="sp-primary" disabled={saving}>
+      <div className="sp-auth-body">
+        <form className="sp-auth-form" onSubmit={(e) => void submit(e)} noValidate>
+          <div className="sp-auth-field">
+            <label htmlFor={`${titleId}-pw`}>New password</label>
+            <div className="sp-password-wrap">
+              <input
+                id={`${titleId}-pw`}
+                className="sp-sync-input sp-password-input"
+                type={showPassword ? "text" : "password"}
+                autoComplete="new-password"
+                enterKeyHint="next"
+                required
+                minLength={MIN_PASSWORD_LENGTH}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+              <button
+                type="button"
+                className="sp-password-toggle"
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                aria-pressed={showPassword}
+                onClick={() => setShowPassword((prev) => !prev)}
+              >
+                {showPassword ? <EyeSlashIcon size={18} /> : <EyeIcon size={18} />}
+              </button>
+            </div>
+          </div>
+          <div className="sp-auth-field">
+            <label htmlFor={`${titleId}-confirm`}>Confirm password</label>
+            <input
+              id={`${titleId}-confirm`}
+              className="sp-sync-input"
+              type={showPassword ? "text" : "password"}
+              autoComplete="new-password"
+              enterKeyHint="done"
+              required
+              minLength={MIN_PASSWORD_LENGTH}
+              value={confirm}
+              onChange={(e) => setConfirm(e.target.value)}
+            />
+          </div>
+          {error && (
+            <p role="alert" className="sp-sync-error">
+              {error}
+            </p>
+          )}
+          <button type="submit" className="sp-btn sp-btn-primary sp-sync-primary" disabled={saving} aria-busy={saving}>
             {saving ? "Updating…" : "Update password"}
           </button>
-        </div>
-      </form>
+        </form>
+      </div>
     </dialog>
   );
 }
 
 /**
  * Quiet background coordinator for Supabase auth + offline-first sync.
- * Renders nothing on the resting writing surface; only mounts sheets on explicit action or password recovery.
+ * Renders nothing on the resting writing surface; only mounts dialogs on explicit action or password recovery.
  */
 export function SyncCoordinator() {
   const auth = useAtomValue(authStateAtom);
   const [conflictsOpen, setConflictsOpen] = useState(false);
+  const [authDialog, setAuthDialog] = useState<{ mode: AuthDialogMode; heading?: string } | null>(null);
 
   useEffect(() => {
     void initAuth();
@@ -96,8 +129,19 @@ export function SyncCoordinator() {
 
   useEffect(() => {
     const onOpenConflicts = () => setConflictsOpen(true);
+    const onOpenAuth = (event: Event) => {
+      const detail = (event as CustomEvent<OpenAuthDialogDetail>).detail;
+      setAuthDialog({
+        mode: detail?.mode ?? "signin",
+        heading: detail?.heading,
+      });
+    };
     window.addEventListener("sp-open-conflicts", onOpenConflicts);
-    return () => window.removeEventListener("sp-open-conflicts", onOpenConflicts);
+    window.addEventListener("sp-open-auth", onOpenAuth);
+    return () => {
+      window.removeEventListener("sp-open-conflicts", onOpenConflicts);
+      window.removeEventListener("sp-open-auth", onOpenAuth);
+    };
   }, []);
 
   useEffect(() => {
@@ -125,6 +169,13 @@ export function SyncCoordinator() {
   return (
     <>
       {auth.status === "recovery" && <RecoveryDialog />}
+      {authDialog && (
+        <AuthDialog
+          initialMode={authDialog.mode}
+          initialHeading={authDialog.heading}
+          close={() => setAuthDialog(null)}
+        />
+      )}
       {conflictsOpen && <ConflictDialog close={() => setConflictsOpen(false)} />}
     </>
   );

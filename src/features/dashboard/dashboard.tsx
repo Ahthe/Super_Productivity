@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { ArrowLeftIcon, SlidersHorizontalIcon } from "@phosphor-icons/react";
 import { useTheme } from "../../utils/hooks/use-theme";
-import { documentsAtom } from "../../utils/atoms/multi-document";
+import { completedActivityDocsAtom } from "../../utils/atoms/multi-document";
+import { historicalActivityAtom } from "../goals/historical-activity";
 import { goalsAtom, promptAtom } from "../goals/model";
 import { Sheet, GoalsDialog } from "../goals/goals-dialog";
 import { dateKey, dayLabel } from "../pages/navigation";
@@ -13,7 +14,8 @@ import "./dashboard.css";
 export default function Dashboard({ close }: { close: () => void }) {
   const root = useRef<HTMLDialogElement>(null);
   const [data, setData] = useAtom(goalsAtom);
-  const docs = useAtomValue(documentsAtom);
+  const docs = useAtomValue(completedActivityDocsAtom);
+  const historical = useAtomValue(historicalActivityAtom);
   const prompt = useSetAtom(promptAtom);
   const { isDarkMode } = useTheme();
   const [category, setCategory] = useState("");
@@ -41,7 +43,11 @@ export default function Dashboard({ close }: { close: () => void }) {
   const available = goals.filter((g) => g.categoryId === active.id);
   const goal = available.find((g) => g.id === choices[category]) ?? available[0];
   const selected: Period = goal?.[period] ? period : goal?.weekly ? "weekly" : goal?.monthly ? "monthly" : "weekly";
-  const stats = activity(data, docs, today, active.id, goal, selected);
+  const activeCategoryId = active.id;
+  const stats = useMemo(
+    () => activity(data, docs, today, activeCategoryId, goal, selected, historical),
+    [data, docs, today, activeCategoryId, goal, selected, historical],
+  );
   const change = (id: string) => {
     setCategory(id);
     inspect("");
@@ -66,8 +72,15 @@ export default function Dashboard({ close }: { close: () => void }) {
     return () => window.removeEventListener("keydown", key);
   }, [manage, picker, detail, data.categories]);
   useEffect(() => {
-    if (category)
-      root.current?.querySelector("nav [aria-pressed=true]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (!category) return;
+    const nav = root.current?.querySelector<HTMLElement>("nav");
+    const activeBtn = nav?.querySelector<HTMLElement>("[aria-pressed=true]");
+    if (!nav || !activeBtn) return;
+    // Scroll only the horizontal tab strip — never shift vertical dialog scroll position
+    const btnLeft = activeBtn.offsetLeft;
+    const btnRight = btnLeft + activeBtn.offsetWidth;
+    if (btnLeft < nav.scrollLeft) nav.scrollLeft = btnLeft;
+    else if (btnRight > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = btnRight - nav.clientWidth;
   }, [category]);
   const log = () => {
     if (goal) prompt({ goalId: goal.id });

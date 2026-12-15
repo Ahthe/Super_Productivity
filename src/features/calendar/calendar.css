@@ -1,30 +1,31 @@
 .calendar {
-  --base: #fdfdfc;
-  --ink: #282a2e;
-  --muted: #73777e;
-  --line: #e7e8e8;
-  --soft: #f1f2f2;
-  --accent: #11614b;
-  --tint: #d8f3ea;
+  --base: var(--sp-paper, #ffffff);
+  --ink: var(--sp-text, #202124);
+  --muted: var(--sp-text-secondary, #606873);
+  --line: var(--sp-border, #e5e7eb);
+  --soft: var(--sp-hover, #f3f4f6);
+  --accent: var(--sp-accent, #176b54);
+  --tint: var(--sp-accent-soft, #d8f3ea);
   margin: 0;
   width: 100%;
-  height: 100dvh;
+  height: var(--sp-app-height, 100dvh);
   max-width: none;
   max-height: none;
   background: var(--base);
   color: var(--ink);
   font:
-    14px / 1.4 system-ui,
+    14px / 1.4 "Inter",
+    system-ui,
     sans-serif;
 }
 .dark .calendar {
   color-scheme: dark;
-  --base: #0e1115;
-  --ink: #e3e7ea;
-  --muted: #9aa3ab;
-  --line: #252a31;
-  --soft: #1c2026;
-  --accent: #95e6cc;
+  --base: var(--sp-paper, #0d1117);
+  --ink: var(--sp-text, #e6edf3);
+  --muted: var(--sp-text-secondary, #9ba7b4);
+  --line: var(--sp-border, #292f38);
+  --soft: var(--sp-surface, #151a21);
+  --accent: var(--sp-accent, #83d5b6);
   --tint: #14372f;
 }
 .cal-shell {
@@ -140,11 +141,13 @@
   font-size: 12px;
   line-height: 15px;
   border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--base) 72%, transparent);
   border-left: 3px solid var(--accent);
   box-shadow: inset 0 -1px var(--base);
   overflow: hidden;
   padding: 0 5px;
   cursor: grab;
+  touch-action: pan-y;
 }
 .cal-block strong {
   font-weight: 600;

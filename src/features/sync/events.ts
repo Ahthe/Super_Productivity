@@ -7,13 +7,18 @@ export type SyncEntityType =
   | "goal_entry"
   | "calendar_block"
   | "snapshot"
-  | "completed_task";
+  | "completed_task"
+  | "historical_activity";
 
 export type LocalChangeEvent = {
   entityType: SyncEntityType;
   entityId: string;
   action: "upsert" | "delete";
   payload: Record<string, unknown>;
+  /** Document version UUID or durable mutation token from IndexedDB persistence. */
+  localVersion?: string;
+  /** Monotonic durable mutation generation committed inside IndexedDB. */
+  localGeneration?: number;
   /** When true, indicates interactive document typing that should debounce network push. */
   debounced?: boolean;
 };

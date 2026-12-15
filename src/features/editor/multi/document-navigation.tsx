@@ -14,30 +14,21 @@ type NavigationCardProps = {
 const NavigationCard = ({ direction, isVisible, onClick }: NavigationCardProps) => {
   return (
     <div
-      className={`absolute top-1/2 z-50 -translate-y-1/2 transition-all duration-500 ease-out ${
-        direction === "left" ? "left-6" : "right-6"
+      className={`absolute top-1/2 z-40 -translate-y-1/2 transition-all duration-150 ease-out ${
+        direction === "left" ? "left-5" : "right-5"
       } ${
         isVisible
           ? "pointer-events-auto translate-x-0 scale-100 opacity-100"
-          : `pointer-events-none scale-95 opacity-0 ${direction === "left" ? "-translate-x-4" : "translate-x-4"}`
+          : `pointer-events-none scale-95 opacity-0 ${direction === "left" ? "-translate-x-3" : "translate-x-3"}`
       }`}
     >
       <button
         type="button"
+        aria-label={direction === "left" ? "Previous page" : "Next page"}
         onClick={onClick}
-        className="group dark:hover:bg-primary-750 relative flex size-16 items-center justify-center rounded-xl bg-white shadow-xl transition-all duration-400 ease-out hover:scale-110 hover:bg-primary-50 hover:shadow-2xl dark:border-gray-700 dark:bg-primary-700"
-        style={{
-          backdropFilter: "blur(8px)",
-          WebkitBackdropFilter: "blur(8px)",
-        }}
+        className="group relative flex size-12 items-center justify-center rounded-[var(--sp-radius-md)] border border-[var(--sp-border)] bg-[var(--sp-menu)] text-[var(--sp-text-secondary)] shadow-[var(--sp-shadow-menu)] transition-colors duration-150 hover:bg-[var(--sp-hover)] hover:text-[var(--sp-text)]"
       >
-        <div className="text-primary-600 transition-colors duration-300 group-hover:text-primary-800 dark:text-primary-400 dark:group-hover:text-primary-200">
-          {direction === "left" ? (
-            <CaretLeftIcon size={24} weight="bold" />
-          ) : (
-            <CaretRightIcon size={24} weight="bold" />
-          )}
-        </div>
+        {direction === "left" ? <CaretLeftIcon size={20} weight="regular" /> : <CaretRightIcon size={20} weight="regular" />}
 
         <Tooltip isVisible={false} position="bottom" className="group-hover:opacity-100">
           {direction === "left" ? "Previous" : "Next"}

@@ -1,9 +1,10 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { useAtomValue, useSetAtom } from "jotai";
 import { LazyMotion, domAnimation } from "motion/react";
 import { CaretDownIcon, CaretRightIcon, PushPinIcon, XIcon } from "@phosphor-icons/react";
-import { documentsAtom } from "../../utils/atoms/multi-document";
+import { completedActivityDocsAtom, documentsAtom } from "../../utils/atoms/multi-document";
+import { historicalActivityAtom } from "../goals/historical-activity";
 import { useTheme } from "../../utils/hooks/use-theme";
 import { goalsAtom, promptAtom } from "../goals/model";
 import { Sheet, GoalsDialog } from "../goals/goals-dialog";
@@ -107,7 +108,8 @@ export default function Panel({
   update: (patch: Partial<Module> | null) => void;
 }) {
   const data = useAtomValue(goalsAtom);
-  const docs = useAtomValue(documentsAtom);
+  const activityDocs = useAtomValue(completedActivityDocsAtom);
+  const historical = useAtomValue(historicalActivityAtom);
   const prompt = useSetAtom(promptAtom);
   const { isDarkMode } = useTheme();
   const [detail, inspect] = useState("");
@@ -124,7 +126,12 @@ export default function Panel({
   const missing = (item.categoryId && !category) || (item.goalId && !goal);
   const period =
     item.period && goal?.[item.period] ? item.period : goal?.weekly ? "weekly" : goal?.monthly ? "monthly" : "weekly";
-  const stats = activity(data, docs, today, category?.id ?? "", goal, period);
+  const categoryId = category?.id ?? "";
+  const stats = useMemo(
+    () => activity(data, activityDocs, today, categoryId, goal, period, historical),
+    [data, activityDocs, today, categoryId, goal, period, historical],
+  );
+  const pageDate = activityDocs.find((d) => d.id === page)?.dateKey ?? today;
   const label = goal?.name ?? category?.name ?? "Overview";
   const needsGoal = item.kind === "progress" && !goal;
   const selectGoal = (relink: boolean) => (
@@ -181,7 +188,7 @@ export default function Panel({
           (missing ? (
             selectGoal(true)
           ) : item.kind === "calendar" ? (
-            <Agenda item={item} page={page} date={docs.find((d) => d.id === page)?.dateKey ?? today} />
+            <Agenda item={item} page={page} date={pageDate} />
           ) : (
             <>
               {(needsGoal ||

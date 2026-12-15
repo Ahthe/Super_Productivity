@@ -145,7 +145,9 @@ export default function ArdeoStreak({
     ? target /
       (period === "weekly" ? 7 : new Date(parse(today).getFullYear(), parse(today).getMonth() + 1, 0).getDate())
     : 1;
-  const pct = Math.min(1, total / target);
+  const rawRatio = target > 0 ? total / target : 0;
+  const pct = Math.min(1, rawRatio);
+  const displayPct = rawRatio >= 1 ? Math.round(rawRatio * 100) : Math.min(99, Math.round(rawRatio * 100));
   const barMax = Math.max(dailyMinimum * 1.15, ...week.map((d) => d.value));
   const hit = (d: Day) => d.value > 0;
   const level = (v: number) => (v <= 0 ? 0 : goal ? Math.min(4, Math.ceil((v / dailyMinimum) * 4)) : Math.min(4, v));
@@ -322,8 +324,8 @@ export default function ArdeoStreak({
                   <div className="min-w-0 flex-1">
                     <div className="flex items-baseline gap-0.5">
                       <Num
-                        value={Math.min(pct < 1 ? 99 : 100, Math.round(pct * 100))}
-                        className="text-[56px] leading-none font-medium tracking-[-0.04em]"
+                        value={displayPct}
+                        className="text-[48px] leading-none font-medium tracking-[-0.04em] sm:text-[56px]"
                       />
                       <span className="text-[18px] font-semibold text-[var(--as-on-deep-muted)]">%</span>
                     </div>
@@ -336,7 +338,7 @@ export default function ArdeoStreak({
                       className="sr-only"
                       min={0}
                       max={100}
-                      value={Math.min(pct < 1 ? 99 : 100, Math.round(pct * 100))}
+                      value={Math.min(100, displayPct)}
                       aria-labelledby={`${uid}-goal`}
                     />
                     <svg viewBox="0 0 100 100" className="block h-auto w-full -rotate-90" aria-hidden="true">
@@ -441,7 +443,7 @@ export default function ArdeoStreak({
             </div>
           )}
           <div ref={heatRef} className="mt-4">
-            <div style={{ maxWidth: calendar ? 420 : ROW_W + cols * 28, marginInline: "auto" }}>
+            <div style={{ maxWidth: calendar ? 380 : ROW_W + cols * (cols <= 8 ? 22 : 26), marginInline: "auto" }}>
               {calendar ? (
                 <div className="as-weekdays">
                   {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => (
@@ -499,7 +501,7 @@ export default function ArdeoStreak({
                       <span aria-hidden="true" key={shift(dates[0], i - leading)} />
                     ))}
                     {cells.map((d, i) => (
-                      <motion.button
+                      <button
                         type="button"
                         data-month={calendar || undefined}
                         tabIndex={i === (safeCursor ?? cells.length - 1) ? 0 : -1}
@@ -509,12 +511,9 @@ export default function ArdeoStreak({
                         key={d.date}
                         className={`as-hc l${level(d.value)} ${d.date === today ? "now" : ""} ${safeCursor === i ? "on" : ""}`}
                         onPointerEnter={() => setCursor(i)}
-                        initial={{ opacity: 0 }}
-                        animate={{ opacity: 1 }}
-                        transition={{ duration: 0.2 }}
                       >
                         {calendar ? parse(d.date).getDate() : null}
-                      </motion.button>
+                      </button>
                     ))}
                     {calendar &&
                       dates.slice(cells.length).map((date) => (
@@ -559,7 +558,11 @@ export default function ArdeoStreak({
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-[12.5px] font-semibold text-[color:var(--muted-foreground)]">
             <p id={`${uid}-tip`} aria-live="polite">
-              {cur ? `${label(cur.date)}: ${cur.value ? format(cur.value) : "rest day"}` : "Select a day for details"}
+              {cur
+                ? `${label(cur.date)}: ${cur.value ? format(cur.value) : "rest day"}`
+                : active === 0
+                  ? "No activity recorded yet. Check off a task or log progress to begin."
+                  : "Select a day for details"}
             </p>
             <div className="flex items-center gap-1.5" aria-hidden="true">
               <span className="mr-1">Less</span>

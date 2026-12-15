@@ -38,11 +38,13 @@ export default function Calendar({
   entry,
   close,
   openPaper,
+  onLeaving,
 }: {
   initial: string;
   entry?: CalendarEntry;
   close: () => void;
   openPaper: (key: string) => void;
+  onLeaving?: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -50,7 +52,14 @@ export default function Calendar({
   const [pages, setPages] = useAtom(documentsAtom);
   const saveStatus = useAtomValue(saveStatusAtom);
   const [leaving, leave] = useState(false);
-  const back = () => (saveStatus === "saving" ? leave(true) : close());
+  const back = () => {
+    if (saveStatus === "saving") {
+      leave(true);
+      onLeaving?.();
+    } else {
+      close();
+    }
+  };
   useEffect(() => {
     if (leaving && saveStatus !== "saving") close();
   }, [leaving, saveStatus, close]);

@@ -65,3 +65,41 @@ test("empty, consistency and over-target totals", () => {
   expect(over.total).toBe(70000);
   expect(over.remaining).toBe(0);
 });
+
+test("historical activity survives permanent deletion without retaining note text or double-counting restored tasks", () => {
+  const historical = [
+    { id: "a", date: "2026-12-12", categoryId: "gym" },
+    { id: "b", date: "2026-12-14", categoryId: "gym", goalId: "walking" },
+    { id: "perm-del-1", date: "2026-12-13", categoryId: "gym" },
+  ];
+
+  // After source doc is permanently deleted (`docs = []`), historical activity keeps the earned streak & overview
+  const afterPermanentDelete = activity(
+    { categories: [], goals: [goal], entries: [] },
+    [],
+    "2026-12-14",
+    "gym",
+    undefined,
+    "weekly",
+    historical,
+  );
+  expect(afterPermanentDelete.daily.current).toBe(3); // 12, 13, 14 preserved!
+  expect(afterPermanentDelete.day("2026-12-13").value).toBe(1);
+
+  // If another doc containing the same task IDs `a` & `b` is still present or restored, stable ID deduplication prevents double counting!
+  const withLiveAndHistorical = activity(
+    { categories: [], goals: [goal], entries: [] },
+    docs,
+    "2026-12-14",
+    "",
+    undefined,
+    "weekly",
+    historical,
+  );
+  // Task `a` on 2026-12-12 is in BOTH `docs` and `historical` -> must be counted ONCE, not twice!
+  expect(withLiveAndHistorical.day("2026-12-12").value).toBe(1);
+  // Task `b` on 2026-12-14 is in BOTH `docs` and `historical` -> must be counted ONCE!
+  expect(withLiveAndHistorical.day("2026-12-14").value).toBe(1);
+  // Task `perm-del-1` only in historical -> counted once!
+  expect(withLiveAndHistorical.day("2026-12-13").value).toBe(1);
+});

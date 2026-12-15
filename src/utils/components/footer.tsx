@@ -6,39 +6,43 @@ type FooterProps = {
   centerContent?: React.ReactNode;
   rightContent: React.ReactNode;
   autoHide?: boolean;
+  forceVisible?: boolean;
 };
 
-export const Footer = ({ leftContent, rightContent, centerContent, autoHide = false }: FooterProps) => {
+export const Footer = ({
+  leftContent,
+  rightContent,
+  centerContent,
+  autoHide = false,
+  forceVisible = false,
+}: FooterProps) => {
   const { isHidden } = useUserActivity({
     showDelay: 800,
   });
 
-  const shouldHide = autoHide && isHidden;
+  const shouldHide = autoHide && !forceVisible && isHidden;
 
   return (
     <footer
-      className={`fixed inset-x-0 bottom-0 bg-transparent transition-opacity duration-300 ease-in-out has-[.cosmos-menu-panel]:pointer-events-auto has-[.cosmos-menu-panel]:opacity-100 ${
+      className={`sp-app-footer has-[.cosmos-menu-panel]:pointer-events-auto has-[.cosmos-menu-panel]:opacity-100 ${
         shouldHide ? "pointer-events-none opacity-0" : "opacity-100"
       }`}
     >
-      <div className="mx-auto flex items-center justify-between px-2 py-1 text-sm">
-        <div>{leftContent}</div>
+      <div className="mx-auto flex items-center justify-between px-2.5 py-1.5 text-sm">
+        <div className="flex items-center">{leftContent}</div>
         {centerContent ? (
           <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2">{centerContent}</div>
         ) : null}
-        <div className="flex min-w-0 items-center gap-1">{rightContent}</div>
+        <div className="flex min-w-0 items-center gap-1.5">{rightContent}</div>
       </div>
     </footer>
   );
 };
 
-export const FooterButton = ({ children, ...props }: ButtonProps) => {
+export const FooterButton = ({ children, className, ...props }: ButtonProps) => {
+  const extra = typeof className === "string" ? className : "";
   return (
-    <Button
-      as={props.as}
-      className="inline-flex h-9 items-center rounded-md bg-white/90 px-3 text-[13px] whitespace-nowrap text-neutral-950 backdrop-blur-xl transition-[background-color,transform] duration-150 ease-out select-none hover:bg-neutral-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-neutral-300 active:translate-y-px dark:bg-neutral-950/85 dark:text-neutral-50 dark:hover:bg-neutral-900 dark:focus-visible:ring-neutral-600"
-      {...props}
-    >
+    <Button as={props.as} className={`sp-footer-btn ${extra}`.trim()} {...props}>
       {children}
     </Button>
   );

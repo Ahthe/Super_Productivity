@@ -18,15 +18,15 @@
   overscroll-behavior: contain;
 }
 .dark .dashboard {
-  --background: #0e1115;
-  --foreground: #f3f5f4;
-  --muted-foreground: #adb7b6;
-  --card: #17191b;
+  --background: var(--sp-paper, #0d1117);
+  --foreground: var(--sp-text, #e6edf3);
+  --muted-foreground: var(--sp-text-secondary, #9ba7b4);
+  --card: var(--sp-surface, #151a21);
   color-scheme: dark;
 }
 .dashboard main {
   max-width: 928px;
-  padding: clamp(16px, 4vh, 48px) 16px 48px;
+  padding: calc(clamp(16px, 4vh, 48px) + env(safe-area-inset-top, 0px)) 16px calc(48px + env(safe-area-inset-bottom, 0px));
   margin: auto;
 }
 .dashboard main > header,

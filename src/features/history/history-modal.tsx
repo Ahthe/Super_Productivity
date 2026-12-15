@@ -9,6 +9,7 @@ import {
   Transition,
   TransitionChild,
 } from "@headlessui/react";
+import { XIcon } from "@phosphor-icons/react";
 import { Fragment, useEffect, useState } from "react";
 import type { Snapshot } from "../snapshots/snapshot-storage";
 import { useHistoryData } from "./use-history-data";
@@ -46,11 +47,11 @@ const getSnapshotLineEntries = (content: string) => {
 
 const BUTTON_STYLES = {
   primary:
-    "rounded border border-transparent bg-neutral-100 px-4 py-2 text-sm transition-colors hover:bg-neutral-200 focus-visible:ring-offset-2 dark:bg-neutral-700/50 dark:hover:bg-neutral-600",
+    "inline-flex min-h-10 items-center justify-center rounded-[var(--sp-radius-sm)] bg-[var(--sp-primary-button)] px-3.5 py-1.5 text-sm font-medium text-[var(--sp-primary-button-text)] transition-colors hover:bg-[var(--sp-primary-button-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sp-focus-ring)]",
   danger:
-    "rounded bg-red-100 px-3 py-1.5 text-red-700 text-sm hover:bg-red-200 dark:bg-red-900/30 dark:text-red-300 dark:hover:bg-red-900/50",
+    "inline-flex min-h-10 items-center justify-center rounded-[var(--sp-radius-sm)] bg-[var(--sp-danger-soft)] px-3 py-1.5 text-sm font-medium text-[var(--sp-danger)] transition-colors hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sp-focus-ring)]",
   close:
-    "rounded border border-transparent bg-neutral-100 px-4 py-2 text-sm transition-colors hover:bg-neutral-200 focus-visible:ring-offset-2 dark:bg-neutral-700 dark:hover:bg-neutral-600",
+    "inline-flex min-h-10 items-center justify-center rounded-[var(--sp-radius-sm)] bg-[var(--sp-secondary-button)] px-4 py-1.5 text-sm font-medium text-[var(--sp-secondary-button-text)] transition-colors hover:bg-[var(--sp-secondary-button-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sp-focus-ring)]",
 } as const;
 
 export const HistoryModal = ({ isOpen, onClose, initialTabIndex = 0 }: HistoryModalProps) => {
@@ -124,201 +125,216 @@ export const HistoryModal = ({ isOpen, onClose, initialTabIndex = 0 }: HistoryMo
       <Dialog as="div" className="relative z-50" onClose={onClose}>
         <TransitionChild
           as={Fragment}
-          enter="ease-out duration-300"
+          enter="ease-out duration-200"
           enterFrom="opacity-0"
           enterTo="opacity-100"
-          leave="ease-in duration-200"
+          leave="ease-in duration-150"
           leaveFrom="opacity-100"
           leaveTo="opacity-0"
         >
-          <div className="fixed inset-0 bg-black/30 backdrop-blur-sm" />
+          <div className="fixed inset-0 bg-[var(--sp-backdrop)] backdrop-blur-[3px]" />
         </TransitionChild>
 
         <div className="fixed inset-0 overflow-y-auto">
-          <div className="flex min-h-full items-center justify-center p-4 text-center">
+          <div className="flex min-h-full items-center justify-center p-3 text-center sm:p-4">
             <TransitionChild
               as={Fragment}
-              enter="ease-out duration-300"
-              enterFrom="opacity-0 scale-95"
+              enter="ease-out duration-200"
+              enterFrom="opacity-0 scale-[0.98]"
               enterTo="opacity-100 scale-100"
-              leave="ease-in duration-200"
+              leave="ease-in duration-150"
               leaveFrom="opacity-100 scale-100"
-              leaveTo="opacity-0 scale-95"
+              leaveTo="opacity-0 scale-[0.98]"
             >
-              <DialogPanel className="w-full max-w-5xl transform overflow-hidden rounded-md bg-white p-6 text-left align-middle shadow-xl transition-all dark:bg-neutral-800">
-                <div className="mt-4">
-                  <TabGroup key={initialTabIndex} defaultIndex={initialTabIndex}>
-                    <TabList className="flex gap-x-1">
+              <DialogPanel className="w-full max-w-4xl transform overflow-hidden rounded-[var(--sp-radius-lg)] border border-[var(--sp-border)] bg-[var(--sp-elevated)] p-4 text-left align-middle text-[var(--sp-text)] shadow-[var(--sp-shadow-dialog)] transition-all sm:p-6">
+                <TabGroup key={initialTabIndex} defaultIndex={initialTabIndex}>
+                  <div className="flex items-center justify-between gap-3 border-b border-[var(--sp-border)] pb-3">
+                    <TabList className="inline-flex gap-1 rounded-[var(--sp-radius-sm)] border border-[var(--sp-border)] bg-[var(--sp-input-bg)] p-0.5">
                       <Tab
                         className={({ selected }) =>
-                          `rounded-md px-2 py-1 transition-colors ${selected ? "" : "text-neutral-300 dark:text-neutral-500"}`
+                          `min-h-9 rounded-[6px] px-3 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[var(--sp-focus-ring)] ${
+                            selected
+                              ? "bg-[var(--sp-elevated)] text-[var(--sp-text)] shadow-[var(--sp-shadow-subtle)]"
+                              : "text-[var(--sp-text-secondary)] hover:text-[var(--sp-text)]"
+                          }`
                         }
                       >
                         Tasks
                       </Tab>
-                      <div className="flex items-center text-neutral-400 dark:text-neutral-500">/</div>
                       <Tab
                         className={({ selected }) =>
-                          `rounded-md px-2 py-1 transition-colors ${selected ? "" : "text-neutral-300 dark:text-neutral-500"}`
+                          `min-h-9 rounded-[6px] px-3 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[var(--sp-focus-ring)] ${
+                            selected
+                              ? "bg-[var(--sp-elevated)] text-[var(--sp-text)] shadow-[var(--sp-shadow-subtle)]"
+                              : "text-[var(--sp-text-secondary)] hover:text-[var(--sp-text)]"
+                          }`
                         }
                       >
                         Snapshots
                       </Tab>
                     </TabList>
-                    <TabPanels className="mt-2">
-                      <TabPanel className="p-3">
-                        {tasks.length > 0 && (
-                          <div className="mb-4 flex items-center justify-end">
-                            <button type="button" onClick={handleDeleteAllTasksClick} className={BUTTON_STYLES.danger}>
-                              Delete All
-                            </button>
+                    <button
+                      type="button"
+                      aria-label="Close history"
+                      onClick={onClose}
+                      className="inline-flex size-10 items-center justify-center rounded-[var(--sp-radius-sm)] text-[var(--sp-text-secondary)] hover:bg-[var(--sp-hover)] hover:text-[var(--sp-text)] focus-visible:outline-2 focus-visible:outline-[var(--sp-focus-ring)]"
+                    >
+                      <XIcon size={18} />
+                    </button>
+                  </div>
+
+                  <TabPanels className="mt-4">
+                    <TabPanel>
+                      {tasks.length > 0 && (
+                        <div className="mb-3 flex items-center justify-end">
+                          <button type="button" onClick={handleDeleteAllTasksClick} className={BUTTON_STYLES.danger}>
+                            Delete All
+                          </button>
+                        </div>
+                      )}
+                      <div className="h-[58dvh] overflow-y-auto overscroll-contain">
+                        {isLoading ? (
+                          <div className="flex h-full items-center justify-center">
+                            <div className="py-10 text-center text-sm text-[var(--sp-text-secondary)]">
+                              Loading tasks…
+                            </div>
+                          </div>
+                        ) : tasks.length > 0 ? (
+                          <div className="divide-y divide-[var(--sp-border)]">
+                            {tasks.map((task) => (
+                              <div key={task.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
+                                <div className="min-w-0 flex-1">
+                                  <span className="mr-1.5 text-sm text-[var(--sp-text)]">{task.content}</span>
+                                  {task.section && (
+                                    <span className="text-xs text-[var(--sp-text-secondary)]">{task.section}</span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-3">
+                                  <span className="text-xs text-[var(--sp-text-secondary)] tabular-nums">
+                                    {formatDate(task.completedAt)}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (confirm("Are you sure you want to delete this task?")) {
+                                        handleDeleteTask(task.id);
+                                      }
+                                    }}
+                                    className={BUTTON_STYLES.danger}
+                                  >
+                                    Delete
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="flex h-full items-center justify-center">
+                            <div className="py-10 text-center text-sm text-[var(--sp-text-secondary)]">
+                              <p>No completed tasks recorded yet.</p>
+                              <p className="mt-1 text-xs">
+                                Create tasks with <code>- [ ]</code> and complete them with <code>- [x]</code>.
+                              </p>
+                            </div>
                           </div>
                         )}
-                        <div className="h-[60vh] overflow-y-auto">
-                          {isLoading ? (
+                      </div>
+                    </TabPanel>
+
+                    <TabPanel>
+                      {snapshots.length > 0 && (
+                        <div className="mb-3 flex justify-end">
+                          <button type="button" onClick={handleDeleteAll} className={BUTTON_STYLES.danger}>
+                            Delete All
+                          </button>
+                        </div>
+                      )}
+                      <div className="flex h-[58dvh] flex-col gap-4 md:flex-row">
+                        <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:border-r md:border-[var(--sp-border)] md:pr-4">
+                          {snapshots.length === 0 ? (
                             <div className="flex h-full items-center justify-center">
-                              <div className="py-10 text-center text-neutral-500 dark:text-neutral-400">
-                                Loading tasks…
+                              <div className="text-center text-sm text-[var(--sp-text-secondary)]">
+                                No snapshots saved yet.
+                                <br />
+                                Press{" "}
+                                <kbd className="rounded border border-[var(--sp-border)] bg-[var(--sp-surface)] px-1.5 py-0.5 text-xs font-medium text-[var(--sp-text)]">
+                                  Cmd/Ctrl + Shift + S
+                                </kbd>{" "}
+                                in the editor to capture one.
                               </div>
                             </div>
-                          ) : tasks.length > 0 ? (
-                            <div className="divide-y divide-neutral-200 dark:divide-neutral-600">
-                              {tasks.map((task) => (
-                                <div key={task.id} className="flex items-center justify-between py-3">
-                                  <div className="flex items-center">
-                                    <span className="mr-1">{task.content}</span>
-                                    {task.section && (
-                                      <span className="text-sm text-neutral-500 dark:text-neutral-400">
-                                        {task.section}
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="flex items-center gap-3">
-                                    <span className="text-sm text-neutral-500 dark:text-neutral-400">
-                                      {formatDate(task.completedAt)}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        if (confirm("Are you sure you want to delete this task?")) {
-                                          handleDeleteTask(task.id);
-                                        }
-                                      }}
-                                      className={BUTTON_STYLES.danger}
-                                    >
-                                      Delete
-                                    </button>
-                                  </div>
+                          ) : isLoading ? (
+                            <div className="flex h-full items-center justify-center">
+                              <div className="text-center text-sm text-[var(--sp-text-secondary)]">
+                                Loading snapshots…
+                              </div>
+                            </div>
+                          ) : selectedSnapshot ? (
+                            <div className="flex h-full min-h-0 flex-col">
+                              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                                <h4 className="text-sm font-medium text-[var(--sp-text)] tabular-nums">
+                                  {formatDate(selectedSnapshot.timestamp)}
+                                </h4>
+                                <div className="flex gap-2">
+                                  <button type="button" onClick={handleRestore} className={BUTTON_STYLES.primary}>
+                                    Restore
+                                  </button>
+                                  <button type="button" onClick={handleDelete} className={BUTTON_STYLES.danger}>
+                                    Delete
+                                  </button>
                                 </div>
-                              ))}
+                              </div>
+                              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-[var(--sp-radius-sm)] border border-[var(--sp-border)] bg-[var(--sp-surface)] p-4 font-mono text-xs leading-relaxed text-[var(--sp-text)]">
+                                {getSnapshotLineEntries(selectedSnapshot.content).map(({ key, line }) => (
+                                  <div
+                                    key={`${selectedSnapshot.id}-${key}`}
+                                    className={line.trim() === "" ? "h-4" : ""}
+                                  >
+                                    {line}
+                                  </div>
+                                ))}
+                              </div>
                             </div>
                           ) : (
                             <div className="flex h-full items-center justify-center">
-                              <div className="py-10 text-center text-neutral-500 dark:text-neutral-400">
-                                No tasks found.
-                                <p>You can open tasks by `- [ ]`, and can close them by `- [x]`.</p>
+                              <div className="text-center text-sm text-[var(--sp-text-secondary)]">
+                                No snapshot selected
                               </div>
                             </div>
                           )}
                         </div>
-                      </TabPanel>
-                      <TabPanel className="p-3">
                         {snapshots.length > 0 && (
-                          <div className="mb-4 flex justify-end">
-                            <button type="button" onClick={handleDeleteAll} className={BUTTON_STYLES.danger}>
-                              Delete All
-                            </button>
-                          </div>
-                        )}
-                        <div className="flex h-[60vh]">
-                          <div className="flex-1 overflow-y-auto border-r border-neutral-200 pr-4 dark:border-neutral-600">
-                            {snapshots.length === 0 ? (
-                              <div className="flex h-full items-center justify-center">
-                                <div className="text-center text-neutral-500 dark:text-neutral-400">
-                                  No snapshots found.
-                                  <br />
-                                  You can save a snapshot by{" "}
-                                  <kbd className="rounded-md border border-neutral-200 bg-neutral-100 px-1 py-0.5 text-xs font-medium text-neutral-800 dark:border-neutral-600 dark:bg-neutral-700 dark:text-neutral-200">
-                                    Cmd + Shift + s
-                                  </kbd>{" "}
-                                  on the editor.
-                                </div>
-                              </div>
-                            ) : isLoading ? (
-                              <div className="flex h-full items-center justify-center">
-                                <div className="text-center text-neutral-500 dark:text-neutral-400">
-                                  Loading snapshots…
-                                </div>
-                              </div>
-                            ) : selectedSnapshot ? (
-                              <div className="flex h-full flex-col">
-                                <div className="mb-4 flex items-center justify-between">
-                                  <h4 className="text-md">{formatDate(selectedSnapshot.timestamp)}</h4>
-                                  <div className="flex gap-x-2">
-                                    <button type="button" onClick={handleRestore} className={BUTTON_STYLES.primary}>
-                                      Restore
-                                    </button>
-                                    <button type="button" onClick={handleDelete} className={BUTTON_STYLES.danger}>
-                                      Delete
-                                    </button>
-                                  </div>
-                                </div>
-                                <div className="prose prose-sm dark:prose-invert max-w-none flex-1 overflow-y-auto rounded border border-neutral-200 bg-neutral-50 p-4 dark:border-neutral-600 dark:bg-primary-600">
-                                  {getSnapshotLineEntries(selectedSnapshot.content).map(({ key, line }) => (
-                                    <div
-                                      key={`${selectedSnapshot.id}-${key}`}
-                                      className={line.trim() === "" ? "h-4" : ""}
-                                    >
-                                      {line}
-                                    </div>
-                                  ))}
-                                </div>
-                              </div>
+                          <div className="max-h-40 overflow-y-auto overscroll-contain border-t border-[var(--sp-border)] pt-2 md:max-h-none md:w-56 md:border-t-0 md:pt-0">
+                            {isLoading ? (
+                              <div className="py-8 text-center text-sm text-[var(--sp-text-secondary)]">Loading…</div>
                             ) : (
-                              <div className="flex h-full items-center justify-center">
-                                <div className="text-center text-neutral-500 dark:text-neutral-400">
-                                  No snapshot selected
-                                </div>
+                              <div className="flex flex-col gap-1">
+                                {snapshots.map((snapshot) => (
+                                  <button
+                                    key={snapshot.id}
+                                    className={`w-full cursor-pointer rounded-[var(--sp-radius-sm)] px-3 py-2.5 text-left text-xs tabular-nums transition-colors ${
+                                      selectedSnapshot?.id === snapshot.id
+                                        ? "bg-[var(--sp-selected)] font-medium text-[var(--sp-text)]"
+                                        : "text-[var(--sp-text-secondary)] hover:bg-[var(--sp-hover)] hover:text-[var(--sp-text)]"
+                                    }`}
+                                    onClick={() => handleSnapshotClick(snapshot)}
+                                    onKeyDown={(e) => handleKeyDown(e, snapshot)}
+                                    aria-label={`Select snapshot: ${formatDate(snapshot.timestamp)}`}
+                                    type="button"
+                                  >
+                                    <span className="block truncate">{formatDate(snapshot.timestamp)}</span>
+                                  </button>
+                                ))}
                               </div>
                             )}
                           </div>
-                          {snapshots.length > 0 && (
-                            <div className="w-1/4 overflow-y-auto pl-4">
-                              {isLoading ? (
-                                <div className="py-10 text-center text-neutral-500 dark:text-neutral-400">
-                                  Loading…
-                                </div>
-                              ) : (
-                                <div className="divide-y divide-neutral-200 dark:divide-neutral-600">
-                                  {snapshots.map((snapshot) => (
-                                    <button
-                                      key={snapshot.id}
-                                      className={`w-full cursor-pointer px-2 py-3 text-left transition-colors ${
-                                        selectedSnapshot?.id === snapshot.id
-                                          ? "bg-neutral-100 dark:bg-neutral-700"
-                                          : "hover:bg-neutral-50 dark:hover:bg-neutral-700/30"
-                                      }`}
-                                      onClick={() => handleSnapshotClick(snapshot)}
-                                      onKeyDown={(e) => handleKeyDown(e, snapshot)}
-                                      aria-label={`Select snapshot: ${formatDate(snapshot.timestamp)}`}
-                                      type="button"
-                                    >
-                                      <div className="flex flex-col">
-                                        <h5 className="truncate text-sm">{formatDate(snapshot.timestamp)}</h5>
-                                      </div>
-                                    </button>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      </TabPanel>
-                    </TabPanels>
-                  </TabGroup>
-                </div>
+                        )}
+                      </div>
+                    </TabPanel>
+                  </TabPanels>
+                </TabGroup>
 
-                <div className="mt-6 flex justify-end">
+                <div className="mt-5 flex justify-end border-t border-[var(--sp-border)] pt-3">
                   <button type="button" className={BUTTON_STYLES.close} onClick={onClose}>
                     Close
                   </button>

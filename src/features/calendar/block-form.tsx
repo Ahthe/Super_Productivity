@@ -4,6 +4,7 @@ import { documentsAtom } from "../../utils/atoms/multi-document";
 import { dayLabel } from "../pages/navigation";
 import { type Block, DAY, shift, clock } from "./timeline";
 import { resolveTimes, nextValid } from "./local-time";
+import { setFocusIntent } from "../../utils/focus-policy";
 const minutes = (value: string) => Number(value.slice(0, 2)) * 60 + Number(value.slice(3));
 
 export function BlockForm({
@@ -28,8 +29,12 @@ export function BlockForm({
   const linked = choices.find((t) => t.id === draft.taskId);
   useEffect(() => {
     const node = dialog.current;
+    setFocusIntent("form");
     node?.showModal();
-    return () => node?.close();
+    return () => {
+      node?.close();
+      setFocusIntent("dialog");
+    };
   }, []);
   const times = resolveTimes(draft);
   const valid = times.valid && draft.title.trim() && draft.date;
@@ -68,7 +73,16 @@ export function BlockForm({
     );
   };
   return (
-    <dialog className="sp-dialog" aria-label="Time block" ref={dialog} onCancel={close}>
+    <dialog
+      className="sp-dialog"
+      aria-label="Time block"
+      ref={dialog}
+      onCancel={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+      }}
+    >
       <header>
         <h2>{remove ? "Edit time block" : "New time block"}</h2>
       </header>
@@ -157,7 +171,7 @@ export function BlockForm({
         )}
         <div className="sp-actions">
           {remove && (
-            <button type="button" className="mr-auto text-red-500" onClick={remove}>
+            <button type="button" className="sp-danger mr-auto" onClick={remove}>
               Delete
             </button>
           )}

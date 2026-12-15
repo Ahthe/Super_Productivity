@@ -37,19 +37,26 @@ const overlaps = (a: Range, b: Range) => !(a.to <= b.from || a.from >= b.to);
 const createUrlDecorations = (view: EditorView): DecorationSet => {
   const builder = new RangeSetBuilder<Decoration>();
   const doc = view.state.doc;
+  const seenLines = new Set<number>();
 
-  for (let i = 1; i <= doc.lines; i++) {
-    const { from: lineStart, text } = doc.line(i);
-    const mdRanges = getMatchRanges(text, MARKDOWN_LINK_REGEX);
+  for (const { from, to } of view.visibleRanges) {
+    let pos = from;
+    while (pos <= to) {
+      const line = doc.lineAt(pos);
+      pos = line.to + 1;
+      if (seenLines.has(line.number)) continue;
+      seenLines.add(line.number);
 
-    for (const { from, to } of mdRanges) {
-      builder.add(lineStart + from, lineStart + to, urlDecoration);
-    }
+      const { from: lineStart, text } = line;
+      if (!text.includes("http")) continue;
 
-    const urlRanges = getMatchRanges(text, URL_REGEX).filter((range) => !mdRanges.some((md) => overlaps(range, md)));
+      const mdRanges = getMatchRanges(text, MARKDOWN_LINK_REGEX);
+      const urlRanges = getMatchRanges(text, URL_REGEX).filter((range) => !mdRanges.some((md) => overlaps(range, md)));
 
-    for (const { from, to } of urlRanges) {
-      builder.add(lineStart + from, lineStart + to, urlDecoration);
+      const allRanges = [...mdRanges, ...urlRanges].sort((a, b) => a.from - b.from);
+      for (const { from: rFrom, to: rTo } of allRanges) {
+        builder.add(lineStart + rFrom, lineStart + rTo, urlDecoration);
+      }
     }
   }
 
@@ -110,7 +117,7 @@ export const urlClickPlugin = ViewPlugin.fromClass(
     }
 
     update(update: ViewUpdate) {
-      if (update.docChanged) {
+      if (update.docChanged || update.viewportChanged) {
         this.decorations = createUrlDecorations(update.view);
       }
     }

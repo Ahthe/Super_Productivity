@@ -12,6 +12,10 @@ export type OutboxOperation = {
   action: "upsert" | "delete";
   baseRevision: number | null;
   payload: Record<string, unknown>;
+  /** Document version UUID or durable mutation token represented by this operation. */
+  localVersion?: string;
+  /** Monotonic IndexedDB durable mutation generation represented by this operation. */
+  localGeneration?: number;
   createdAt: number;
   updatedAt: number;
   attempts: number;
@@ -71,7 +75,7 @@ export function computeBackoffMs(attempts: number, baseMs = 1500, maxMs = 60000)
 }
 
 export function openSyncDB(workspaceId = scope): Promise<IDBPDatabase<SyncDB>> {
-  return openDB<SyncDB>("super-productivity-sync-" + workspaceId, 1, {
+  return openDB<SyncDB>(`super-productivity-sync-${workspaceId}`, 1, {
     upgrade(db) {
       const outbox = db.createObjectStore("outbox", { keyPath: "operationId" });
       outbox.createIndex("by_created", "createdAt");
@@ -91,6 +95,8 @@ export type SyncStore = {
     action: "upsert" | "delete";
     baseRevision: number | null;
     payload: Record<string, unknown>;
+    localVersion?: string;
+    localGeneration?: number;
     operationId?: string;
     coalesce?: boolean;
   }): Promise<OutboxOperation>;
@@ -99,6 +105,12 @@ export type SyncStore = {
   hasPendingForEntity(entityKey: string): Promise<boolean>;
   getPendingForEntity(entityKey: string): Promise<OutboxOperation[]>;
   markInFlight(operationIds: string[], inFlight: boolean): Promise<void>;
+  /** Advances queued non-in-flight follow-up ops after an in-flight op commits a new revision. */
+  advanceFollowUpBaseRevision(
+    entityKey: string,
+    fromBaseRevision: number | null,
+    toBaseRevision: number,
+  ): Promise<void>;
   removeOperations(operationIds: string[]): Promise<void>;
   removeOperationsForEntity(entityKey: string): Promise<void>;
   scheduleRetry(operationIds: string[], errorMessage: string, now?: number): Promise<void>;
@@ -137,21 +149,43 @@ export function createSyncStore(workspaceId = scope): SyncStore {
       const tx = db.transaction("outbox", "readwrite");
       const store = tx.store;
 
-      // Coalesce unsent non-in-flight operations for the same entity and same baseRevision
+      // Coalesce unsent non-in-flight operations for the same entity and same baseRevision.
+      // Never touch an in-flight operation; instead coalesce into any queued follow-up op
+      // or append a fresh follow-up op behind the in-flight operation.
       if (input.coalesce !== false && !input.operationId) {
-        const existing = await store.index("by_entity").getAll(entityKey);
+        const existing = (await store.index("by_entity").getAll(entityKey)).sort((a, b) => a.createdAt - b.createdAt);
         const coalescable = existing.find(
           (op) => !op.inFlight && op.baseRevision === input.baseRevision && op.ownerId === input.ownerId,
         );
         if (coalescable) {
+          // Never allow a delayed older async mutation to overwrite a newer queued mutation!
+          if (
+            coalescable.localGeneration !== undefined &&
+            input.localGeneration !== undefined &&
+            input.localGeneration < coalescable.localGeneration
+          ) {
+            await tx.done;
+            return coalescable;
+          }
+
+          // If the previous op was already sent at least once (attempts > 0), rotate operationId
+          // so the server's idempotency ledger never deduplicates our newer payload as the old one!
+          const rotateId = coalescable.attempts > 0;
           const updated: OutboxOperation = {
             ...coalescable,
+            operationId: rotateId ? crypto.randomUUID() : coalescable.operationId,
             action: input.action,
             payload: input.payload,
+            localVersion: input.localVersion ?? coalescable.localVersion,
+            localGeneration: input.localGeneration ?? coalescable.localGeneration,
             updatedAt: now,
+            attempts: rotateId ? 0 : coalescable.attempts,
             nextRetryAt: 0,
             lastError: undefined,
           };
+          if (rotateId) {
+            await store.delete(coalescable.operationId);
+          }
           await store.put(updated);
           await tx.done;
           return updated;
@@ -176,6 +210,8 @@ export function createSyncStore(workspaceId = scope): SyncStore {
         action: input.action,
         baseRevision: input.baseRevision,
         payload: input.payload,
+        localVersion: input.localVersion,
+        localGeneration: input.localGeneration,
         createdAt: now,
         updatedAt: now,
         attempts: 0,
@@ -195,7 +231,19 @@ export function createSyncStore(workspaceId = scope): SyncStore {
     async getReadyOperations(limit, now = Date.now()) {
       const db = await getDb();
       const all = await db.getAllFromIndex("outbox", "by_created");
-      return all.filter((op) => !op.inFlight && op.nextRetryAt <= now).slice(0, limit);
+      // Never send two operations for the same entityKey concurrently in the same batch:
+      // wait until an earlier in-flight op finishes so baseRevision advances cleanly.
+      const inFlightKeys = new Set(all.filter((op) => op.inFlight).map((op) => op.entityKey));
+      const pickedKeys = new Set<string>();
+      const ready: OutboxOperation[] = [];
+      for (const op of all) {
+        if (ready.length >= limit) break;
+        if (op.inFlight || op.nextRetryAt > now) continue;
+        if (inFlightKeys.has(op.entityKey) || pickedKeys.has(op.entityKey)) continue;
+        pickedKeys.add(op.entityKey);
+        ready.push(op);
+      }
+      return ready;
     },
 
     async hasPendingForEntity(entityKey) {
@@ -206,7 +254,8 @@ export function createSyncStore(workspaceId = scope): SyncStore {
 
     async getPendingForEntity(entityKey) {
       const db = await getDb();
-      return db.getAllFromIndex("outbox", "by_entity", entityKey);
+      const ops = await db.getAllFromIndex("outbox", "by_entity", entityKey);
+      return ops.sort((a, b) => a.createdAt - b.createdAt);
     },
 
     async markInFlight(operationIds, inFlight) {
@@ -216,6 +265,23 @@ export function createSyncStore(workspaceId = scope): SyncStore {
       for (const id of operationIds) {
         const op = await tx.store.get(id);
         if (op) await tx.store.put({ ...op, inFlight });
+      }
+      await tx.done;
+    },
+
+    async advanceFollowUpBaseRevision(entityKey, fromBaseRevision, toBaseRevision) {
+      const db = await getDb();
+      const tx = db.transaction("outbox", "readwrite");
+      const ops = await tx.store.index("by_entity").getAll(entityKey);
+      for (const op of ops) {
+        if (!op.inFlight && op.baseRevision === fromBaseRevision) {
+          await tx.store.put({
+            ...op,
+            baseRevision: toBaseRevision,
+            nextRetryAt: 0,
+            updatedAt: Date.now(),
+          });
+        }
       }
       await tx.done;
     },

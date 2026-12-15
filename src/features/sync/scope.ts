@@ -93,6 +93,7 @@ export function setWorkspaceWithoutReload(id: string) {
 const SCOPED_LOCAL_KEYS = [
   "sp:guest:started",
   "sp:guest:goals",
+  "sp:guest:historical-activity",
   "ephe:completed-tasks",
   "ephe:snapshots",
   "ephe:editor-content",
