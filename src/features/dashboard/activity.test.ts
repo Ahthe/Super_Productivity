@@ -103,3 +103,17 @@ test("historical activity survives permanent deletion without retaining note tex
   // Task `perm-del-1` only in historical -> counted once!
   expect(withLiveAndHistorical.day("2026-12-13").value).toBe(1);
 });
+
+test("count linked walks once while retaining confirmed amounts and independent entries", () => {
+  const today = "2026-12-14";
+  const walk = { id: "entry", date: today, goalId: goal.id, amount: 5000, taskId: "b" };
+  const entries = [walk, walk, { ...walk, id: "other", amount: 16000, taskId: undefined }];
+  const source = { ...data, entries };
+  expect(activity(source, docs, today, "gym", undefined, "weekly").day(today).value).toBe(2);
+  expect(activity(source, docs, today, "", undefined, "monthly").day(today).value).toBe(2);
+  const stats = activity(source, docs, today, "gym", { ...goal, monthly: 35000 }, "monthly");
+  expect(stats.total).toBe(21000);
+  expect(stats.remaining).toBe(14000);
+  expect(activity(source, docs, today, "gym", goal, "weekly").total).toBe(21000);
+  expect(activity(source, docs, today, "gym", { ...goal, method: "Completion" }, "weekly").total).toBe(2);
+});

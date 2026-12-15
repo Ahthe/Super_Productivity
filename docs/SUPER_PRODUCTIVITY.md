@@ -2,6 +2,8 @@
 
 **Revision 3 · Approved product scope · December 13, 2026**
 
+**December 14 planning update** — [Category history and recurring goals](CATEGORY_GOALS.md) is the Gemini implementation brief for the next goal refinement. It supersedes the previous automatic first-goal selection. See [local implementation](PHASE_6_5_2_CATEGORY_GOALS.md) and [verification](ASTRA_REVIEW_HANDOFF_6_5_2.md).
+
 Build on Ephe. Opening the app should feel like opening the original paper. The approved design replaces the earlier header, goal list dashboard and hashtag logging prototype. The [earlier concept](progress-concept.html) is historical only. Follow this document for implementation. No application features are delivered by this plan.
 
 **Design references** — The owner's dark Ephe editor screenshot defines the resting page. The supplied [Ardeo source](reference/ardeo-streak.tsx.txt) and dark dashboard screenshot define the dashboard proportions and hierarchy. The preview controls outside the card are excluded.
@@ -167,7 +169,7 @@ Use the supplied Ardeo geometry. Put a restrained category selector above the ca
 
 - **Overview** shows the overall streak, daily activity and all-activity heatmap. Suggested weekly ring shows distinct active days out of seven, labeled Active days. It measures consistency. The Log action asks which goal to credit. Never average goal percentages or combine unlike units.
 - **Category** switches the entire dashboard in place. Number keys 1–9 select categories in user order and 0 returns to Overview while the full dashboard has focus. Never intercept text inputs, editing or dialogs. Provide labeled clickable tabs for every category, overflow scrolling and a horizontally scrollable selector on phones. Keep the active choice visible.
-- **Goal** appears as one dropdown only when the category has multiple goals. Show totals and units in its options. Keep the category streak explicitly labeled. Update the bars, ring, pace, log form, heatmap and statistics to the selected goal's unit. With a single goal skip the picker. Without any goals, show category activity and an Add goal action. Keep the last choice per category. Show weekly and monthly targets where configured.
+- **All Gym** is the default when entering Gym, even with one goal. Keep the streak, bars, day details and Calendar/Heatmap scoped to the entire category. Use the pine tile for compact goal progress rows. Selecting a row opens the goal's own metrics and target ring, with one tap back to All Gym. See [category and goal behavior](CATEGORY_GOALS.md) for counting, rollover and acceptance tests.
 - Preserve tile dimensions and focus during updates. Animate numeric and arc changes briefly. Stack tiles when needed. Shrink the number of visible weeks, allow earlier history and avoid horizontal page overflow. Each heatmap cell supports tap, keyboard and a dated text summary. For activity use event counts, for a goal use the actual daily amount. Distinguish missing, zero and future dates. A scoped inline heatmap can show just the grid. A progress widget shows one total, target and compact bar.
 
 ### Full Calendar and inline Calendar

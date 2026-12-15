@@ -1,3 +1,4 @@
+import { hasOverlappingTargets, periodStart } from "../goals/targets";
 import { getDefaultStore } from "jotai";
 import { documentsAtom, saveStatusAtom, trashedDocumentsAtom, type Document } from "../../utils/atoms/multi-document";
 import { openPages } from "../pages/repository";
@@ -128,6 +129,19 @@ export function validateBackup(raw: unknown): { goals: number; snapshots: number
     typeof single !== "string"
   ) {
     throw Error("Invalid backup");
+  }
+
+  for (const goal of goals.goals) {
+    const versions = goal.targetHistory;
+    if (versions == null) continue;
+    if (!unique(versions) || versions.some(v => {
+      if (v.goalId !== goal.id || !Number.isFinite(v.amount) || v.amount <= 0 ||
+          (v.period !== "weekly" && v.period !== "monthly")) return true;
+      return [v.from, ...(v.to === undefined ? [] : [v.to])].some(date =>
+        typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+        !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date ||
+        periodStart(date, v.period) !== date);
+    }) || hasOverlappingTargets(versions)) throw Error("Invalid target history");
   }
 
   // Enforce unique live date keys across active pages and valid trashedAt semantics

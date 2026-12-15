@@ -1,3 +1,5 @@
+import { CategoryGoals } from "../dashboard/category-goals";
+import { targetFor } from "../goals/targets";
 import { useState, useEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { useAtomValue, useSetAtom } from "jotai";
@@ -124,8 +126,9 @@ export default function Panel({
   const choices = goals.filter((g) => !category || g.categoryId === category.id);
   const goal = choices.find((g) => g.id === item.goalId);
   const missing = (item.categoryId && !category) || (item.goalId && !goal);
-  const period =
-    item.period && goal?.[item.period] ? item.period : goal?.weekly ? "weekly" : goal?.monthly ? "monthly" : "weekly";
+  const weekly = goal && targetFor(goal, "weekly", today);
+  const monthly = goal && targetFor(goal, "monthly", today);
+  const period = weekly && monthly ? (item.period ?? "weekly") : monthly ? "monthly" : weekly ? "weekly" : goal?.monthly ? "monthly" : "weekly";
   const categoryId = category?.id ?? "";
   const stats = useMemo(
     () => activity(data, activityDocs, today, categoryId, goal, period, historical),
@@ -153,7 +156,12 @@ export default function Panel({
       ))}
     </select>
   );
-  const log = () => (goal ? prompt({ goalId: goal.id }) : choices.length ? inspect("pick") : edit(true));
+  const log = () => {
+    const selected = goal ?? (category && choices.length === 1 ? choices[0] : undefined);
+    if (selected) prompt({ goalId: selected.id });
+    else if (choices.length) inspect("pick");
+    else edit(true);
+  };
   return (
     <LazyMotion features={domAnimation}>
       <section className="sp-panel">
@@ -192,8 +200,8 @@ export default function Panel({
           ) : (
             <>
               {(needsGoal ||
-                (item.kind === "dashboard" && category && choices.length > 0) ||
-                (goal?.monthly && goal.weekly)) && (
+                (item.kind === "dashboard" && category && goal) ||
+                (!!monthly && !!weekly)) && (
                 <div className="sp-prefs">
                   {choices.length === 0 ? (
                     <button type="button" onClick={() => edit(true)}>
@@ -202,7 +210,7 @@ export default function Panel({
                   ) : (
                     (needsGoal || item.kind === "dashboard") && selectGoal(false)
                   )}
-                  {goal?.weekly && goal.monthly && (
+                  {!!weekly && !!monthly && (
                     <button
                       type="button"
                       onClick={() => update({ period: period === "weekly" ? "monthly" : "weekly" })}
@@ -216,19 +224,23 @@ export default function Panel({
                 goal && (
                   <div className="sp-progress">
                     <div>
-                      {stats.total.toLocaleString()} of {stats.format(stats.target)} · {period}{" "}
+                      {stats.target ? `${stats.total.toLocaleString()} of ${stats.format(stats.target)}` : "No active target"} · {period}{" "}
                       <button type="button" onClick={log}>
                         + Log
                       </button>
                     </div>
-                    <progress value={stats.total} max={stats.target} />
+                    {!!stats.target && <progress value={stats.total} max={stats.target} />}
                   </div>
                 )
               ) : (
                 <div className="dashboard sp-inline" data-heat={item.kind === "heatmap"}>
                   <Ardeo
                     heatOnly={item.kind === "heatmap"}
-                    scope={label}
+                    scope={category?.name ?? label}
+                    categoryPanel={category && !goal && item.kind === "dashboard" ? (
+                      <CategoryGoals categoryId={category.id} today={today}
+                        select={(goalId) => update({ goalId })} add={() => edit(true)} />
+                    ) : undefined}
                     theme={isDarkMode ? "dark" : "light"}
                     stats={stats}
                     inspect={inspect}
@@ -241,7 +253,7 @@ export default function Panel({
             </>
           ))}
       </section>
-      {manage && createPortal(<GoalsDialog initialGoal={goal} close={() => edit(false)} />, document.body)}
+      {manage && createPortal(<GoalsDialog initialCategoryId={!goal ? categoryId || undefined : undefined} initialGoal={goal} close={() => edit(false)} />, document.body)}
       {detail &&
         createPortal(
           <Sheet title={detail === "pick" ? "Log progress" : dayLabel(detail)} close={() => inspect("")}>

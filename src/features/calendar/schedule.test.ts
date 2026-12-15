@@ -27,7 +27,18 @@ test("first month omits pre-join days, handles leap years and pages without gaps
   expect(fresh.dates[0]).toBe("2024-02-18");
   expect(fresh.dates.at(-1)).toBe("2024-02-29");
   const history = (page: number) => heatWindow("2026-12-14", "2025-10-28", 900, page);
-  expect(history(0).cols).toBe(52);
-  expect(history(1).dates[0]).toBe("2025-10-28");
+  expect(history(0).cols).toBe(40);
+  expect(history(1).dates).toContain("2025-10-28");
   expect(Date.parse(history(0).dates[0]) - Date.parse(history(1).dates.at(-1)!)).toBe(86400000);
+});
+
+test("both activity layouts are available immediately and calendar paging crosses years", () => {
+  const grid = heatWindow("2026-12-14", "2026-12-14", 816, 0, "heatmap");
+  expect(grid.calendar).toBe(false);
+  expect(grid.cols).toBe(39);
+  expect(grid.dates.at(-1)).toBe("2026-12-14");
+  const month = heatWindow("2027-01-02", "2026-12-14", 300, 1, "calendar");
+  expect(month.dates[0]).toBe("2026-12-14");
+  expect(month.dates.at(-1)).toBe("2026-12-31");
+  expect(month.earlier).toBe(false);
 });

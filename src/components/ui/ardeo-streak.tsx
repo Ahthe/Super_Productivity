@@ -5,19 +5,21 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { AnimatePresence, MotionConfig, animate, m as motion } from "motion/react";
 import {
-  CheckIcon as Check,
-  FireIcon as Flame,
-  PencilSimpleIcon as Pencil,
-  PlusIcon as Plus,
-  SparkleIcon as Sparkles,
-  TrophyIcon as Trophy,
-  CaretLeftIcon,
-  CaretRightIcon,
-} from "@phosphor-icons/react";
+  CalendarDays,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Flame,
+  Grid2X2,
+  Pencil,
+  Plus,
+  Sparkles,
+  Trophy,
+} from "lucide-react";
 import type { Activity, Day } from "../../features/dashboard/activity";
 import { fmt } from "../../features/dashboard/activity";
 import { shift } from "../../features/calendar/timeline";
-import { heatWindow } from "../../features/dashboard/window";
+import { heatWindow, type ActivityView } from "../../features/dashboard/window";
 const EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
 const DOW = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -46,6 +48,7 @@ const CSS = `
   font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased;color-scheme:light;
 }
 .as-root.dark{
+  --card:#171717;--foreground:#fafafa;--muted-foreground:#a3a3a3;
   --as-coral-tile:color-mix(in oklab,var(--as-coral) 58%,#000);--as-on-coral:#effff8;--as-coral-ink:color-mix(in oklab,var(--as-coral) 28%,#fff);
   --as-deep:color-mix(in oklab,var(--as-navy) 80%,#fff 8%);--as-text-coral:color-mix(in oklab,var(--as-coral) 60%,#fff);
   --as-panel:color-mix(in oklab,var(--card) 92%,#14261f);--as-shadow:0 1px 2px rgb(0 0 0/.4),0 34px 70px -28px rgb(0 0 0/.85);color-scheme:dark;
@@ -53,6 +56,12 @@ const CSS = `
 :where(.dark) .as-root:not(.dark){--background:#fff;--foreground:#0a0a0a;--card:#fff;--card-foreground:#0a0a0a;--muted:#f5f5f5;--muted-foreground:#6b6b6b;--border:#e5e5e5;--primary:#171717;--primary-foreground:#fafafa}
 .as-root :focus-visible{outline:2px solid var(--foreground);outline-offset:2px}
 .as-coral :focus-visible,.as-navy :focus-visible{outline-color:currentColor}
+.as-switch{display:inline-flex;min-width:0;gap:2px;padding:3px;background:var(--as-cell);border-radius:12px}
+.as-switch button{display:inline-flex;white-space:nowrap;flex:1 0 auto;align-items:center;justify-content:center;gap:6px;min-height:34px;padding:0 9px;font-size:12px;font-weight:600;border-radius:9px;color:var(--muted-foreground)}
+.as-switch button[aria-pressed=true]{background:var(--card);color:var(--foreground);box-shadow:0 1px 3px #0002}
+.as-switch button[aria-pressed=true] svg{color:var(--as-text-coral)}
+@media(pointer:coarse){.as-switch button{min-height:44px}}
+.as-root.dark .as-hc[data-month]:is(.l3,.l4){color:#061d16;font-weight:600}
 .as-weekdays{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center;font-size:11px;opacity:.7;margin-bottom:6px}
 .as-root .as-hc[data-month],.as-future{aspect-ratio:auto;height:34px;display:grid;place-items:center;font-size:12px;border-radius:7px;font-variant-numeric:tabular-nums}
 .as-future{opacity:.4;background:var(--as-cell)}
@@ -115,6 +124,7 @@ export default function ArdeoStreak({
   inspect,
   canLog,
   heatOnly = false,
+  categoryPanel,
 }: {
   stats: Activity;
   theme: "light" | "dark";
@@ -124,10 +134,30 @@ export default function ArdeoStreak({
   inspect: (key: string) => void;
   canLog: boolean;
   heatOnly?: boolean;
+  categoryPanel?: React.ReactNode;
 }) {
   const uid = useId();
   const [cursor, setCursor] = useState<number | null>(null);
-  const [page, setPage] = useState(0);
+  const [pages, setPages] = useState<Record<string, number>>({});
+  const [view, setView] = useState<ActivityView | undefined>(() => {
+    if (heatOnly) return "heatmap";
+    try {
+      const saved = localStorage.getItem("sp:activity-view");
+      if (saved === "heatmap" || saved === "calendar") return saved;
+    } catch { /* Storage may be disabled. */ }
+  });
+  const positionKey = JSON.stringify([scope, stats.goal?.id, view]);
+  const page = pages[positionKey] ?? 0;
+  const setPage = (index: number) => setPages((prev) => ({ ...prev, [positionKey]: index }));
+  const switchView = (next: ActivityView) => {
+    setCursor(null);
+    setView(next);
+    if (!heatOnly) {
+      try {
+        localStorage.setItem("sp:activity-view", next);
+      } catch { /* Keep the selection for this session. */ }
+    }
+  };
   const [heatRef, heatW] = useWidth<HTMLDivElement>();
   const {
     week,
@@ -141,7 +171,7 @@ export default function ArdeoStreak({
     remaining,
   } = stats;
   const weekMin = week.reduce((n, d) => n + d.value, 0);
-  const dailyMinimum = goal
+  const dailyMinimum = goal && target > 0
     ? target /
       (period === "weekly" ? 7 : new Date(parse(today).getFullYear(), parse(today).getMonth() + 1, 0).getDate())
     : 1;
@@ -156,24 +186,22 @@ export default function ArdeoStreak({
     stats.earliest,
     heatW || 640,
     page,
+    view,
   );
-  const shown = dates.filter((d) => d <= today).map(stats.day);
-  const cells = shown;
-  const leading = ((Date.parse(dates[0]) - Date.parse(first)) / 86400000) % 7;
+  const cells = dates.filter((d) => d >= stats.earliest && d <= today).map(stats.day);
+  const leading = (Date.parse(cells[0].date) - Date.parse(first)) / 86400000;
   const weeksShown = cols;
   const safeCursor = cursor !== null && cursor < cells.length ? cursor : null;
   const cur = safeCursor !== null ? cells[safeCursor] : null;
-  const totalMin = shown.reduce((n, d) => n + d.value, 0);
-  const active = shown.filter(hit).length;
+  const totalMin = cells.reduce((n, d) => n + d.value, 0);
+  const active = cells.filter(hit).length;
   const count = (v: number) => (goal ? format(v) : fmt(v) + (v === 1 ? " day" : " days"));
-  const coral = "#1fad85",
-    navy = "#0e1f25";
+  const coral = "#1fae86",
+    navy = "#0e1f24";
   /* a month label over the first column that starts in that month */
   const monthCols: { col: number; text: string }[] = [];
-  for (let c = 0; c < cols; c++) {
-    const firstDay = cells[Math.max(0, c * 7 - leading)];
-    if (!firstDay) continue;
-    const t = parse(firstDay.date);
+  for (let c = 0; !calendar && c < cols; c++) {
+    const t = parse(dates[c * 7]);
     const prev = monthCols[monthCols.length - 1];
     if (c === 0 ? t.getDate() <= 21 : t.getDate() <= 7) {
       if (!prev || c - prev.col >= 3) monthCols.push({ col: c, text: MON[t.getMonth()] ?? "" });
@@ -234,7 +262,7 @@ export default function ArdeoStreak({
                     className="text-[72px] leading-[0.9] font-medium tracking-[-0.045em] sm:text-[80px]"
                   />
                   <div className="pb-1">
-                    <Flame size={22} weight="fill" strokeWidth={1.2} aria-hidden="true" />
+                    <Flame size={22} fill="currentColor" strokeWidth={1.2} aria-hidden="true" />
                     <span className="mt-1 block text-[15px] leading-tight font-semibold text-[var(--as-coral-ink)]">
                       day streak
                     </span>
@@ -253,8 +281,8 @@ export default function ArdeoStreak({
               {/* this week */}
               <div className="mt-auto pt-5">
                 <div className="flex items-baseline justify-between text-[12.5px] font-semibold text-[var(--as-coral-ink)]">
-                  <span>This week · {format(weekMin)}</span>
-                  <span>{stats.activeToday ? "Today counted" : "No activity yet"}</span>
+                  <span>{goal ? goal.name : "This week"} · {format(weekMin)}</span>
+                  <span>{goal ? "This week" : stats.activeToday ? "Today counted" : "No activity yet"}</span>
                 </div>
                 <div className="relative mt-2">
                   <i
@@ -299,6 +327,13 @@ export default function ArdeoStreak({
 
             {/* weekly goal */}
             <div className="as-navy flex flex-col rounded-[24px] bg-[var(--as-deep)] p-5 text-[var(--as-on-deep)] sm:min-h-[240px]">
+              {categoryPanel ?? (goal && !target ? (
+                <div className="my-auto grid gap-3">
+                  <h2>{goal.name}</h2>
+                  <strong className="text-2xl">{format(total)} this {period === "monthly" ? "month" : "week"}</strong>
+                  <button type="button" className="h-11 rounded-full border" onClick={manage}>Set a target</button>
+                </div>
+              ) : <>
               <div className="flex items-center justify-between">
                 <h2 id={`${uid}-goal`} className="text-[14px] font-semibold text-[var(--as-on-deep-muted)]">
                   {goal ? (period === "weekly" ? "Weekly goal" : "Monthly goal") : "Active days this week"}
@@ -383,25 +418,34 @@ export default function ArdeoStreak({
                   </span>
                 </div>
               </motion.div>
+              </>)}
             </div>
           </div>
         )}
 
         {/* heatmap */}
         <div className="mt-3 rounded-[24px] bg-[var(--card)] p-4 shadow-[inset_0_0_0_1px_var(--as-line)] sm:mt-4 sm:px-6 sm:py-5">
-          <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
             <div>
               <h3 className="text-[16px] font-semibold tracking-[-0.01em]">
                 {calendar
-                  ? parse(today).toLocaleDateString("en-US", { month: "long", year: "numeric" })
+                  ? parse(dates[0]).toLocaleDateString("en-US", { month: "long", year: "numeric" })
                   : offset
-                    ? `${label(dates[0])} – ${label(shown[shown.length - 1].date)}`
+                    ? `${label(cells[0].date)} – ${label(cells[cells.length - 1].date)}`
                     : `Last ${weeksShown} weeks`}
               </h3>
               <p className="mt-0.5 text-[13px] font-medium text-[color:var(--muted-foreground)]">
                 {goal ? goal.name + " · " + stats.unit : scope}
               </p>
             </div>
+            <fieldset className="as-switch" aria-label="Activity view">
+              <button type="button" aria-pressed={calendar} onClick={() => switchView("calendar")}>
+                <CalendarDays size={15} aria-hidden="true" /> Calendar
+              </button>
+              <button type="button" aria-pressed={!calendar} onClick={() => switchView("heatmap")}>
+                <Grid2X2 size={15} aria-hidden="true" /> Heatmap
+              </button>
+            </fieldset>
             <dl className="flex flex-wrap gap-5 text-[13px] sm:gap-7">
               {[
                 ["Total", fmt(totalMin)],
@@ -420,25 +464,25 @@ export default function ArdeoStreak({
             <div className="as-history">
               <button
                 type="button"
-                aria-label="Earlier weeks"
+                aria-label={calendar ? "Previous month" : "Earlier weeks"}
                 disabled={!earlier}
                 onClick={() => {
                   setCursor(null);
                   setPage(offset / capacity + 1);
                 }}
               >
-                <CaretLeftIcon />
+                <ChevronLeft size={17} />
               </button>
               <button
                 type="button"
-                aria-label="Recent weeks"
+                aria-label={calendar ? "Next month" : "Recent weeks"}
                 disabled={!offset}
                 onClick={() => {
                   setCursor(null);
                   setPage(Math.max(0, offset / capacity - 1));
                 }}
               >
-                <CaretRightIcon />
+                <ChevronRight size={17} />
               </button>
             </div>
           )}
@@ -498,7 +542,7 @@ export default function ArdeoStreak({
                     onPointerLeave={() => setCursor(null)}
                   >
                     {Array.from({ length: leading }, (_, i) => (
-                      <span aria-hidden="true" key={shift(dates[0], i - leading)} />
+                      <span aria-hidden="true" className={calendar ? undefined : "as-hc"} key={shift(first, i)} />
                     ))}
                     {cells.map((d, i) => (
                       <button

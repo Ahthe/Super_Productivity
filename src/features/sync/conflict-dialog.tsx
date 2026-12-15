@@ -6,6 +6,7 @@ import type { SyncConflict } from "./outbox";
 import "./sync.css";
 
 function describeConflict(conflict: SyncConflict): string {
+  if (conflict.entityType === "goal") return `Goal · ${conflict.localPayload.name ?? conflict.entityId}`;
   const title =
     String(conflict.localPayload.title ?? "") ||
     String(conflict.localPayload.dateKey ?? "") ||

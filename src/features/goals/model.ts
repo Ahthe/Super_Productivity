@@ -3,8 +3,21 @@ import { atom, getDefaultStore } from "jotai";
 import { atomWithStorage } from "jotai/utils";
 import { dateKey } from "../pages/navigation";
 import type { Document } from "../../utils/atoms/multi-document";
+import { activity } from "../dashboard/activity";
+import type { DurableCompletionRecord } from "./historical-activity";
 
 export type Method = "Completion" | "Quantity" | "Duration" | "Consistency";
+export type TargetPeriod = "weekly" | "monthly";
+export type TargetVersion = {
+  id: string;
+  goalId: string;
+  period: TargetPeriod;
+  amount: number;
+  /** Inclusive start period key: Monday `YYYY-MM-DD` for weekly, `YYYY-MM-01` for monthly. */
+  from: string;
+  /** Optional inclusive end period key: Monday `YYYY-MM-DD` for weekly, `YYYY-MM-01` for monthly. Undefined means recurring. */
+  to?: string;
+};
 export type Category = { id: string; name: string; alias: string };
 export type Goal = Category & {
   categoryId: string;
@@ -12,6 +25,7 @@ export type Goal = Category & {
   unit: string;
   weekly?: number;
   monthly?: number;
+  targetHistory?: TargetVersion[];
   archived?: boolean;
 };
 export type Entry = { id: string; goalId: string; date: string; amount: number; taskId?: string };
@@ -38,17 +52,14 @@ export function suggest(title: string, unit: string) {
   if (unit === "minutes" && ["min", "minute"].includes(u)) return value;
   if (u === unit.toLowerCase().replace(/s$/, "")) return value;
 }
-export function progress(g: Goal, data: Goals, docs: Document[], period: "weekly" | "monthly", today = new Date()) {
-  const start = new Date(today);
-  start.setDate(period === "monthly" ? 1 : start.getDate() - ((start.getDay() + 6) % 7));
-  const key = dateKey(start),
-    end = dateKey(today);
-  const events = data.entries.filter((e) => e.goalId === g.id && e.date >= key && e.date <= end);
-  if (g.method === "Quantity" || g.method === "Duration") return +events.reduce((n, e) => n + e.amount, 0).toFixed(4);
-  const dates = events.map((e) => e.date);
-  for (const doc of docs)
-    for (const done of Object.values(doc.completed ?? {})) {
-      if (done.goalId === g.id && done.date >= key && done.date <= end) dates.push(done.date);
-    }
-  return g.method === "Consistency" ? new Set(dates).size : dates.length;
+export function progress(
+  g: Goal,
+  data: Goals,
+  docs: Document[],
+  period: TargetPeriod,
+  today = new Date(),
+  historical: DurableCompletionRecord[] = [],
+) {
+  const scopedData = data.goals.some((item) => item.id === g.id) ? data : { ...data, goals: [...data.goals, g] };
+  return activity(scopedData, docs, dateKey(today), g.categoryId, g, period, historical).total;
 }

@@ -54,6 +54,82 @@
 .goals .sp-options {
   flex: none;
 }
+.goals .goal-cadence {
+  display: grid;
+  gap: 6px;
+}
+.goals .goal-cadence-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 2px;
+}
+.goals .goal-range,
+.goals .goal-upcoming {
+  font-size: 12px;
+  color: var(--sp-text-secondary);
+}
+.goals .goal-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--sp-text-secondary);
+  cursor: pointer;
+}
+.goals .goal-check input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--sp-accent);
+}
+.goals .goal-effective {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.goals .goal-effective button {
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: var(--sp-radius-xs, 6px);
+  border: 1px solid var(--sp-border);
+  background: transparent;
+  color: var(--sp-text-secondary);
+  cursor: pointer;
+}
+.goals .goal-effective button[aria-pressed="true"] {
+  background: var(--sp-selected);
+  color: var(--sp-text);
+  border-color: var(--sp-accent);
+}
+.goals .goal-preview {
+  font-size: 13px;
+  color: var(--sp-text-secondary);
+  background: var(--sp-hover);
+  padding: 8px 10px;
+  border-radius: var(--sp-radius-sm, 8px);
+  margin: 2px 0;
+}
+.goals .goal-empty-cat {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 4px;
+  color: var(--sp-text-secondary);
+}
+.goals .goal-empty-cat button {
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: var(--sp-radius-xs, 6px);
+  border: 1px solid var(--sp-border);
+  color: var(--sp-text);
+  cursor: pointer;
+}
+.goals .goal-empty-cat button:hover {
+  background: var(--sp-hover);
+}
 
 /* Hashtag autocomplete tooltip — strictly opaque, matching slash menu surface */
 .cm-tooltip-autocomplete {

@@ -1,9 +1,18 @@
 import { useState, useRef, useEffect, type ReactNode } from "react";
-import { useAtom, useSetAtom } from "jotai";
+import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { XIcon, PlusIcon } from "@phosphor-icons/react";
-import { documentsAtom } from "../../utils/atoms/multi-document";
+import { completedActivityDocsAtom, documentsAtom } from "../../utils/atoms/multi-document";
 import { dateKey } from "../pages/navigation";
-import { goalsAtom, progress, promptAtom, type Goal, type Method } from "./model";
+import { historicalActivityAtom } from "./historical-activity";
+import { goalsAtom, progress, promptAtom, type Goal, type Method, type TargetPeriod } from "./model";
+import {
+  applyTargetChange,
+  nextPeriod,
+  periodRangeLabel,
+  targetFor,
+  targetVersionFor,
+  upcomingTargetFor,
+} from "./targets";
 import { reconcile } from "./tasks";
 import "./goals.css";
 
@@ -30,28 +39,182 @@ export function Sheet({ title, close, children }: { title: string; close: () => 
     </dialog>
   );
 }
+
 const aliasOf = (s: string) =>
   s
     .trim()
     .toLowerCase()
     .replace(/[^\p{L}0-9_-]+/gu, "");
+
 const unitFor = (method: Method) =>
   ({ Completion: "sessions", Quantity: "steps", Duration: "minutes", Consistency: "days" })[method];
-export function GoalsDialog({ close, initialGoal }: { close: () => void; initialGoal?: Goal }) {
+
+type CadenceDraft = {
+  amount: string;
+  oneTime: boolean;
+  effective: "current" | "next";
+};
+
+function initialDraft(goal: Goal | undefined, period: TargetPeriod, today: string): CadenceDraft {
+  if (!goal?.id) return { amount: "", oneTime: false, effective: "current" };
+  const upcoming = upcomingTargetFor(goal, period, today);
+  if (upcoming) {
+    return {
+      amount: String(upcoming.amount),
+      oneTime: upcoming.to === upcoming.from,
+      effective: "next",
+    };
+  }
+  const activeVersion = targetVersionFor(goal, period, today);
+  const currentTarget = targetFor(goal, period, today);
+  if (currentTarget !== undefined) {
+    return {
+      amount: String(currentTarget),
+      oneTime: Boolean(activeVersion && activeVersion.to === activeVersion.from),
+      effective: "next",
+    };
+  }
+  return { amount: "", oneTime: false, effective: "current" };
+}
+
+function sameDraft(a: CadenceDraft, b: CadenceDraft): boolean {
+  return a.amount.trim() === b.amount.trim() && a.oneTime === b.oneTime && a.effective === b.effective;
+}
+
+function buildPreview(
+  name: string,
+  category: string,
+  unit: string,
+  drafts: Record<TargetPeriod, CadenceDraft>,
+  existingActive: Record<TargetPeriod, boolean>,
+  isEditing: boolean,
+): string {
+  const parts: string[] = [];
+  for (const period of ["weekly", "monthly"] as const) {
+    const draft = drafts[period];
+    const num = Number(draft.amount);
+    if (!draft.amount.trim() || !Number.isFinite(num) || num <= 0) continue;
+    const isNext = isEditing && existingActive[period] && draft.effective === "next";
+    const cadence = draft.oneTime
+      ? period === "weekly"
+        ? isNext
+          ? "next week only"
+          : "this week only"
+        : isNext
+          ? "next month only"
+          : "this month only"
+      : period === "weekly"
+        ? "every week"
+        : "every month";
+    const unitLabel = num === 1 ? unit.trim().replace(/s$/, "") : unit.trim();
+    parts.push(`${num.toLocaleString()} ${unitLabel} ${cadence}`.trim());
+  }
+  const subject = name.trim();
+  const group = category.trim();
+  if (!parts.length) {
+    if (!isEditing) return "";
+    return `${subject || "Goal"}${group ? ` in ${group}` : ""} · No active target`;
+  }
+  return `${subject || "Goal"} ${parts.join(" and ")}${group ? ` in ${group}` : ""}`;
+}
+
+export function GoalsDialog({
+  close,
+  initialGoal,
+  initialCategoryId,
+}: {
+  close: () => void;
+  initialGoal?: Goal;
+  initialCategoryId?: string;
+}) {
   const [data, set] = useAtom(goalsAtom);
-  const [docs, setDocs] = useAtom(documentsAtom);
+  const setDocs = useSetAtom(documentsAtom);
+  const activityDocs = useAtomValue(completedActivityDocsAtom);
+  const historical = useAtomValue(historicalActivityAtom);
   const log = useSetAtom(promptAtom);
-  const [period, select] = useState<"weekly" | "monthly">("weekly");
-  const [editing, edit] = useState<Goal | undefined>(initialGoal);
-  const [category, group] = useState(() => data.categories.find((c) => c.id === initialGoal?.categoryId)?.name ?? "");
+  const today = dateKey(new Date());
+
+  const [period, select] = useState<TargetPeriod>("weekly");
+  const [creatingCategory, setCreatingCategory] = useState(false);
+  const [catName, setCatName] = useState("");
+  const [catAlias, setCatAlias] = useState("");
+
+  const [editing, edit] = useState<Goal | undefined>(() => {
+    if (initialGoal) return initialGoal;
+    if (initialCategoryId) {
+      return { name: "", id: "", categoryId: initialCategoryId, alias: "", unit: "steps", method: "Quantity" };
+    }
+    return undefined;
+  });
+  const [category, group] = useState(() => {
+    const cid = initialGoal?.categoryId ?? initialCategoryId;
+    return data.categories.find((c) => c.id === cid)?.name ?? "";
+  });
+  const [drafts, setDrafts] = useState<Record<TargetPeriod, CadenceDraft>>(() => ({
+    weekly: initialDraft(initialGoal, "weekly", today),
+    monthly: initialDraft(initialGoal, "monthly", today),
+  }));
+  const [baseDrafts, setBaseDrafts] = useState<Record<TargetPeriod, CadenceDraft>>(() => ({
+    weekly: initialDraft(initialGoal, "weekly", today),
+    monthly: initialDraft(initialGoal, "monthly", today),
+  }));
   const [error, report] = useState("");
   const [archived, toggle] = useState(false);
-  const begin = (goal?: Goal) => {
-    report("");
-    group(data.categories.find((c) => c.id === goal?.categoryId)?.name ?? "");
-    edit(goal ?? { name: "", id: "", categoryId: "", alias: "", unit: "steps", method: "Quantity" });
+
+  const reconcileTaggedDocs = () => {
+    setDocs((prev) =>
+      prev.map((d) => {
+        if (!d.content.includes("#")) return d;
+        const tasks = reconcile(d, d.content);
+        return JSON.stringify(tasks) === JSON.stringify(d.tasks) ? d : { ...d, tasks };
+      }),
+    );
   };
-  const save = (g: Goal) => {
+
+  const begin = (goal?: Goal, prefillCategoryId?: string) => {
+    report("");
+    setCreatingCategory(false);
+    const cid = goal?.categoryId ?? prefillCategoryId ?? "";
+    group(data.categories.find((c) => c.id === cid)?.name ?? "");
+    const nextEditing = goal ?? { name: "", id: "", categoryId: cid, alias: "", unit: "steps", method: "Quantity" };
+    const nextDrafts = {
+      weekly: initialDraft(goal, "weekly", today),
+      monthly: initialDraft(goal, "monthly", today),
+    };
+    setDrafts(nextDrafts);
+    setBaseDrafts(nextDrafts);
+    edit(nextEditing);
+  };
+
+  const beginCategory = () => {
+    report("");
+    edit(undefined);
+    setCatName("");
+    setCatAlias("");
+    setCreatingCategory(true);
+  };
+
+  const updateDraft = (key: TargetPeriod, patch: Partial<CadenceDraft>) => {
+    setDrafts((prev) => ({ ...prev, [key]: { ...prev[key], ...patch } }));
+  };
+
+  const saveCategory = () => {
+    const label = catName.trim();
+    const alias = catAlias || aliasOf(label);
+    if (!label || !alias) return report("Enter a category name and shortcut.");
+    if (data.categories.some((c) => c.name.toLowerCase() === label.toLowerCase())) {
+      return report("That category already exists.");
+    }
+    const taken = [...data.categories, ...data.goals].map((c) => c.alias);
+    if (taken.includes(alias)) return report("Use a unique shortcut for each category and goal.");
+    const nextCat = { id: crypto.randomUUID(), name: label, alias };
+    set({ ...data, categories: [...data.categories, nextCat] });
+    reconcileTaggedDocs();
+    setCreatingCategory(false);
+    report("");
+  };
+
+  const save = (g: Goal, overrideArchived?: boolean) => {
     const label = category.trim();
     const old = data.categories.find((c) => c.name.toLowerCase() === label.toLowerCase());
     const cat = old ?? { name: label, id: crypto.randomUUID(), alias: aliasOf(label) };
@@ -61,41 +224,133 @@ export function GoalsDialog({ close, initialGoal }: { close: () => void; initial
       return report("Enter a name, category, unit and shortcut.");
     if ((!old && taken.includes(cat.alias)) || taken.includes(alias) || alias === cat.alias)
       return report("Use different, unique shortcuts for categories and goals.");
-    if (!g.weekly && !g.monthly) return report("Set at least one weekly or monthly target.");
-    if (g.method === "Consistency" && ((g.weekly ?? 0) > 7 || (g.monthly ?? 0) > 31))
+
+    const parsed: Record<TargetPeriod, number | undefined> = {
+      weekly: drafts.weekly.amount.trim() ? Number(drafts.weekly.amount) : undefined,
+      monthly: drafts.monthly.amount.trim() ? Number(drafts.monthly.amount) : undefined,
+    };
+    for (const p of ["weekly", "monthly"] as const) {
+      const val = parsed[p];
+      if (val !== undefined && (!Number.isFinite(val) || val <= 0)) {
+        return report("Enter a positive target amount.");
+      }
+    }
+    if (!g.id && !parsed.weekly && !parsed.monthly) {
+      return report("Set at least one weekly or monthly target.");
+    }
+    if (g.method === "Consistency" && ((parsed.weekly ?? 0) > 7 || (parsed.monthly ?? 0) > 31)) {
       return report("Choose up to 7 days per week or 31 per month.");
-    const goal = {
+    }
+
+    let goal: Goal = {
       ...g,
       name: g.name.trim(),
       unit: g.unit.trim(),
       alias,
       categoryId: cat.id,
       id: g.id || crypto.randomUUID(),
+      ...(overrideArchived !== undefined ? { archived: overrideArchived } : {}),
     };
+
+    if (overrideArchived === undefined) {
+      for (const p of ["weekly", "monthly"] as const) {
+        if (!g.id) {
+          if (parsed[p] !== undefined) {
+            goal = applyTargetChange(goal, {
+              period: p,
+              amount: parsed[p],
+              oneTime: drafts[p].oneTime,
+              effective: "current",
+              today,
+            });
+          }
+        } else if (!sameDraft(drafts[p], baseDrafts[p])) {
+          const hadTarget = targetFor(g, p, today) !== undefined || upcomingTargetFor(g, p, today) !== undefined;
+          goal = applyTargetChange(goal, {
+            period: p,
+            amount: parsed[p],
+            oneTime: drafts[p].oneTime,
+            effective: hadTarget ? drafts[p].effective : "current",
+            today,
+          });
+        }
+      }
+    }
+
     set({
       ...data,
       categories: old ? data.categories : [...data.categories, cat],
       goals: g.id ? data.goals.map((item) => (item.id === g.id ? goal : item)) : [...data.goals, goal],
     });
-    if (!g.id)
-      setDocs((prev) =>
-        prev.map((d) => {
-          if (!d.content.includes("#")) return d;
-          const tasks = reconcile(d, d.content);
-          return JSON.stringify(tasks) === JSON.stringify(d.tasks) ? d : { ...d, tasks };
-        }),
-      );
-    select(goal[period] ? period : goal.weekly ? "weekly" : "monthly");
-    if (initialGoal) {
+    if (!g.id) reconcileTaggedDocs();
+
+    const activeWeekly = targetFor(goal, "weekly", today);
+    const activeMonthly = targetFor(goal, "monthly", today);
+    select(
+      (period === "weekly" ? activeWeekly : activeMonthly)
+        ? period
+        : activeWeekly
+          ? "weekly"
+          : activeMonthly
+            ? "monthly"
+            : period,
+    );
+    if (initialGoal || initialCategoryId) {
       close();
       return;
     }
     edit(undefined);
   };
+
   const visible = data.goals.filter((g) => !!g.archived === archived);
+  const existingActive: Record<TargetPeriod, boolean> = {
+    weekly: Boolean(editing?.id && (targetFor(editing, "weekly", today) !== undefined || upcomingTargetFor(editing, "weekly", today) !== undefined)),
+    monthly: Boolean(editing?.id && (targetFor(editing, "monthly", today) !== undefined || upcomingTargetFor(editing, "monthly", today) !== undefined)),
+  };
+  const preview = editing
+    ? buildPreview(editing.name, category, editing.unit, drafts, existingActive, Boolean(editing.id))
+    : "";
+
+  const sheetTitle = creatingCategory ? "New category" : editing ? (editing.id ? "Edit goal" : "New goal") : "Goals";
+
   return (
-    <Sheet title={editing ? (editing.id ? "Edit goal" : "New goal") : "Goals"} close={close}>
-      {editing ? (
+    <Sheet title={sheetTitle} close={close}>
+      {creatingCategory ? (
+        <form
+          className="goal-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            saveCategory();
+          }}
+        >
+          <label className="sp-field">
+            Name
+            <input
+              required
+              placeholder="Gym"
+              value={catName}
+              onChange={(e) => setCatName(e.target.value)}
+            />
+          </label>
+          <label className="sp-field">
+            Shortcut
+            <input
+              placeholder={"#" + (aliasOf(catName) || "gym")}
+              value={catAlias ? "#" + catAlias : ""}
+              onChange={(e) => setCatAlias(aliasOf(e.target.value))}
+            />
+          </label>
+          {error && <p role="alert">{error}</p>}
+          <div className="sp-actions">
+            <button type="button" onClick={() => setCreatingCategory(false)}>
+              Cancel
+            </button>
+            <button type="submit" className="sp-primary">
+              Save category
+            </button>
+          </div>
+        </form>
+      ) : editing ? (
         <form
           className="goal-form"
           onSubmit={(e) => {
@@ -163,20 +418,79 @@ export function GoalsDialog({ close, initialGoal }: { close: () => void; initial
               />
             </label>
           )}
-          {(["weekly", "monthly"] as const).map((key) => (
-            <label key={key} className="sp-field">
-              {key === "weekly" ? "Weekly" : "Monthly"}
-              <input
-                type="number"
-                min={editing.method === "Quantity" ? 0.0001 : 1}
-                step={editing.method === "Quantity" ? 0.0001 : 1}
-                placeholder="Optional"
-                value={editing[key] ?? ""}
-                onChange={(e) => edit({ ...editing, [key]: e.target.value ? Number(e.target.value) : undefined })}
-              />
-              {editing.unit}
-            </label>
-          ))}
+          {(["weekly", "monthly"] as const).map((key) => {
+            const draft = drafts[key];
+            const hasExisting = existingActive[key];
+            const dirty = !sameDraft(draft, baseDrafts[key]);
+            const isNext = Boolean(editing.id && hasExisting && draft.effective === "next");
+            const rangeDate = isNext ? nextPeriod(today, key) : today;
+            const upcoming = editing.id ? upcomingTargetFor(editing, key, today) : undefined;
+            return (
+              <div key={key} className="goal-cadence">
+                <label className="sp-field">
+                  <span>{key === "weekly" ? "Every week" : "Every month"}</span>
+                  <input
+                    type="number"
+                    aria-label={key === "weekly" ? "Every week (Weekly)" : "Every month (Monthly)"}
+                    min={editing.method === "Quantity" ? 0.0001 : 1}
+                    step={editing.method === "Quantity" ? 0.0001 : 1}
+                    placeholder="Optional"
+                    value={draft.amount}
+                    onChange={(e) => updateDraft(key, { amount: e.target.value })}
+                  />
+                  <span>{editing.unit}</span>
+                </label>
+                <div className="goal-cadence-meta">
+                  <small className="goal-range">{periodRangeLabel(rangeDate, key)}</small>
+                  {draft.amount.trim() !== "" && (
+                    <label className="goal-check">
+                      <input
+                        type="checkbox"
+                        checked={draft.oneTime}
+                        onChange={(e) => updateDraft(key, { oneTime: e.target.checked })}
+                      />
+                      {key === "weekly"
+                        ? isNext
+                          ? "Next week only"
+                          : "This week only"
+                        : isNext
+                          ? "Next month only"
+                          : "This month only"}
+                    </label>
+                  )}
+                </div>
+                {editing.id && hasExisting && dirty && (
+                  <fieldset
+                    className="goal-effective"
+                    aria-label={key === "weekly" ? "Weekly change timing" : "Monthly change timing"}
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={draft.effective === "next"}
+                      onClick={() => updateDraft(key, { effective: "next" })}
+                    >
+                      {key === "weekly" ? "Next week" : "Next month"}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={draft.effective === "current"}
+                      onClick={() => updateDraft(key, { effective: "current" })}
+                    >
+                      Apply to current period
+                    </button>
+                  </fieldset>
+                )}
+                {editing.id && upcoming && !dirty && (
+                  <small className="goal-upcoming">
+                    Scheduled {key === "weekly" ? "next week" : "next month"}: {upcoming.amount.toLocaleString()}{" "}
+                    {editing.unit}
+                    {upcoming.to === upcoming.from ? " (one period)" : ""}
+                  </small>
+                )}
+              </div>
+            );
+          })}
+          {preview && <p className="goal-preview">{preview}</p>}
           {error && <p role="alert">{error}</p>}
           {editing.id && data.entries.some((e) => e.goalId === editing.id) && (
             <details>
@@ -202,12 +516,18 @@ export function GoalsDialog({ close, initialGoal }: { close: () => void; initial
               <button
                 type="button"
                 className="mr-auto"
-                onClick={() => save({ ...editing, archived: !editing.archived })}
+                onClick={() => save(editing, !editing.archived)}
               >
                 {editing.archived ? "Restore" : "Archive"}
               </button>
             )}
-            <button type="button" onClick={() => edit(undefined)}>
+            <button
+              type="button"
+              onClick={() => {
+                if (initialGoal || initialCategoryId) close();
+                else edit(undefined);
+              }}
+            >
               Cancel
             </button>
             <button type="submit" className="sp-primary">
@@ -226,7 +546,7 @@ export function GoalsDialog({ close, initialGoal }: { close: () => void; initial
             </button>
           </div>
           <div className="sp-scroll">
-            {visible.length === 0 && (
+            {visible.length === 0 && (archived || data.categories.length === 0) && (
               <p>
                 Start with a goal like walking 35,000 steps a week. Type its shortcut on paper and indent tasks beneath
                 it.
@@ -234,15 +554,24 @@ export function GoalsDialog({ close, initialGoal }: { close: () => void; initial
             )}
             {data.categories.map((c) => {
               const goals = visible.filter((g) => g.categoryId === c.id);
-              if (!goals.length) return null;
+              if (!goals.length && archived) return null;
               return (
                 <section key={c.id}>
                   <h3>
                     {c.name} · #{c.alias}
                   </h3>
+                  {goals.length === 0 && (
+                    <div className="sp-row goal-empty-cat">
+                      <small>No goals yet</small>
+                      <button type="button" onClick={() => begin(undefined, c.id)}>
+                        Add goal
+                      </button>
+                    </div>
+                  )}
                   {goals.map((g) => {
-                    const amount = progress(g, data, docs, period),
-                      target = g[period];
+                    const amount = progress(g, data, activityDocs, period, new Date(), historical);
+                    const target = targetFor(g, period, today);
+                    const upcoming = upcomingTargetFor(g, period, today);
                     return (
                       <div className="sp-row" key={g.id}>
                         <button type="button" onClick={() => begin(g)}>
@@ -251,6 +580,10 @@ export function GoalsDialog({ close, initialGoal }: { close: () => void; initial
                             <small>
                               {amount.toLocaleString()}
                               {target ? " / " + target.toLocaleString() : ""} {g.unit}
+                              {!target ? " · No active target" : ""}
+                              {upcoming
+                                ? ` · Next ${period === "weekly" ? "week" : "month"}: ${upcoming.amount.toLocaleString()}`
+                                : ""}
                             </small>
                             {target && <progress aria-label={g.name} value={Math.min(amount, target)} max={target} />}
                           </span>
@@ -273,6 +606,9 @@ export function GoalsDialog({ close, initialGoal }: { close: () => void; initial
                 {archived ? "Active" : "Archived"}
               </button>
             )}
+            <button type="button" onClick={beginCategory}>
+              New category
+            </button>
             <button type="button" className="sp-primary" onClick={() => begin()}>
               <PlusIcon />
               New goal

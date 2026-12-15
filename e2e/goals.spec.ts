@@ -130,3 +130,32 @@ test("instant flush preserves activity and Undo restores the same identity", asy
   await p.keyboard.press("Control+z");
   await expect(p.locator(".cm-content")).toContainText("Lunch");
 });
+
+test("a standalone Gym category survives an expiring Walking target", async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 11, 14, 12));
+  await page.goto("/");
+  await page.locator(".cm-content").waitFor();
+  await goals(page);
+  await page.getByRole("button", { name: "New category" }).click();
+  await page.getByPlaceholder("Gym", { exact: true }).fill("Gym");
+  await page.getByRole("button", { name: "Save category" }).click();
+  await page.keyboard.press("Escape");
+  const open = async () => {
+    await page.getByRole("button", { name: "System", exact: true }).click();
+    await page.locator(".cosmos-menu-panel").getByText("Dashboard").click();
+    await page.locator(".dashboard nav").getByText("Gym").click();
+  };
+  await open();
+  await page.getByRole("button", { name: "Add goal", exact: true }).click();
+  await expect(page.getByPlaceholder("Gym", { exact: true })).toHaveValue("Gym");
+  await page.getByPlaceholder("Walking", { exact: true }).fill("Walking");
+  await page.getByLabel(/Monthly/).fill("35000");
+  await page.getByLabel("This month only").check();
+  await page.getByRole("button", { name: "Save goal" }).click();
+  const row = page.getByRole("button", { name: "Open Walking" });
+  await expect(row).toContainText("35,000 steps");
+  await page.clock.setFixedTime(new Date(2027, 0, 1, 12));
+  await page.reload();
+  await open();
+  await expect(row).toContainText("No current target");
+});

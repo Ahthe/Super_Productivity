@@ -1181,6 +1181,8 @@ export class SyncEngine {
         continue;
       }
 
+      // A pending goal edit will resolve against the server revision on push.
+      if (hasPending && change.entityType === "goal") continue;
       // Upsert change
       const payload = change.payload ?? {};
       if (hasPending && (change.entityType === "document" || change.entityType === "calendar_block")) {
@@ -1438,6 +1440,16 @@ export class SyncEngine {
           },
           { forceOverwriteIds: new Set([conflict.entityId, remoteDoc.id]) },
         );
+      } else if (conflict.entityType === "goal") {
+        const remote = stripRevision(conflict.remotePayload) as unknown as Goal;
+        await runWithoutSyncEcho(async () => {
+          const store = getDefaultStore();
+          const current = store.get(goalsAtom);
+          const goals = current.goals.map(g => g.id === remote.id ? remote : g);
+          if (!goals.some(g => g.id === remote.id)) goals.push(remote);
+          this.previousGoals = { ...current, goals };
+          store.set(goalsAtom, this.previousGoals);
+        });
       } else if (conflict.entityType === "calendar_block") {
         await applyRemoteCalendarBlock(conflict.entityId, stripRevision(conflict.remotePayload) as unknown as Block);
       }
@@ -1447,6 +1459,17 @@ export class SyncEngine {
     }
 
     if (resolution === "keep_local") {
+      if (conflict.entityType === "goal") {
+        const store = getDefaultStore();
+        const current = store.get(goalsAtom);
+        const local = conflict.localPayload as unknown as Goal;
+        const goals = current.goals.map(g => g.id === local.id ? local : g);
+        if (!goals.some(g => g.id === local.id)) goals.push(local);
+        await runWithoutSyncEcho(async () => {
+          this.previousGoals = { ...current, goals };
+          store.set(goalsAtom, this.previousGoals);
+        });
+      }
       await this.syncStore.removeOperationsForEntity(key);
       await acknowledgeDirtySyncMarkers([{ key }], this.workspaceId);
       await this.syncStore.setRevision(key, conflict.remoteRevision);

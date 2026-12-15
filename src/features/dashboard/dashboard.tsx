@@ -1,3 +1,5 @@
+import { CategoryGoals } from "./category-goals";
+import { targetFor } from "../goals/targets";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { ArrowLeftIcon, SlidersHorizontalIcon } from "@phosphor-icons/react";
@@ -19,10 +21,31 @@ export default function Dashboard({ close }: { close: () => void }) {
   const prompt = useSetAtom(promptAtom);
   const { isDarkMode } = useTheme();
   const [category, setCategory] = useState("");
-  const [choices, choose] = useState<Record<string, string>>({});
+  const [focusId, choose] = useState("");
+  const returnTo = useRef<{ scroll: number; id: string } | null>(null);
+  const focusGoal = (id: string) => {
+    returnTo.current = { scroll: root.current?.scrollTop ?? 0, id };
+    choose(id);
+    requestAnimationFrame(() => {
+      root.current?.scrollTo(0, 0);
+      root.current?.querySelector<HTMLButtonElement>(".dash-selection button")?.focus({ preventScroll: true });
+    });
+  };
+  const backToCategory = () => {
+    choose("");
+    const previous = returnTo.current;
+    if (!previous) return;
+    requestAnimationFrame(() => {
+      const dialog = root.current;
+      if (!dialog) return;
+      dialog.scrollTop = previous.scroll;
+      const row = dialog.querySelector<HTMLButtonElement>(`[data-goal-row="${CSS.escape(previous.id)}"]`);
+      (row ?? dialog.querySelector<HTMLButtonElement>(".category-more"))?.focus({ preventScroll: true });
+    });
+  };
   const [period, setPeriod] = useState<Period>("weekly");
   const [detail, inspect] = useState("");
-  const [manage, setManage] = useState<boolean | "selected">(false);
+  const [manage, setManage] = useState<boolean | "selected" | "new">(false);
   const [picker, pick] = useState(false);
   const [today, setToday] = useState(() => dateKey(new Date()));
   useEffect(() => {
@@ -41,14 +64,21 @@ export default function Dashboard({ close }: { close: () => void }) {
   const active = tabs.find((t) => t.id === category) ?? tabs[0];
   const goals = data.goals.filter((g) => !g.archived);
   const available = goals.filter((g) => g.categoryId === active.id);
-  const goal = available.find((g) => g.id === choices[category]) ?? available[0];
-  const selected: Period = goal?.[period] ? period : goal?.weekly ? "weekly" : goal?.monthly ? "monthly" : "weekly";
+  const goal = available.find((g) => g.id === focusId);
+  const weekly = goal && targetFor(goal, "weekly", today);
+  const monthly = goal && targetFor(goal, "monthly", today);
+  const selected = weekly && monthly ? period : monthly ? "monthly" : weekly ? "weekly" : goal?.monthly ? "monthly" : "weekly";
+  const logChoices = active.id ? available : goals;
+  useEffect(() => {
+    if (!goal && focusId) choose("");
+  }, [goal, focusId]);
   const activeCategoryId = active.id;
   const stats = useMemo(
     () => activity(data, docs, today, activeCategoryId, goal, selected, historical),
     [data, docs, today, activeCategoryId, goal, selected, historical],
   );
   const change = (id: string) => {
+    choose("");
     setCategory(id);
     inspect("");
   };
@@ -66,7 +96,7 @@ export default function Dashboard({ close }: { close: () => void }) {
         return;
       const index = Number(e.key);
       const id = index === 0 ? "" : data.categories[index - 1]?.id;
-      if (id !== undefined) setCategory(id);
+      if (id !== undefined) { choose(""); setCategory(id); }
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
@@ -84,8 +114,9 @@ export default function Dashboard({ close }: { close: () => void }) {
   }, [category]);
   const log = () => {
     if (goal) prompt({ goalId: goal.id });
-    else if (!category && goals.length) pick(true);
-    else setManage(true);
+    else if (active.id && available.length === 1) prompt({ goalId: available[0].id });
+    else if (logChoices.length) pick(true);
+    else setManage(active.id ? "new" : true);
   };
   return (
     <dialog
@@ -93,12 +124,16 @@ export default function Dashboard({ close }: { close: () => void }) {
       className="dashboard"
       aria-label="Dashboard"
       onCancel={(e) => {
-        if (e.target === root.current) close();
+        if (e.target !== root.current) return;
+        if (goal) {
+          e.preventDefault();
+          backToCategory();
+        } else close();
       }}
     >
       <main>
         <header>
-          <button type="button" aria-label="Back to paper" onClick={close}>
+          <button type="button" aria-label={goal ? "Back to category" : "Back to paper"} onClick={() => goal ? backToCategory() : close()}>
             <ArrowLeftIcon />
           </button>
           <h1>Dashboard</h1>
@@ -117,22 +152,9 @@ export default function Dashboard({ close }: { close: () => void }) {
         </nav>
         {goal && (
           <div className="dash-selection">
-            {available.length > 1 ? (
-              <select
-                aria-label="Goal"
-                value={goal.id}
-                onChange={(e) => choose({ ...choices, [category]: e.target.value })}
-              >
-                {available.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.name}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <strong>{goal.name}</strong>
-            )}
-            {goal.weekly && goal.monthly && (
+            <button type="button" onClick={backToCategory}>All {active.name}</button>
+            <strong>{goal.name}</strong>
+            {!!weekly && !!monthly && (
               <div>
                 {(["weekly", "monthly"] as const).map((p) => (
                   <button type="button" key={p} aria-pressed={p === selected} onClick={() => setPeriod(p)}>
@@ -141,8 +163,8 @@ export default function Dashboard({ close }: { close: () => void }) {
                 ))}
               </div>
             )}
-            <small title="Calculated using the current target">
-              {stats.goalRun.best
+            <small>
+              {!stats.target ? "No active target" : stats.goalRun.best
                 ? stats.goalRun.current +
                   "-" +
                   (selected === "weekly" ? "week" : "month") +
@@ -157,16 +179,19 @@ export default function Dashboard({ close }: { close: () => void }) {
           theme={isDarkMode ? "dark" : "light"}
           scope={active.id ? active.name : "All activity"}
           onLog={log}
-          canLog={!!goal || (!category && !!goals.length)}
+          canLog={!!logChoices.length}
+          categoryPanel={active.id && !goal ? (
+            <CategoryGoals categoryId={active.id} today={today} select={focusGoal} add={() => setManage("new")} />
+          ) : undefined}
           manage={() => setManage(goal ? "selected" : true)}
           inspect={inspect}
         />
       </main>
-      {manage && <GoalsDialog initialGoal={manage === "selected" ? goal : undefined} close={() => setManage(false)} />}
+      {manage && <GoalsDialog initialCategoryId={manage === "new" ? active.id : undefined} initialGoal={manage === "selected" ? goal : undefined} close={() => setManage(false)} />}
       {picker && (
         <Sheet title="Log progress" close={() => pick(false)}>
           <div className="sp-scroll">
-            {goals.map((g) => (
+            {logChoices.map((g) => (
               <div key={g.id} className="sp-row">
                 <button
                   type="button"

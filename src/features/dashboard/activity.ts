@@ -1,3 +1,4 @@
+import { targetFor } from "../goals/targets";
 import { scoped } from "../../features/sync/scope";
 import type { Document } from "../../utils/atoms/multi-document";
 import type { DurableCompletionRecord } from "../goals/historical-activity";
@@ -29,6 +30,7 @@ export function activity(
   const dates = new Set<string>();
   const amounts = new Map<string, Day>();
   const goals = new Map(data.goals.map((g) => [g.id, g]));
+  const counted = new Set<string>();
   const track = (
     date: string,
     category: string | undefined,
@@ -43,6 +45,10 @@ export function activity(
     dates.add(date);
     if (goal && goal.id !== metric) return;
     if (goal && !entryId && (goal.method === "Duration" || goal.method === "Quantity")) return;
+    if (taskId && (!goal || goal.method === "Completion" || goal.method === "Consistency")) {
+      if (counted.has(taskId)) return;
+      counted.add(taskId);
+    }
     const day = amounts.get(date) ?? { date, value: 0, details: [] as Detail[] };
     const value = goal && ["Quantity", "Duration"].includes(goal.method) ? amount : 1;
     day.value = goal?.method === "Consistency" ? 1 : round(day.value + value);
@@ -56,16 +62,19 @@ export function activity(
     for (const [id, task] of Object.entries(doc.completed ?? {})) {
       if (seenTaskIds.has(id)) continue;
       seenTaskIds.add(id);
-      track(task.date, task.categoryId, task.goalId, task.title, 1, undefined, id);
+      track(task.date, task.categoryId ?? goals.get(task.goalId ?? "")?.categoryId, task.goalId, task.title, 1, undefined, id);
     }
   }
   for (const rec of historical) {
     if (seenTaskIds.has(rec.id)) continue;
     seenTaskIds.add(rec.id);
     const linkedGoal = rec.goalId ? goals.get(rec.goalId) : undefined;
-    track(rec.date, rec.categoryId, rec.goalId, linkedGoal ? linkedGoal.name : "Completed task", 1, undefined, rec.id);
+    track(rec.date, rec.categoryId ?? linkedGoal?.categoryId, rec.goalId, linkedGoal ? linkedGoal.name : "Completed task", 1, undefined, rec.id);
   }
+  const seenEntries = new Set<string>();
   for (const entry of data.entries) {
+    if (seenEntries.has(entry.id)) continue;
+    seenEntries.add(entry.id);
     const g = goals.get(entry.goalId);
     if (g)
       track(
@@ -75,6 +84,7 @@ export function activity(
         goal ? g.name : `${g.name} · ${fmt(entry.amount)} ${g.unit}`,
         entry.amount,
         entry.id,
+        entry.taskId,
       );
   }
   const day = (date: string): Day => amounts.get(date) ?? { date, value: 0, details: [] };
@@ -86,7 +96,7 @@ export function activity(
     totals.set(key, round((totals.get(key) ?? 0) + row.value));
   }
   const current = start(today, period);
-  const target = goal?.[period] ?? 7;
+  const target = goal ? (targetFor(goal, period, today) ?? 0) : 7;
   const total = goal ? (totals.get(current) ?? 0) : week.filter((d) => d.value > 0).length;
   const remaining = round(Math.max(0, target - total));
   const now = asDay(today);
@@ -94,7 +104,7 @@ export function activity(
     period === "weekly"
       ? 7 - ((now.getDay() + 6) % 7)
       : new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate() - now.getDate() + 1;
-  const achieved = [...totals].filter(([, n]) => n >= target).map(([key]) => key);
+  const achieved = [...totals].filter(([key, n]) => n >= (goal ? (targetFor(goal, period, key) ?? Infinity) : target)).map(([key]) => key);
   const goalRun = runs(achieved, today, period === "weekly" ? "week" : "month");
   const unit = goal?.unit ?? "activities";
   const format = (amount: number) =>
