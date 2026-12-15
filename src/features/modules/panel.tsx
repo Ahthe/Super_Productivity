@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { useAtomValue, useSetAtom } from "jotai";
 import { LazyMotion, domAnimation } from "motion/react";
 import { CaretDownIcon, CaretRightIcon, PushPinIcon, XIcon } from "@phosphor-icons/react";
-import { completedActivityDocsAtom, documentsAtom } from "../../utils/atoms/multi-document";
+import { completedActivityDocsAtom, scheduledTaskDocsAtom } from "../../utils/atoms/multi-document";
 import { historicalActivityAtom } from "../goals/historical-activity";
 import { useTheme } from "../../utils/hooks/use-theme";
 import { goalsAtom, promptAtom } from "../goals/model";
@@ -19,7 +19,7 @@ import { scheduledBlocks } from "../calendar/schedule";
 import "../dashboard/dashboard.css";
 
 function Agenda({ item, date, page }: { item: Module; date: string; page?: string }) {
-  const docs = useAtomValue(documentsAtom);
+  const docs = useAtomValue(scheduledTaskDocsAtom);
   const [blocks, set] = useState<Block[]>();
   const [failed, fail] = useState(false);
   useEffect(() => {

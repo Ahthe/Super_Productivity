@@ -12,10 +12,13 @@ export const CURSOR_MOTION_OPTIONS: readonly { value: CursorMotion; label: strin
 
 const STORAGE_KEY = "sp:cursor-motion";
 
+/**
+ * Default new installations to Ninja on both supported desktop and mobile devices,
+ * falling back to Classic only when prefers-reduced-motion is active.
+ */
 function defaultCursorMotion(): CursorMotion {
   if (typeof window === "undefined") return "ninja";
   if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return "classic";
-  if (window.matchMedia?.("(pointer: coarse)").matches) return "smooth";
   return "ninja";
 }
 

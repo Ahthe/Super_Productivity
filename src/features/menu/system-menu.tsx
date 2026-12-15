@@ -263,6 +263,93 @@ const CursorColorControl = ({
   </span>
 );
 
+const CursorMotionPreview = ({
+  motion,
+  color,
+}: {
+  motion: CursorMotion;
+  color: string;
+}) => {
+  const caretRef = useRef<HTMLSpanElement>(null);
+  const streakRef = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    const caret = caretRef.current;
+    const streak = streakRef.current;
+    if (!caret || !streak) return;
+    const reduced =
+      typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+    const effective = reduced ? "classic" : motion;
+    const stops = [8, 62, 118, 62, 148];
+    let idx = 0;
+    let timer: number | null = null;
+
+    const step = () => {
+      const from = stops[idx];
+      idx++;
+      if (idx >= stops.length) return;
+      const to = stops[idx];
+      caret.style.transform = `translate3d(${to}px, 0, 0)`;
+      if (effective === "smooth" && typeof caret.animate === "function") {
+        caret.animate(
+          [{ transform: `translate3d(${from}px, 0, 0)` }, { transform: `translate3d(${to}px, 0, 0)` }],
+          { duration: 68, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+        );
+      } else if (effective === "ninja" && typeof caret.animate === "function") {
+        const dx = to - from;
+        const angle = dx >= 0 ? 180 : 0;
+        const len = Math.abs(dx);
+        caret.animate(
+          [
+            { transform: `translate3d(${from}px, 0, 0) scaleX(1)` },
+            { transform: `translate3d(${from + dx * 0.55}px, 0, 0) scaleX(2.1)`, offset: 0.35 },
+            { transform: `translate3d(${to}px, 0, 0) scaleX(1)` },
+          ],
+          { duration: 75, easing: "cubic-bezier(0.34, 1.26, 0.84, 1)" },
+        );
+        streak.style.width = `${len}px`;
+        streak.animate(
+          [
+            { transform: `translate3d(${from + dx * 0.45}px, 0, 0) rotate(${angle}deg) scaleX(0.75)`, opacity: 0.62 },
+            { transform: `translate3d(${to}px, 0, 0) rotate(${angle}deg) scaleX(0.08)`, opacity: 0 },
+          ],
+          { duration: 75, easing: "cubic-bezier(0.34, 1.26, 0.84, 1)" },
+        );
+      }
+      timer = window.setTimeout(step, 260);
+    };
+
+    caret.style.transform = `translate3d(${stops[0]}px, 0, 0)`;
+    timer = window.setTimeout(step, 120);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [motion]);
+
+  return (
+    <div
+      aria-hidden="true"
+      data-cursor-preview={motion}
+      className="relative mx-2.5 mt-0.5 mb-1.5 flex h-7 items-center overflow-hidden rounded-[6px] border border-[var(--sp-border)] bg-[var(--sp-paper)] px-2 font-mono text-[11px] text-[var(--sp-text-muted)]"
+    >
+      <span className="tracking-wide opacity-65 select-none">write · glide · focus</span>
+      <span
+        ref={streakRef}
+        className="pointer-events-none absolute top-1.5 left-0 h-4 rounded-[2px] opacity-0"
+        style={{
+          transformOrigin: "0px 50%",
+          background: `linear-gradient(to right, ${color}, transparent)`,
+        }}
+      />
+      <span
+        ref={caretRef}
+        className="pointer-events-none absolute top-1.5 left-0 h-4 w-[2px] rounded-[1px]"
+        style={{ backgroundColor: color }}
+      />
+    </div>
+  );
+};
+
 export const SystemMenu = ({
   onPage,
   onOpenHistoryModal,
@@ -708,6 +795,10 @@ export const SystemMenu = ({
                     variant="text"
                   />
                 </StaticMenuRow>
+                <CursorMotionPreview
+                  motion={cursorMotion}
+                  color={isDarkMode ? CURSOR_COLORS[cursorColor].valueDark : CURSOR_COLORS[cursorColor].valueLight}
+                />
                 {cursorMotionControl}
               </>
             )}

@@ -27,6 +27,7 @@ type ChangeRow = {
  */
 function createMockSupabaseServer() {
   let seq = 0;
+  let transientFailuresRemaining = 0;
   const usersByEmail = new Map<string, { id: string; email: string; password: string }>();
   const tokens = new Map<string, { userId: string; email: string }>();
   const revokedTokens = new Set<string>();
@@ -36,13 +37,15 @@ function createMockSupabaseServer() {
       entities: Map<string, StoredEntity>;
       ops: Map<string, Record<string, unknown>>;
       changes: ChangeRow[];
+      bootstrapCalls: number;
+      pullCalls: number;
     }
   >();
 
   const bucket = (ownerId: string) => {
     let b = dataByOwner.get(ownerId);
     if (!b) {
-      b = { entities: new Map(), ops: new Map(), changes: [] };
+      b = { entities: new Map(), ops: new Map(), changes: [], bootstrapCalls: 0, pullCalls: 0 };
       dataByOwner.set(ownerId, b);
     }
     return b;
@@ -184,10 +187,16 @@ function createMockSupabaseServer() {
         send(res, 401, { code: "42501", message: "JWT expired" });
         return;
       }
+      if (transientFailuresRemaining > 0) {
+        transientFailuresRemaining--;
+        send(res, 503, { message: "Temporary service unavailable" });
+        return;
+      }
       const body = await readJson(req);
       const b = bucket(auth.userId);
 
       if (url.pathname === "/rest/v1/rpc/sync_bootstrap") {
+        b.bootstrapCalls++;
         const docs: Record<string, unknown>[] = [];
         const cats: Record<string, unknown>[] = [];
         const goals: Record<string, unknown>[] = [];
@@ -239,6 +248,7 @@ function createMockSupabaseServer() {
       }
 
       if (url.pathname === "/rest/v1/rpc/sync_pull_changes") {
+        b.pullCalls++;
         const afterSeq = Number(body.p_after_seq ?? 0);
         const limit = Number(body.p_limit ?? 100);
         const filtered = b.changes.filter((c) => c.seq > afterSeq);
@@ -357,6 +367,15 @@ function createMockSupabaseServer() {
         }
       }
     },
+    failNextRpcs(count: number) {
+      transientFailuresRemaining = count;
+    },
+    getMetrics(email: string) {
+      const user = usersByEmail.get(email.toLowerCase());
+      if (!user) return { bootstrapCalls: 0, pullCalls: 0 };
+      const b = dataByOwner.get(user.id);
+      return { bootstrapCalls: b?.bootstrapCalls ?? 0, pullCalls: b?.pullCalls ?? 0 };
+    },
     async stop(): Promise<void> {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
@@ -379,6 +398,11 @@ async function openAccountMenu(page: Page) {
   await page.getByText("Account & sync", { exact: true }).click();
 }
 
+async function closeSystemMenu(page: Page) {
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+}
+
 async function signUpViaDialog(page: Page, email: string, password: string) {
   await openAccountMenu(page);
   await page.locator(".cosmos-menu-panel").getByRole("button", { name: "Create account" }).click();
@@ -391,9 +415,9 @@ async function signUpViaDialog(page: Page, email: string, password: string) {
   return dialog;
 }
 
-async function signInViaDialog(page: Page, email: string, password: string, buttonName: "Sign in" | "Sign in again" = "Sign in") {
+async function signInViaDialog(page: Page, email: string, password: string) {
   await openAccountMenu(page);
-  await page.locator(".cosmos-menu-panel").getByRole("button", { name: buttonName }).click();
+  await page.locator(".cosmos-menu-panel").getByRole("button", { name: "Sign in" }).click();
   const dialog = page.locator("dialog.sp-auth-dialog");
   await dialog.waitFor({ state: "visible" });
   await dialog.getByLabel("Email").fill(email);
@@ -402,14 +426,13 @@ async function signInViaDialog(page: Page, email: string, password: string, butt
   return dialog;
 }
 
-test.describe("Phase 6 Supabase auth and cross-device sync", () => {
+test.describe("Phase 6.6 Invisible Synchronization & Account Simplicity", () => {
   test("missing Supabase env keeps guest mode and clean homepage working", async ({ page }) => {
     await page.addInitScript(() => {
       (window as unknown as { __SP_DEV_SUPABASE__?: unknown }).__SP_DEV_SUPABASE__ = null;
     });
     await page.goto("/");
     await page.locator(".cm-content").waitFor();
-    // Resting page stays clean: no login screen or account avatar on writing surface
     await expect(page.getByRole("button", { name: "Sign in" })).toHaveCount(0);
     await page.keyboard.insertText("Quiet guest note");
     await expect(page.locator(".cm-content")).toContainText("Quiet guest note");
@@ -420,7 +443,7 @@ test.describe("Phase 6 Supabase auth and cross-device sync", () => {
     await expect(page.getByRole("button", { name: "Export backup" })).toBeVisible();
   });
 
-  test("laptop to phone sync while laptop is off, goal streaks, calendar links, and two-way sync", async ({
+  test("TEST 01/02/10/14/15/16/17: automatic live laptop<->phone sync without Sync now, empty-guest auto-entry, goals & calendar links", async ({
     browser,
   }) => {
     const mockServer = createMockSupabaseServer();
@@ -459,67 +482,105 @@ test.describe("Phase 6 Supabase auth and cross-device sync", () => {
       await laptop.keyboard.insertText("#gym\n  #walking\n    - [ ] Morning walk @6am - @7am");
       await expect(laptop.locator(".sp-paper-time")).toHaveText("6:00–7:00 AM");
 
-      // 2. Sign up on laptop and verify Phase 6D migration preview & explicit choice
+      // 2. Sign up on laptop -> verify simplified Phase 6.6D import choice
       const laptopAuth = await signUpViaDialog(laptop, "owner@example.com", "password123");
+      await expect(laptopAuth.getByText("Bring your notes into this account?")).toBeVisible();
+      await expect(laptopAuth.getByRole("button", { name: "Bring my notes" })).toBeVisible();
+      await expect(laptopAuth.getByRole("button", { name: "Keep separate" })).toBeVisible();
 
-      await expect(laptopAuth.getByText("Choose workspace")).toBeVisible();
-      await expect(laptopAuth.getByText(/1 active page.*1 goal.*1 block/)).toBeVisible();
-      await expect(laptopAuth.getByRole("button", { name: "Import my existing local workspace" })).toBeVisible();
-      await expect(laptopAuth.getByRole("button", { name: "Open my cloud workspace" })).toBeVisible();
-      await expect(laptopAuth.getByRole("button", { name: "Continue locally" })).toBeVisible();
-
-      // Import local workspace into account and wait for initial sync
       await Promise.all([
         laptop.waitForEvent("load"),
-        laptopAuth.getByRole("button", { name: "Import my existing local workspace" }).click(),
+        laptopAuth.getByRole("button", { name: "Bring my notes" }).click(),
       ]);
+
+      // 3. Verify simplified signed-in Account UI: NO permanent Sync now button, automatic Synced status!
       await openAccountMenu(laptop);
       await expect(laptop.getByText("owner@example.com")).toBeVisible();
-      await laptop.getByRole("button", { name: "Sync now" }).click();
-      await expect(laptop.getByText(/Last sync · Just now/)).toBeVisible();
+      await expect(laptop.locator(".cosmos-menu-panel").getByRole("button", { name: "Sync now" })).toHaveCount(0);
+      await expect(laptop.locator(".cosmos-menu-panel").getByText("Synced", { exact: true })).toBeVisible({
+        timeout: 12000,
+      });
+      await expect(laptop.locator(".cosmos-menu-panel").getByRole("button", { name: "Export backup" })).toBeVisible();
+      await expect(laptop.locator(".cosmos-menu-panel").getByRole("button", { name: "Sign out" })).toBeVisible();
+      await closeSystemMenu(laptop);
 
-      // 3. Turn Laptop OFF completely before Phone connects!
+      // 4. Turn Laptop OFF completely before Phone connects!
       await laptopCtx.close();
 
-      // 4. Open separate Phone context (390x844) while Laptop is off
+      // 5. Open Phone context (empty guest workspace) -> signing in auto-enters cloud workspace WITHOUT an import modal!
       const phoneCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
       await configureSupabaseContext(phoneCtx, serverUrl);
       const phone = await phoneCtx.newPage();
 
       await phone.goto("/");
-      const phoneAuth = await signInViaDialog(phone, "owner@example.com", "password123");
-
       await Promise.all([
         phone.waitForEvent("load"),
-        phoneAuth.getByRole("button", { name: "Open my cloud workspace" }).click(),
+        signInViaDialog(phone, "owner@example.com", "password123"),
       ]);
 
-      // Verify Phone retrieved Laptop's page, time block label, and goal progress while Laptop is off!
-      await expect(phone.locator(".cm-content")).toContainText("Morning walk");
+      // Verify Phone retrieved Laptop's page, time block label, and goal progress while Laptop is off
+      await expect(phone.locator(".cm-content")).toContainText("Morning walk", { timeout: 12000 });
       await expect(phone.locator(".sp-paper-time")).toHaveText("6:00–7:00 AM");
       await phone.getByRole("button", { name: "System", exact: true }).first().click();
       await phone.getByRole("button", { name: "Goals", exact: true }).click();
       await expect(phone.getByText(/4,500 \/ 35,000 steps/)).toBeVisible();
       await phone.getByRole("button", { name: "Close" }).click();
 
-      // 5. Phone edits paper and syncs -> Laptop turns back on and receives Phone's change!
-      await phone.locator(".cm-content").click();
-      await phone.keyboard.press("End");
-      await phone.keyboard.insertText("\n- [ ] Evening stretch from phone");
-      await openAccountMenu(phone);
-      await phone.getByRole("button", { name: "Sync now" }).click();
-      await expect(phone.getByText(/Last sync · Just now/)).toBeVisible();
-
+      // 6. Open Laptop2 alongside Phone (both open on the same page simultaneously)
       const laptop2Ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       await configureSupabaseContext(laptop2Ctx, serverUrl);
       const laptop2 = await laptop2Ctx.newPage();
       await laptop2.goto("/");
-      const laptop2Auth = await signInViaDialog(laptop2, "owner@example.com", "password123");
       await Promise.all([
         laptop2.waitForEvent("load"),
-        laptop2Auth.getByRole("button", { name: "Open my cloud workspace" }).click(),
+        signInViaDialog(laptop2, "owner@example.com", "password123"),
       ]);
-      await expect(laptop2.locator(".cm-content")).toContainText("Evening stretch from phone");
+      await expect(laptop2.locator(".cm-content")).toContainText("Morning walk", { timeout: 12000 });
+
+      // TEST 01 & TEST 10 (Laptop -> Phone LIVE update without reload or Sync now, via fallback sync!)
+      await laptop2.locator(".cm-content").click();
+      await laptop2.keyboard.press("Control+End");
+      await laptop2.keyboard.insertText("\n- [ ] Walk 5,000 steps from laptop");
+      await expect(phone.locator(".cm-content")).toContainText("Walk 5,000 steps from laptop", { timeout: 12000 });
+
+      // TEST 02 (Phone -> Laptop LIVE update without reload or Sync now!)
+      await phone.locator(".cm-content").click();
+      await phone.keyboard.press("Control+End");
+      await phone.keyboard.insertText("\n- [ ] Evening stretch from phone");
+      await expect(laptop2.locator(".cm-content")).toContainText("Evening stretch from phone", { timeout: 12000 });
+
+      // TEST 15 (Task completion syncs automatically across devices; dismiss Quantity goal log dialog if opened)
+      await laptop2.locator(".cm-line .cursor-pointer").first().click();
+      const logDialog = laptop2.getByRole("dialog", { name: /Log Walking/i });
+      if (await logDialog.isVisible().catch(() => false)) {
+        await laptop2.keyboard.press("Escape");
+        await expect(logDialog).toHaveCount(0);
+      }
+      await expect(phone.locator(".cm-content")).toContainText("[x] Morning walk", { timeout: 12000 });
+
+      // TEST 14 (Page creation syncs automatically to Phone without forcing Phone to switch away!)
+      await laptop2.getByRole("button", { name: "System" }).click();
+      await laptop2.getByRole("button", { name: "New page" }).click();
+      await laptop2.getByRole("button", { name: "Regular page" }).click();
+      await laptop2.getByLabel("Page name").fill("ProjectRoadmap");
+      await laptop2.getByRole("button", { name: "Create page" }).click();
+      await laptop2.locator(".cm-content").click();
+      await laptop2.keyboard.insertText("Milestone alpha");
+
+      // Phone stays on its own page (device-local navigation!), while Browse pages shows ProjectRoadmap
+      await expect(phone.locator(".cm-content")).toContainText("Evening stretch from phone");
+      await expect
+        .poll(
+          async () => {
+            await phone.getByRole("button", { name: "System", exact: true }).first().click();
+            await phone.getByRole("button", { name: "Browse pages", exact: true }).click();
+            const found = await phone.getByRole("dialog", { name: "Pages" }).getByText("ProjectRoadmap").isVisible();
+            await phone.keyboard.press("Escape");
+            return found;
+          },
+          { timeout: 14000, intervals: [1500] },
+        )
+        .toBe(true);
 
       await phoneCtx.close();
       await laptop2Ctx.close();
@@ -528,7 +589,7 @@ test.describe("Phase 6 Supabase auth and cross-device sync", () => {
     }
   });
 
-  test("offline edits survive refresh, pending edits survive expired session, and conflicts preserve both versions", async ({
+  test("TEST 04/06/08: offline survival across reload and automatic non-overlapping 3-way merge without conflict modals", async ({
     browser,
   }) => {
     const mockServer = createMockSupabaseServer();
@@ -543,97 +604,57 @@ test.describe("Phase 6 Supabase auth and cross-device sync", () => {
     const phone = await phoneCtx.newPage();
 
     try {
-      // Sign up Laptop & push initial version
       await laptop.goto("/");
       await laptop.locator(".cm-content").waitFor();
-      await laptop.keyboard.insertText("Shared base line");
-      const laptopAuth = await signUpViaDialog(laptop, "sync@example.com", "password123");
+      await laptop.keyboard.insertText("- Buy milk\n- Read book");
+      const laptopAuth = await signUpViaDialog(laptop, "merge@example.com", "password123");
       await Promise.all([
         laptop.waitForEvent("load"),
-        laptopAuth.getByRole("button", { name: "Import my existing local workspace" }).click(),
+        laptopAuth.getByRole("button", { name: "Bring my notes" }).click(),
       ]);
-      await openAccountMenu(laptop);
-      await laptop.getByRole("button", { name: "Sync now" }).click();
-      await expect(laptop.getByText(/Last sync · Just now/)).toBeVisible();
-      await laptop.keyboard.press("Escape");
-      await laptop.keyboard.press("Escape");
 
-      // Sign in Phone and retrieve base line
       await phone.goto("/");
-      const phoneAuth = await signInViaDialog(phone, "sync@example.com", "password123");
       await Promise.all([
         phone.waitForEvent("load"),
-        phoneAuth.getByRole("button", { name: "Open my cloud workspace" }).click(),
+        signInViaDialog(phone, "merge@example.com", "password123"),
       ]);
-      await expect(phone.locator(".cm-content")).toContainText("Shared base line");
+      await expect(phone.locator(".cm-content")).toContainText("- Read book", { timeout: 12000 });
 
-      // Offline edit on Laptop: verify Offline state, then verify edits & outbox survive full reload with backend unreachable!
+      // Disconnect Laptop, append line 3 offline, verify calm offline state & reload durability
       await laptopCtx.route(`${serverUrl}/**`, (route) => route.abort("internetdisconnected"));
       await laptopCtx.setOffline(true);
-      await laptop.locator(".cm-content").click();
-      await laptop.keyboard.press("End");
-      await laptop.keyboard.insertText("\nLaptop offline paragraph");
-      await expect(laptop.locator(".cm-content")).toContainText("Laptop offline paragraph");
-      await openAccountMenu(laptop);
-      await expect(laptop.getByText("Saved on this device")).toBeVisible();
-      await expect(laptop.getByText(/Offline · Writing continues locally/i)).toBeVisible();
 
-      // Re-enable localhost dev-server asset loading while keeping Supabase completely unreachable across reload
+      await laptop.locator(".cm-content").click();
+      await laptop.keyboard.press("Control+End");
+      await laptop.keyboard.insertText("\n- Go to gym");
+      await expect(laptop.locator(".cm-content")).toContainText("- Go to gym");
+
+      await openAccountMenu(laptop);
+      await expect(laptop.locator(".cosmos-menu-panel").getByText("Saved on this device")).toBeVisible();
+      await closeSystemMenu(laptop);
+
       await laptopCtx.setOffline(false);
       await laptop.reload();
-      await expect(laptop.locator(".cm-content")).toContainText("Laptop offline paragraph");
+      await expect(laptop.locator(".cm-content")).toContainText("- Go to gym");
 
-      // Meanwhile Phone edits and pushes rev 2 while Laptop is disconnected from Supabase
+      // Meanwhile Phone edits line 2 while online
       await phone.locator(".cm-content").click();
-      await phone.keyboard.press("End");
-      await phone.keyboard.insertText("\nPhone online paragraph");
+      await phone.keyboard.press("Control+A");
+      await phone.keyboard.insertText("- Buy milk\n- Finish reading book");
       await openAccountMenu(phone);
-      await phone.getByRole("button", { name: "Sync now" }).click();
-      await expect(phone.getByText(/Last sync · Just now/)).toBeVisible();
+      await expect(phone.locator(".cosmos-menu-panel").getByText("Synced", { exact: true })).toBeVisible({
+        timeout: 12000,
+      });
+      await closeSystemMenu(phone);
 
-      // Laptop reconnects to Supabase -> conflict is detected and BOTH versions are preserved!
+      // Laptop reconnects -> automatic 3-way merge preserves BOTH edits with ZERO conflict dialogs!
       await laptopCtx.unroute(`${serverUrl}/**`);
-      await openAccountMenu(laptop);
-      await laptop.getByRole("button", { name: "Sync now" }).click();
-      await expect(laptop.getByRole("button", { name: /Review changes/ })).toBeVisible();
-      await laptop.getByRole("button", { name: /Review changes/ }).click();
-
-      const conflictDialog = laptop.getByRole("dialog", { name: "Resolve sync conflicts" });
-      await expect(conflictDialog.getByText("Laptop offline paragraph")).toBeVisible();
-      await expect(conflictDialog.getByText("Phone online paragraph")).toBeVisible();
-      await conflictDialog.getByRole("button", { name: "Keep both" }).click();
-      await expect(laptop.locator(".cm-content")).toContainText("Phone online paragraph");
-
-      // Pending edit survives expired session!
-      mockServer.revokeFirstTokenForEmail("sync@example.com");
-      await laptop.locator(".cm-content").click();
-      await laptop.keyboard.press("End");
-      await laptop.keyboard.insertText("\nEdit during expired session");
-      await openAccountMenu(laptop);
-      const syncBtn = laptop.getByRole("button", { name: "Sync now" });
-      if (await syncBtn.isVisible()) {
-        await syncBtn.click();
-      }
-      await expect(laptop.getByText("Sync pending")).toBeVisible({ timeout: 10000 });
-      await expect(laptop.getByText(/Session expired/i)).toBeVisible();
-      await expect(laptop.getByText(/Unsynced edits \(\d+\)/i)).toBeVisible();
-
-      // Re-authenticate on Laptop -> pending edit flushes without data loss
-      await laptop.locator(".cosmos-menu-panel").getByRole("button", { name: "Sign in again" }).click();
-      const reauthDialog = laptop.locator("dialog.sp-auth-dialog");
-      await reauthDialog.waitFor({ state: "visible" });
-      await reauthDialog.getByLabel("Email").fill("sync@example.com");
-      await reauthDialog.getByLabel("Password", { exact: true }).fill("password123");
-      await reauthDialog.locator('form button[type="submit"]').click();
-      await expect(reauthDialog).toHaveCount(0);
-      await openAccountMenu(laptop);
-      await expect(laptop.getByText("sync@example.com")).toBeVisible();
-      await laptop.getByRole("button", { name: "Sync now" }).click();
-      await expect(laptop.getByText(/Last sync · Just now/)).toBeVisible();
-
-      // Phone pulls the recovered edit!
-      await phone.getByRole("button", { name: "Sync now" }).click();
-      await expect(phone.locator(".cm-content")).toContainText("Edit during expired session");
+      await laptop.evaluate(() => window.dispatchEvent(new Event("online")));
+      await expect(laptop.locator(".cm-content")).toContainText("- Finish reading book", { timeout: 14000 });
+      await expect(laptop.locator(".cm-content")).toContainText("- Go to gym", { timeout: 14000 });
+      await expect(phone.locator(".cm-content")).toContainText("- Go to gym", { timeout: 14000 });
+      await expect(phone.locator(".cm-content")).toContainText("- Finish reading book", { timeout: 14000 });
+      await expect(laptop.getByRole("dialog", { name: "Resolve sync conflicts" })).toHaveCount(0);
     } finally {
       await laptopCtx.close();
       await phoneCtx.close();
@@ -641,7 +662,174 @@ test.describe("Phase 6 Supabase auth and cross-device sync", () => {
     }
   });
 
-  test("cross-account isolation and sign-out private data purge protect guest and other accounts", async ({
+  test("TEST 05/18: overlapping edits converge automatically without blocking modal and persist alternate in Recovery History", async ({
+    browser,
+  }) => {
+    const mockServer = createMockSupabaseServer();
+    const serverUrl = await mockServer.start();
+
+    const laptopCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const phoneCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    await configureSupabaseContext(laptopCtx, serverUrl);
+    await configureSupabaseContext(phoneCtx, serverUrl);
+
+    const laptop = await laptopCtx.newPage();
+    const phone = await phoneCtx.newPage();
+
+    try {
+      await laptop.goto("/");
+      await laptop.locator(".cm-content").waitFor();
+      await laptop.keyboard.insertText("- Buy milk\n- Read book");
+      const laptopAuth = await signUpViaDialog(laptop, "overlap@example.com", "password123");
+      await Promise.all([
+        laptop.waitForEvent("load"),
+        laptopAuth.getByRole("button", { name: "Bring my notes" }).click(),
+      ]);
+
+      await phone.goto("/");
+      await Promise.all([
+        phone.waitForEvent("load"),
+        signInViaDialog(phone, "overlap@example.com", "password123"),
+      ]);
+      await expect(phone.locator(".cm-content")).toContainText("- Read book", { timeout: 12000 });
+
+      // Both devices edit line 1 differently while Laptop is disconnected
+      await laptopCtx.route(`${serverUrl}/**`, (route) => route.abort("internetdisconnected"));
+      await laptop.locator(".cm-content").click();
+      await laptop.keyboard.press("Control+A");
+      await laptop.keyboard.insertText("- Buy almond milk\n- Read book");
+
+      await phone.locator(".cm-content").click();
+      await phone.keyboard.press("Control+A");
+      await phone.keyboard.insertText("- Buy oat milk\n- Read book");
+      await openAccountMenu(phone);
+      await expect(phone.locator(".cosmos-menu-panel").getByText("Synced", { exact: true })).toBeVisible({
+        timeout: 12000,
+      });
+      await closeSystemMenu(phone);
+
+      await laptopCtx.unroute(`${serverUrl}/**`);
+      await laptop.evaluate(() => window.dispatchEvent(new Event("online")));
+      await expect
+        .poll(
+          async () => {
+            const lText = await laptop.locator(".cm-content").innerText();
+            const pText = await phone.locator(".cm-content").innerText();
+            return lText.trim() === pText.trim() && (lText.includes("oat milk") || lText.includes("almond milk"));
+          },
+          { timeout: 16000, intervals: [500] },
+        )
+        .toBe(true);
+      await expect(laptop.getByRole("dialog", { name: "Resolve sync conflicts" })).toHaveCount(0);
+
+      // Reload Laptop and verify alternate version is STILL recoverable in System -> Activity & history -> Recovery!
+      await laptop.reload();
+      await laptop.locator(".cm-content").waitFor();
+      await laptop.getByRole("button", { name: "System", exact: true }).first().click();
+      await laptop.getByRole("button", { name: "Activity & history", exact: true }).click();
+      await laptop.getByRole("button", { name: /Snapshots/i }).click();
+      await laptop.getByRole("tab", { name: /Recovery/i }).click();
+      await expect(laptop.getByRole("dialog")).toContainText(/almond milk|oat milk/);
+      await laptop.keyboard.press("Escape");
+    } finally {
+      await laptopCtx.close();
+      await phoneCtx.close();
+      await mockServer.stop();
+    }
+  });
+
+  test("TEST 03/09/12/21/22: continuous typing, transient 503 recovery, PWA resume, live editing without focus loss, and expired auth", async ({
+    browser,
+  }) => {
+    const mockServer = createMockSupabaseServer();
+    const serverUrl = await mockServer.start();
+
+    const laptopCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const phoneCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    await configureSupabaseContext(laptopCtx, serverUrl);
+    await configureSupabaseContext(phoneCtx, serverUrl);
+
+    const laptop = await laptopCtx.newPage();
+    const phone = await phoneCtx.newPage();
+
+    try {
+      await laptop.goto("/");
+      await laptop.locator(".cm-content").waitFor();
+      await laptop.keyboard.insertText("Base live note");
+      const laptopAuth = await signUpViaDialog(laptop, "live@example.com", "password123");
+      await Promise.all([
+        laptop.waitForEvent("load"),
+        laptopAuth.getByRole("button", { name: "Bring my notes" }).click(),
+      ]);
+
+      await phone.goto("/");
+      await Promise.all([
+        phone.waitForEvent("load"),
+        signInViaDialog(phone, "live@example.com", "password123"),
+      ]);
+      await expect(phone.locator(".cm-content")).toContainText("Base live note", { timeout: 12000 });
+
+      // TEST 03 (Continuous typing max-wait) + TEST 21 (Temporary Supabase 503 outage recovery)
+      mockServer.failNextRpcs(1);
+      await laptop.locator(".cm-content").click();
+      await laptop.keyboard.press("Control+End");
+      await laptop.keyboard.press("Enter");
+      await laptop.keyboard.type("Continuous typing burst line", { delay: 45 });
+      await expect(phone.locator(".cm-content")).toContainText("Continuous typing burst line", { timeout: 14000 });
+
+      // TEST 09 (PWA resume visibility catch-up)
+      await phone.evaluate(() => {
+        Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await laptop.locator(".cm-content").click();
+      await laptop.keyboard.press("Control+End");
+      await laptop.keyboard.insertText("\nArrived during PWA suspend");
+      await phone.evaluate(() => {
+        Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await expect(phone.locator(".cm-content")).toContainText("Arrived during PWA suspend", { timeout: 12000 });
+
+      // TEST 22 (Local editing while remote update arrives -> Laptop keeps focus!)
+      await laptop.locator(".cm-content").click();
+      await phone.locator(".cm-content").click();
+      await phone.keyboard.press("Control+End");
+      await phone.keyboard.insertText("\nRemote arrival while laptop focused");
+      await expect(laptop.locator(".cm-content")).toContainText("Remote arrival while laptop focused", {
+        timeout: 12000,
+      });
+      const laptopStillFocused = await laptop.evaluate(() => Boolean(document.activeElement?.closest(".cm-editor")));
+      expect(laptopStillFocused).toBe(true);
+
+      // TEST 12 — Expired auth pauses calmly with "Sign in to continue syncing" and preserves pending edit until re-auth
+      mockServer.revokeFirstTokenForEmail("live@example.com");
+      await laptop.locator(".cm-content").click();
+      await laptop.keyboard.press("Control+End");
+      await laptop.keyboard.insertText("\nEdit during expired session");
+      await openAccountMenu(laptop);
+      await expect(laptop.locator(".cosmos-menu-panel").getByText("Sign in to continue syncing")).toBeVisible({
+        timeout: 12000,
+      });
+
+      await laptop.locator(".cosmos-menu-panel").getByRole("button", { name: "Sign in" }).click();
+      const reauthDialog = laptop.locator("dialog.sp-auth-dialog");
+      await reauthDialog.waitFor({ state: "visible" });
+      await reauthDialog.getByLabel("Email").fill("live@example.com");
+      await reauthDialog.getByLabel("Password", { exact: true }).fill("password123");
+      await reauthDialog.locator('form button[type="submit"]').click();
+      await expect(reauthDialog).toHaveCount(0);
+
+      // Phone receives the recovered edit automatically!
+      await expect(phone.locator(".cm-content")).toContainText("Edit during expired session", { timeout: 14000 });
+    } finally {
+      await laptopCtx.close();
+      await phoneCtx.close();
+      await mockServer.stop();
+    }
+  });
+
+  test("TEST 11 & TEST 13: multi-tab resilience, cross-account isolation, and sign-out private data purge", async ({
     browser,
   }) => {
     const mockServer = createMockSupabaseServer();
@@ -656,24 +844,33 @@ test.describe("Phase 6 Supabase auth and cross-device sync", () => {
       await page.locator(".cm-content").waitFor();
       await page.keyboard.insertText("Original guest note");
 
-      // Account A signs up and chooses Open my cloud workspace (guest data must NOT leak into Account A!)
+      // Account A signs up and chooses Keep separate (guest data must NOT leak into Account A!)
       const aliceAuth = await signUpViaDialog(page, "alice@example.com", "password123");
       await Promise.all([
         page.waitForEvent("load"),
-        aliceAuth.getByRole("button", { name: "Open my cloud workspace" }).click(),
+        aliceAuth.getByRole("button", { name: "Keep separate" }).click(),
       ]);
 
       await expect(page.locator(".cm-content")).not.toContainText("Original guest note");
       await page.locator(".cm-content").click();
       await page.keyboard.insertText("Alice top secret note");
       await openAccountMenu(page);
-      await page.getByRole("button", { name: "Sync now" }).click();
-      await expect(page.getByText(/Last sync · Just now/)).toBeVisible();
+      await expect(page.locator(".cosmos-menu-panel").getByText("Synced", { exact: true })).toBeVisible({
+        timeout: 12000,
+      });
+      await closeSystemMenu(page);
+
+      // TEST 11 — Second tab in the same browser context sees Alice's data cleanly without duplicate ops or errors
+      const tab2 = await ctx.newPage();
+      await tab2.goto("/");
+      await expect(tab2.locator(".cm-content")).toContainText("Alice top secret note", { timeout: 10000 });
+      await tab2.close();
 
       // Account A signs out -> private data is purged and Guest note is restored intact!
+      await openAccountMenu(page);
       await Promise.all([
         page.waitForEvent("load"),
-        page.getByRole("button", { name: "Sign out" }).click(),
+        page.locator(".cosmos-menu-panel").getByRole("button", { name: "Sign out" }).click(),
       ]);
       await expect(page.locator(".cm-content")).toContainText("Original guest note");
       await expect(page.locator(".cm-content")).not.toContainText("Alice top secret note");
@@ -682,7 +879,7 @@ test.describe("Phase 6 Supabase auth and cross-device sync", () => {
       const bobAuth = await signUpViaDialog(page, "bob@example.com", "password123");
       await Promise.all([
         page.waitForEvent("load"),
-        bobAuth.getByRole("button", { name: "Open my cloud workspace" }).click(),
+        bobAuth.getByRole("button", { name: "Keep separate" }).click(),
       ]);
       await expect(page.locator(".cm-content")).not.toContainText("Alice top secret note");
       await expect(page.locator(".cm-content")).not.toContainText("Original guest note");
@@ -692,7 +889,7 @@ test.describe("Phase 6 Supabase auth and cross-device sync", () => {
     }
   });
 
-  test("permanent page deletion syncs minimal historical activity to a second device without retaining deleted note text", async ({
+  test("permanent page deletion automatically syncs minimal historical activity without retaining deleted note text", async ({
     browser,
   }) => {
     const mockServer = createMockSupabaseServer();
@@ -710,7 +907,6 @@ test.describe("Phase 6 Supabase auth and cross-device sync", () => {
       await dev1.goto("/");
       await dev1.locator(".cm-content").waitFor();
 
-      // Create dedicated page with a completed task, then sign up and import
       await dev1.getByRole("button", { name: "System" }).click();
       await dev1.getByRole("button", { name: "New page" }).click();
       await dev1.getByRole("button", { name: "Regular page" }).click();
@@ -724,14 +920,13 @@ test.describe("Phase 6 Supabase auth and cross-device sync", () => {
       const auth1 = await signUpViaDialog(dev1, "history@example.com", "password123");
       await Promise.all([
         dev1.waitForEvent("load"),
-        auth1.getByRole("button", { name: "Import my existing local workspace" }).click(),
+        auth1.getByRole("button", { name: "Bring my notes" }).click(),
       ]);
-
       await openAccountMenu(dev1);
-      await dev1.getByRole("button", { name: "Sync now" }).click();
-      await expect(dev1.getByText(/Last sync · Just now/)).toBeVisible();
-      await dev1.keyboard.press("Escape");
-      await dev1.keyboard.press("Escape");
+      await expect(dev1.locator(".cosmos-menu-panel").getByText("Synced", { exact: true })).toBeVisible({
+        timeout: 12000,
+      });
+      await closeSystemMenu(dev1);
 
       // Move TempWorkout to trash and permanently delete it
       await dev1.getByRole("button", { name: "System" }).click();
@@ -745,24 +940,23 @@ test.describe("Phase 6 Supabase auth and cross-device sync", () => {
       await dev1.getByRole("button", { name: "Close", exact: true }).click();
 
       await openAccountMenu(dev1);
-      await dev1.getByRole("button", { name: "Sync now" }).click();
-      await expect(dev1.getByText(/Last sync · Just now/)).toBeVisible();
+      await expect(dev1.locator(".cosmos-menu-panel").getByText("Synced", { exact: true })).toBeVisible({
+        timeout: 12000,
+      });
 
-      // Second device connects and receives the durable historical activity without deleted note text
+      // Second device connects (empty guest -> auto cloud entry) and receives durable historical activity
       await dev2.goto("/");
-      const auth2 = await signInViaDialog(dev2, "history@example.com", "password123");
       await Promise.all([
         dev2.waitForEvent("load"),
-        auth2.getByRole("button", { name: "Open my cloud workspace" }).click(),
+        signInViaDialog(dev2, "history@example.com", "password123"),
       ]);
       await dev2.locator(".cm-content").waitFor();
 
       await dev2.getByRole("button", { name: "System", exact: true }).first().click();
       await dev2.getByRole("button", { name: "Dashboard", exact: true }).click();
-      await expect(dev2.getByRole("dialog", { name: "Dashboard" })).toContainText("1");
+      await expect(dev2.getByRole("dialog", { name: "Dashboard" })).toContainText("1", { timeout: 10000 });
       await dev2.keyboard.press("Escape");
 
-      // Verify deleted note text is absent from device 2's historical activity storage
       const dev2Hist = await dev2.evaluate(() => {
         const key = Object.keys(localStorage).find((k) => k.includes("historical-activity"));
         return key ? localStorage.getItem(key) ?? "" : "";

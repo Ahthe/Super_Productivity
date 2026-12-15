@@ -19,9 +19,12 @@ import type { CompletedTask } from "../editor/tasks/task-storage";
 import { goalsAtom, type Category, type Entry, type Goal, type Goals } from "../goals/model";
 import { reconcile } from "../goals/tasks";
 import type { Snapshot } from "../snapshots/snapshot-storage";
+import { toast } from "sonner";
 import { authStateAtom, markSessionExpired } from "./auth";
 import { isApplyingRemoteSync, onLocalSyncChange, runWithoutSyncEcho, type LocalChangeEvent, type SyncEntityType } from "./events";
 import { createSyncStore, entityKeyOf, type OutboxOperation, type SyncConflict, type SyncStore } from "./outbox";
+import { mergeCalendarBlockRecords, mergeDocumentRecords, mergeGoalRecords, reconcileDocumentText } from "./reconcile";
+import { saveRecoveryEntry } from "./recovery-history";
 import { accountIdFromScope, scope, scoped } from "./scope";
 import { getSupabaseClient } from "./supabase";
 import {
@@ -29,6 +32,7 @@ import {
   SyncAuthError,
   type BootstrapResponse,
   type PullChangeItem,
+  type RealtimeChannelStatus,
   type SyncTransport,
 } from "./transport";
 
@@ -40,6 +44,8 @@ export type SyncEngineState = {
   conflictCount: number;
   lastSyncedAt: string | null;
   lastError: string | null;
+  consecutiveErrors: number;
+  realtimeConnected: boolean;
   deviceId: string;
   activeAccountId: string | null;
   isBootstrapped: boolean;
@@ -47,9 +53,14 @@ export type SyncEngineState = {
 
 const DEVICE_ID_KEY = "sp:device-id";
 const BATCH_SIZE = 25;
-const PUSH_DEBOUNCE_MS = 1400;
-const REALTIME_DEBOUNCE_MS = 220;
-const FOREGROUND_POLL_MS = 8000;
+const TYPING_DEBOUNCE_MS = 500;
+const TYPING_MAX_WAIT_MS = 2000;
+const STRUCTURAL_DEBOUNCE_MS = 200;
+const REALTIME_DEBOUNCE_MS = 150;
+const ACTIVE_POLL_MS = 4000;
+const QUIET_POLL_MS = 10000;
+const IDLE_POLL_MS = 20000;
+const DEEP_IDLE_POLL_MS = 35000;
 
 const UPSERT_PRIORITY: Record<SyncEntityType, number> = {
   profile: 0,
@@ -79,6 +90,8 @@ export const syncStateAtom = atom<SyncEngineState>({
   conflictCount: 0,
   lastSyncedAt: null,
   lastError: null,
+  consecutiveErrors: 0,
+  realtimeConnected: false,
   deviceId: getOrCreateDeviceId(),
   activeAccountId: accountIdFromScope(scope),
   isBootstrapped: false,
@@ -211,17 +224,6 @@ async function replaceAllCalendarBlocks(blocks: Block[]): Promise<void> {
   }
 }
 
-function documentContentDiffers(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
-  return (
-    String(a.content ?? "") !== String(b.content ?? "") ||
-    String(a.title ?? "") !== String(b.title ?? "") ||
-    String(a.dateKey ?? "") !== String(b.dateKey ?? "") ||
-    Boolean(a.pinned) !== Boolean(b.pinned) ||
-    (a.trashedAt ?? null) !== (b.trashedAt ?? null) ||
-    String(a.trashedDateKey ?? "") !== String(b.trashedDateKey ?? "")
-  );
-}
-
 function stableJsonEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (a == null && b == null) return true;
@@ -273,10 +275,21 @@ export class SyncEngine {
   private syncing = false;
   private started = false;
   private paused = false;
+  private sessionGeneration = 0;
+  private activeCycle: Promise<void> | null = null;
+  private rerunRequested = false;
+  private rerunWaiters: Array<() => void> = [];
   private pushDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private pushMaxWaitTimer: ReturnType<typeof setTimeout> | null = null;
   private realtimeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
-  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private realtimeConnected = false;
+  private authRefreshAttempted = false;
+  private consecutiveErrors = 0;
+  private lastActivityAt = Date.now();
+  private lastRecoveryToastAt = 0;
+  private tabChannel: BroadcastChannel | null = null;
   private unsubscribeRealtime: (() => void) | null = null;
   private unsubscribeLocalEvents: (() => void) | null = null;
   private unsubscribeGoals: (() => void) | null = null;
@@ -284,7 +297,6 @@ export class SyncEngine {
   private unsubscribeBrowser: (() => void) | null = null;
   private previousGoals: Goals;
   private previousSingleContent: string;
-  private syncQueue: Promise<void> = Promise.resolve();
 
   constructor(options?: { syncStore?: SyncStore; transport?: SyncTransport; deviceId?: string; workspaceId?: string }) {
     this.workspaceId = options?.workspaceId ?? scope;
@@ -322,17 +334,33 @@ export class SyncEngine {
     }
 
     const prev = store.get(syncStateAtom);
-    store.set(syncStateAtom, {
+    const next: SyncEngineState = {
       ...prev,
       status,
       pendingCount: ops.length,
       conflictCount: conflicts.length,
       lastSyncedAt,
       isBootstrapped,
+      consecutiveErrors: this.consecutiveErrors,
+      realtimeConnected: this.realtimeConnected,
       deviceId: this.deviceId,
       activeAccountId: this.ownerId ?? accountIdFromScope(scope),
       lastError: override?.lastError !== undefined ? override.lastError : prev.lastError,
-    });
+    };
+    if (
+      prev.status !== next.status ||
+      prev.pendingCount !== next.pendingCount ||
+      prev.conflictCount !== next.conflictCount ||
+      prev.lastSyncedAt !== next.lastSyncedAt ||
+      prev.isBootstrapped !== next.isBootstrapped ||
+      prev.consecutiveErrors !== next.consecutiveErrors ||
+      prev.realtimeConnected !== next.realtimeConnected ||
+      prev.deviceId !== next.deviceId ||
+      prev.activeAccountId !== next.activeAccountId ||
+      prev.lastError !== next.lastError
+    ) {
+      store.set(syncStateAtom, next);
+    }
   }
 
   /** Attaches local store observers so offline edits always persist into the account outbox even before network starts. */
@@ -504,28 +532,124 @@ export class SyncEngine {
       );
     }
 
-    await this.refreshState();
+    this.lastActivityAt = Date.now();
+    // Skip redundant 4-store IDB status reads on every single character during an active typing burst;
+    // the first keystroke updates status and the upcoming scheduled push refreshes on completion.
+    const midTypingBurst = Boolean(event.debounced) && this.pushDebounceTimer !== null;
+    if (!midTypingBurst) {
+      await this.refreshState();
+    }
 
     if (!this.started || this.paused || !isOnline()) return;
 
-    if (event.debounced) {
-      if (this.pushDebounceTimer) clearTimeout(this.pushDebounceTimer);
-      this.pushDebounceTimer = setTimeout(() => {
+    this.schedulePush(Boolean(event.debounced));
+  }
+
+  private schedulePush(isTypingEdit: boolean): void {
+    if (!this.started || this.paused || !isOnline()) return;
+
+    const triggerUpload = () => {
+      if (this.pushDebounceTimer) {
+        clearTimeout(this.pushDebounceTimer);
         this.pushDebounceTimer = null;
-        void this.syncNow();
-      }, PUSH_DEBOUNCE_MS);
+      }
+      if (this.pushMaxWaitTimer) {
+        clearTimeout(this.pushMaxWaitTimer);
+        this.pushMaxWaitTimer = null;
+      }
+      void this.syncNow();
+    };
+
+    if (isTypingEdit) {
+      if (this.pushDebounceTimer) clearTimeout(this.pushDebounceTimer);
+      this.pushDebounceTimer = setTimeout(triggerUpload, TYPING_DEBOUNCE_MS);
+      // Guarantee periodic uploads (<= 2s) even during uninterrupted continuous typing
+      if (!this.pushMaxWaitTimer) {
+        this.pushMaxWaitTimer = setTimeout(triggerUpload, TYPING_MAX_WAIT_MS);
+      }
     } else {
       if (this.pushDebounceTimer) clearTimeout(this.pushDebounceTimer);
-      this.pushDebounceTimer = setTimeout(() => {
-        this.pushDebounceTimer = null;
-        void this.syncNow();
-      }, 300);
+      if (this.pushMaxWaitTimer) {
+        clearTimeout(this.pushMaxWaitTimer);
+        this.pushMaxWaitTimer = null;
+      }
+      this.pushDebounceTimer = setTimeout(triggerUpload, STRUCTURAL_DEBOUNCE_MS);
     }
   }
 
+  private subscribeRealtime(ownerId: string, gen: number): void {
+    if (!this.transport) return;
+    this.unsubscribeRealtime?.();
+    this.realtimeConnected = false;
+
+    this.unsubscribeRealtime = this.transport.subscribe(
+      ownerId,
+      (remoteDeviceId) => {
+        if (gen !== this.sessionGeneration || !this.started || this.paused) return;
+        if (remoteDeviceId && remoteDeviceId === this.deviceId) return;
+        this.lastActivityAt = Date.now();
+        if (this.realtimeDebounceTimer) clearTimeout(this.realtimeDebounceTimer);
+        this.realtimeDebounceTimer = setTimeout(() => {
+          this.realtimeDebounceTimer = null;
+          if (gen === this.sessionGeneration && this.started && !this.paused) {
+            void this.syncNow();
+          }
+        }, REALTIME_DEBOUNCE_MS);
+      },
+      (status: RealtimeChannelStatus) => {
+        if (gen !== this.sessionGeneration) return;
+        if (status === "SUBSCRIBED") {
+          const wasDisconnected = !this.realtimeConnected;
+          this.realtimeConnected = true;
+          this.lastActivityAt = Date.now();
+          if (wasDisconnected && this.started && !this.paused && isOnline()) {
+            void this.syncNow();
+          }
+        } else {
+          this.realtimeConnected = false;
+        }
+        void this.refreshState();
+      },
+    );
+  }
+
+  private scheduleNextPoll(gen: number): void {
+    if (this.pollTimer) {
+      clearTimeout(this.pollTimer);
+      this.pollTimer = null;
+    }
+    if (gen !== this.sessionGeneration || !this.started || this.paused) return;
+    if (!isVisible()) return;
+
+    const idleMs = Date.now() - this.lastActivityAt;
+    const interval =
+      idleMs < 30_000
+        ? ACTIVE_POLL_MS
+        : idleMs < 120_000
+          ? QUIET_POLL_MS
+          : idleMs < 300_000
+            ? IDLE_POLL_MS
+            : DEEP_IDLE_POLL_MS;
+
+    this.pollTimer = setTimeout(() => {
+      this.pollTimer = null;
+      if (gen !== this.sessionGeneration || !this.started || this.paused) return;
+      if (isOnline() && isVisible()) {
+        void this.syncNow().finally(() => this.scheduleNextPoll(gen));
+      } else {
+        this.scheduleNextPoll(gen);
+      }
+    }, interval);
+  }
+
   public async start(ownerId: string, transport?: SyncTransport): Promise<void> {
+    const gen = ++this.sessionGeneration;
     this.ownerId = ownerId;
     this.paused = false;
+    this.authRefreshAttempted = false;
+    this.consecutiveErrors = 0;
+    this.lastActivityAt = Date.now();
+
     if (transport) {
       this.transport = transport;
     } else if (!this.transport) {
@@ -538,6 +662,7 @@ export class SyncEngine {
 
     // Reset any stale inFlight flags left over from an interrupted page unload
     const existingOps = await this.syncStore.getAllOperations();
+    if (gen !== this.sessionGeneration) return;
     const stuckIds = existingOps.filter((op) => op.inFlight).map((op) => op.operationId);
     if (stuckIds.length > 0) {
       await this.syncStore.markInFlight(stuckIds, false);
@@ -545,58 +670,98 @@ export class SyncEngine {
 
     // Reconcile any committed local IndexedDB page writes that crashed before reaching the outbox
     await this.reconcileDirtyLocalDocuments();
+    if (gen !== this.sessionGeneration) return;
 
     this.started = true;
     await this.refreshState({ lastError: null });
 
-    // Subscribe to Realtime change notifications
-    this.unsubscribeRealtime?.();
-    this.unsubscribeRealtime = this.transport.subscribe(ownerId, (remoteDeviceId) => {
-      if (remoteDeviceId && remoteDeviceId === this.deviceId) return;
-      if (this.realtimeDebounceTimer) clearTimeout(this.realtimeDebounceTimer);
-      this.realtimeDebounceTimer = setTimeout(() => {
-        this.realtimeDebounceTimer = null;
-        void this.syncNow();
-      }, REALTIME_DEBOUNCE_MS);
-    });
+    // Multi-tab coordination inside the same browser profile
+    if (typeof BroadcastChannel !== "undefined") {
+      this.tabChannel?.close();
+      this.tabChannel = new BroadcastChannel(`sp-sync-coord-${this.workspaceId}`);
+      this.tabChannel.onmessage = (ev) => {
+        if (gen !== this.sessionGeneration || !this.started || this.paused) return;
+        const msg = ev.data as { type?: string; fromTab?: string } | null;
+        if (msg?.type === "synced" && isVisible() && isOnline()) {
+          void this.refreshState();
+        }
+      };
+    }
 
-    // Attach browser lifecycle listeners (reconnect, focus, app resume)
-    if (!this.unsubscribeBrowser && typeof window !== "undefined") {
+    // Subscribe to Realtime change notifications with reconnect awareness
+    this.subscribeRealtime(ownerId, gen);
+
+    // Attach browser lifecycle listeners (reconnect, focus, PWA resume, pagehide best-effort flush)
+    this.unsubscribeBrowser?.();
+    if (typeof window !== "undefined") {
+      const wakeAndSync = () => {
+        if (gen !== this.sessionGeneration || !this.started || this.paused) return;
+        this.lastActivityAt = Date.now();
+        if (isOnline()) {
+          if (!this.realtimeConnected && this.ownerId) {
+            this.subscribeRealtime(this.ownerId, gen);
+          }
+          void this.syncNow();
+          this.scheduleNextPoll(gen);
+        }
+      };
       const onOnline = () => {
         void this.refreshState();
-        void this.syncNow();
+        wakeAndSync();
       };
       const onOffline = () => {
+        this.realtimeConnected = false;
         void this.refreshState({ status: "offline" });
       };
       const onFocus = () => {
-        void this.syncNow();
+        wakeAndSync();
+      };
+      const onPageShow = () => {
+        wakeAndSync();
+      };
+      const flushBestEffort = () => {
+        if (gen !== this.sessionGeneration || !this.started || this.paused || !isOnline()) return;
+        if (this.pushDebounceTimer || this.pushMaxWaitTimer) {
+          if (this.pushDebounceTimer) {
+            clearTimeout(this.pushDebounceTimer);
+            this.pushDebounceTimer = null;
+          }
+          if (this.pushMaxWaitTimer) {
+            clearTimeout(this.pushMaxWaitTimer);
+            this.pushMaxWaitTimer = null;
+          }
+          void this.syncNow();
+        }
       };
       const onVisibility = () => {
-        if (isVisible()) void this.syncNow();
+        if (isVisible()) {
+          wakeAndSync();
+        } else {
+          if (this.pollTimer) {
+            clearTimeout(this.pollTimer);
+            this.pollTimer = null;
+          }
+          flushBestEffort();
+        }
       };
       window.addEventListener("online", onOnline);
       window.addEventListener("offline", onOffline);
       window.addEventListener("focus", onFocus);
+      window.addEventListener("pageshow", onPageShow);
+      window.addEventListener("pagehide", flushBestEffort);
       document.addEventListener("visibilitychange", onVisibility);
       this.unsubscribeBrowser = () => {
         window.removeEventListener("online", onOnline);
         window.removeEventListener("offline", onOffline);
         window.removeEventListener("focus", onFocus);
+        window.removeEventListener("pageshow", onPageShow);
+        window.removeEventListener("pagehide", flushBestEffort);
         document.removeEventListener("visibilitychange", onVisibility);
       };
     }
 
-    // Active foreground fallback poll guarantees updates within 10s even if Realtime drops
-    if (!this.pollTimer) {
-      this.pollTimer = setInterval(() => {
-        if (this.started && !this.paused && isOnline() && isVisible()) {
-          void this.syncNow();
-        }
-      }, FOREGROUND_POLL_MS);
-    }
-
     await this.syncNow();
+    this.scheduleNextPoll(gen);
   }
 
   /**
@@ -734,8 +899,11 @@ export class SyncEngine {
   }
 
   public async pause(reason?: string): Promise<void> {
+    this.sessionGeneration++;
     this.paused = true;
     this.started = false;
+    this.realtimeConnected = false;
+    this.rerunRequested = false;
     this.clearTimers();
     this.unsubscribeRealtime?.();
     this.unsubscribeRealtime = null;
@@ -744,9 +912,14 @@ export class SyncEngine {
   }
 
   public async stop(): Promise<void> {
+    this.sessionGeneration++;
     this.started = false;
     this.paused = false;
+    this.realtimeConnected = false;
+    this.rerunRequested = false;
     this.clearTimers();
+    this.tabChannel?.close();
+    this.tabChannel = null;
     this.unsubscribeRealtime?.();
     this.unsubscribeRealtime = null;
     this.unsubscribeBrowser?.();
@@ -757,7 +930,10 @@ export class SyncEngine {
     this.unsubscribeGoals = null;
     this.unsubscribeSingleEditor?.();
     this.unsubscribeSingleEditor = null;
-    await this.syncQueue.catch(() => undefined);
+    if (this.activeCycle) {
+      await this.activeCycle.catch(() => undefined);
+    }
+    this.resolveRerunWaiters();
     await this.syncStore.close();
   }
 
@@ -765,6 +941,10 @@ export class SyncEngine {
     if (this.pushDebounceTimer) {
       clearTimeout(this.pushDebounceTimer);
       this.pushDebounceTimer = null;
+    }
+    if (this.pushMaxWaitTimer) {
+      clearTimeout(this.pushMaxWaitTimer);
+      this.pushMaxWaitTimer = null;
     }
     if (this.realtimeDebounceTimer) {
       clearTimeout(this.realtimeDebounceTimer);
@@ -775,18 +955,62 @@ export class SyncEngine {
       this.retryTimer = null;
     }
     if (this.pollTimer) {
-      clearInterval(this.pollTimer);
+      clearTimeout(this.pollTimer);
       this.pollTimer = null;
     }
   }
 
-  public syncNow(): Promise<void> {
-    this.syncQueue = this.syncQueue.then(() => this.runSyncCycle()).catch(() => undefined);
-    return this.syncQueue;
+  private resolveRerunWaiters(): void {
+    const waiters = this.rerunWaiters;
+    this.rerunWaiters = [];
+    for (const resolve of waiters) resolve();
   }
 
-  private async runSyncCycle(): Promise<void> {
-    if (!this.started || this.paused || !this.transport || !this.ownerId) return;
+  /**
+   * Single coalescing synchronization scheduler.
+   * Only one cycle runs at a time per account/workspace; concurrent callers coalesce
+   * into at most one immediate follow-up cycle instead of building an unbounded queue.
+   */
+  public syncNow(): Promise<void> {
+    if (!this.started || this.paused) return Promise.resolve();
+    if (this.activeCycle) {
+      this.rerunRequested = true;
+      return new Promise<void>((resolve) => {
+        this.rerunWaiters.push(resolve);
+      });
+    }
+
+    const gen = this.sessionGeneration;
+    const cycle = this.runSyncCycle(gen).finally(() => {
+      if (this.activeCycle === cycle) {
+        this.activeCycle = null;
+      }
+      if (this.rerunRequested && gen === this.sessionGeneration && this.started && !this.paused && isOnline()) {
+        this.rerunRequested = false;
+        const waiters = this.rerunWaiters;
+        this.rerunWaiters = [];
+        void this.syncNow().finally(() => {
+          for (const resolve of waiters) resolve();
+        });
+      } else {
+        this.rerunRequested = false;
+        this.resolveRerunWaiters();
+      }
+    });
+    this.activeCycle = cycle;
+    return cycle;
+  }
+
+  private notifyRecoveryOnce(message: string): void {
+    if (typeof window === "undefined") return;
+    const now = Date.now();
+    if (now - this.lastRecoveryToastAt < 4000) return;
+    this.lastRecoveryToastAt = now;
+    toast(message, { duration: 6000 });
+  }
+
+  private async runSyncCycle(gen: number): Promise<void> {
+    if (gen !== this.sessionGeneration || !this.started || this.paused || !this.transport || !this.ownerId) return;
     if (!isOnline()) {
       await this.refreshState({ status: "offline" });
       return;
@@ -799,31 +1023,51 @@ export class SyncEngine {
       // 0. Always reconcile any committed IndexedDB changes before bootstrap/pull so remote
       // updates can never overwrite locally persisted edits waiting for outbox recovery.
       await this.reconcileDirtyLocalDocuments();
+      if (gen !== this.sessionGeneration) return;
 
       const bootstrapped = await this.syncStore.isBootstrapped();
       if (!bootstrapped) {
         const snapshot = await this.transport.bootstrap();
+        if (gen !== this.sessionGeneration) return;
         await this.applyBootstrap(snapshot);
+        if (gen !== this.sessionGeneration) return;
         await this.syncStore.setBootstrapped(true);
       }
 
       // 1. Push bounded batches of ready outbox operations
-      await this.flushOutboxBatches();
+      await this.flushOutboxBatches(gen);
+      if (gen !== this.sessionGeneration) return;
 
       // 2. Pull incremental remote changes since cursor
-      await this.pullIncrementalChanges();
+      await this.pullIncrementalChanges(gen);
+      if (gen !== this.sessionGeneration) return;
 
+      this.authRefreshAttempted = false;
+      this.consecutiveErrors = 0;
       await this.syncStore.setLastSyncedAt(new Date().toISOString());
       this.syncing = false;
       await this.refreshState({ lastError: null });
+      this.tabChannel?.postMessage({ type: "synced" });
       await this.scheduleNextRetryIfNeeded();
     } catch (error) {
       this.syncing = false;
+      if (gen !== this.sessionGeneration) return;
+
       if (error instanceof SyncAuthError) {
-        await this.pause("Session expired. Sign in again to resume syncing.");
+        if (!this.authRefreshAttempted && this.transport?.refreshSession) {
+          this.authRefreshAttempted = true;
+          const refreshed = await this.transport.refreshSession();
+          if (refreshed && gen === this.sessionGeneration && this.started && !this.paused) {
+            this.rerunRequested = true;
+            return;
+          }
+        }
+        await this.pause("Sign in to continue syncing");
         markSessionExpired();
         return;
       }
+
+      this.consecutiveErrors++;
       const message = error instanceof Error ? error.message : "Sync failed. Will retry automatically.";
       await this.refreshState({
         status: isOnline() ? "saved" : "offline",
@@ -850,10 +1094,178 @@ export class SyncEngine {
     }, delay);
   }
 
-  private async flushOutboxBatches(): Promise<void> {
+  private async reconcileConflictingDocument(options: {
+    entityId: string;
+    localPayload: Record<string, unknown>;
+    remotePayload: Record<string, unknown>;
+    remoteRevision: number;
+    kind: "edit_conflict" | "date_collision" | "delete_conflict";
+    removeSourceId?: string;
+  }): Promise<void> {
+    if (!this.ownerId) return;
+    const { entityId, remoteRevision, kind, removeSourceId } = options;
+    const key = entityKeyOf("document", entityId);
+
+    // Read the latest committed local document so edits written while the RPC was in flight are never lost
+    let localDoc = toClientDocument({ id: entityId, ...options.localPayload });
+    try {
+      const { active, trashed } = await readWorkspacePages(this.workspaceId);
+      const latestLocal = [...active, ...trashed].find((d) => d.id === entityId);
+      if (latestLocal && latestLocal.lastModified >= localDoc.lastModified) {
+        localDoc = latestLocal;
+      }
+    } catch {
+      // Fallback to payload snapshot
+    }
+
+    if (kind === "delete_conflict") {
+      if (localDoc.content.trim().length > 0) {
+        saveRecoveryEntry(
+          {
+            documentId: entityId,
+            title: localDoc.title || localDoc.dateKey || "Deleted page",
+            content: localDoc.content,
+            kind: "deleted_while_edited",
+            summary: "Saved local edits after this page was deleted on another device.",
+          },
+          this.workspaceId,
+        );
+        this.notifyRecoveryOnce("Local edits to a deleted page were saved in History → Recovery.");
+      }
+      await this.syncStore.removeOperationsForEntity(key);
+      await acknowledgeDirtySyncMarkers([{ key }], this.workspaceId);
+      await this.syncStore.deleteDocumentBase(entityId);
+      await this.syncStore.setTombstone(key, remoteRevision);
+      await this.applyRemoteDeleteLocally("document", entityId);
+      return;
+    }
+
+    const remoteDoc = toClientDocument(options.remotePayload);
+    const targetId = remoteDoc.id || entityId;
+    const targetKey = entityKeyOf("document", targetId);
+    const bases = await this.syncStore.getDocumentBases();
+    const baseText = bases[targetId] ?? bases[entityId] ?? null;
+
+    const textResult = reconcileDocumentText(baseText, localDoc.content, remoteDoc.content);
+
+    await this.syncStore.removeOperationsForEntity(key);
+    if (targetKey !== key) await this.syncStore.removeOperationsForEntity(targetKey);
+    await acknowledgeDirtySyncMarkers([{ key }, ...(targetKey !== key ? [{ key: targetKey }] : [])], this.workspaceId);
+    await this.syncStore.setRevision(targetKey, remoteRevision);
+    await this.syncStore.setDocumentBase(targetId, remoteDoc.content);
+
+    if (textResult.kind === "identical") {
+      const mergedMeta = mergeDocumentRecords(localDoc, remoteDoc, remoteDoc.content);
+      const needsMetaPush =
+        Object.keys(mergedMeta.completed ?? {}).length !== Object.keys(remoteDoc.completed ?? {}).length ||
+        (mergedMeta.modules?.length ?? 0) !== (remoteDoc.modules?.length ?? 0);
+      await runWithoutSyncEcho(async () => {
+        await applyRemoteDocuments(
+          (docs, trashed) => {
+            const cleanedActive = docs.filter((d) => d.id !== removeSourceId && d.id !== targetId);
+            const cleanedTrashed = trashed.filter((d) => d.id !== removeSourceId && d.id !== targetId);
+            if (typeof mergedMeta.trashedAt === "number") {
+              return { active: cleanedActive, trashed: [mergedMeta, ...cleanedTrashed] };
+            }
+            const idx = docs.findIndex((d) => d.id === targetId || d.id === removeSourceId);
+            const nextActive = [...cleanedActive];
+            if (idx >= 0 && idx <= nextActive.length) nextActive.splice(idx, 0, mergedMeta);
+            else nextActive.push(mergedMeta);
+            return { active: nextActive, trashed: cleanedTrashed };
+          },
+          { forceOverwriteIds: new Set([entityId, targetId, ...(removeSourceId ? [removeSourceId] : [])]) },
+        );
+      });
+      if (needsMetaPush) {
+        await this.syncStore.enqueue({
+          ownerId: this.ownerId,
+          deviceId: this.deviceId,
+          entityType: "document",
+          entityId: targetId,
+          action: "upsert",
+          baseRevision: remoteRevision,
+          payload: mergedMeta as unknown as Record<string, unknown>,
+          localVersion: mergedMeta.version,
+          coalesce: true,
+        });
+        this.rerunRequested = true;
+      }
+      return;
+    }
+
+    if (textResult.kind === "remote") {
+      await runWithoutSyncEcho(async () => {
+        await applyRemoteDocuments(
+          (docs, trashed) => {
+            const cleanedActive = docs.filter((d) => d.id !== removeSourceId && d.id !== targetId);
+            const cleanedTrashed = trashed.filter((d) => d.id !== removeSourceId && d.id !== targetId);
+            if (typeof remoteDoc.trashedAt === "number") {
+              return { active: cleanedActive, trashed: [remoteDoc, ...cleanedTrashed] };
+            }
+            const idx = docs.findIndex((d) => d.id === targetId || d.id === removeSourceId);
+            const nextActive = [...cleanedActive];
+            if (idx >= 0 && idx <= nextActive.length) nextActive.splice(idx, 0, remoteDoc);
+            else nextActive.push(remoteDoc);
+            return { active: nextActive, trashed: cleanedTrashed };
+          },
+          { forceOverwriteIds: new Set([entityId, targetId, ...(removeSourceId ? [removeSourceId] : [])]) },
+        );
+      });
+      return;
+    }
+
+    // Case 2 (local), Case 4 (merged_clean), or Case 5 (merged_with_recovery)
+    const mergedDoc = mergeDocumentRecords(localDoc, remoteDoc, textResult.merged);
+    if (textResult.kind === "merged_with_recovery") {
+      saveRecoveryEntry(
+        {
+          documentId: mergedDoc.id,
+          title: mergedDoc.title || mergedDoc.dateKey || "Page",
+          content: textResult.alternate,
+          kind: kind === "date_collision" ? "date_collision" : "overlapping_edit",
+          summary: "Preserved alternate version from overlapping edits during automatic sync.",
+        },
+        this.workspaceId,
+      );
+      this.notifyRecoveryOnce("Overlapping edits were reconciled automatically — alternate saved in History → Recovery.");
+    }
+
+    await runWithoutSyncEcho(async () => {
+      await applyRemoteDocuments(
+        (docs, trashed) => {
+          const cleanedActive = docs.filter((d) => d.id !== removeSourceId && d.id !== targetId);
+          const cleanedTrashed = trashed.filter((d) => d.id !== removeSourceId && d.id !== targetId);
+          if (typeof mergedDoc.trashedAt === "number") {
+            return { active: cleanedActive, trashed: [mergedDoc, ...cleanedTrashed] };
+          }
+          const idx = docs.findIndex((d) => d.id === targetId || d.id === removeSourceId);
+          const nextActive = [...cleanedActive];
+          if (idx >= 0 && idx <= nextActive.length) nextActive.splice(idx, 0, mergedDoc);
+          else nextActive.push(mergedDoc);
+          return { active: nextActive, trashed: cleanedTrashed };
+        },
+        { forceOverwriteIds: new Set([entityId, targetId, ...(removeSourceId ? [removeSourceId] : [])]) },
+      );
+    });
+
+    await this.syncStore.enqueue({
+      ownerId: this.ownerId,
+      deviceId: this.deviceId,
+      entityType: "document",
+      entityId: mergedDoc.id,
+      action: "upsert",
+      baseRevision: remoteRevision,
+      payload: mergedDoc as unknown as Record<string, unknown>,
+      localVersion: mergedDoc.version,
+      coalesce: true,
+    });
+    this.rerunRequested = true;
+  }
+
+  private async flushOutboxBatches(gen: number): Promise<void> {
     if (!this.transport) return;
 
-    while (true) {
+    while (gen === this.sessionGeneration && this.started && !this.paused) {
       const ready = sortOperationsForPush(await this.syncStore.getReadyOperations(BATCH_SIZE));
       if (!ready.length) break;
 
@@ -862,6 +1274,10 @@ export class SyncEngine {
 
       try {
         const response = await this.transport.pushBatch(this.deviceId, ready);
+        if (gen !== this.sessionGeneration) {
+          await this.syncStore.markInFlight(ids, false);
+          return;
+        }
         const byId = new Map(ready.map((op) => [op.operationId, op]));
         const doneIds: string[] = [];
 
@@ -875,35 +1291,94 @@ export class SyncEngine {
             if (typeof result.revision === "number") {
               if (op.action === "delete") {
                 await this.syncStore.setTombstone(key, result.revision);
+                if (op.entityType === "document") {
+                  await this.syncStore.deleteDocumentBase(op.entityId);
+                }
               } else {
                 await this.syncStore.setRevision(key, result.revision);
+                if (op.entityType === "document" && typeof op.payload.content === "string") {
+                  await this.syncStore.setDocumentBase(op.entityId, op.payload.content);
+                }
               }
-              // Advance any queued follow-up mutation created while this op was in flight
-              // so it commits cleanly with exact optimistic concurrency on the next batch.
               await this.syncStore.advanceFollowUpBaseRevision(key, op.baseRevision, result.revision);
             }
           } else if (result.status === "rejected" && result.reason === "deleted_tombstone") {
-            // Remote entity was already deleted; honor deletion tombstone and prevent resurrection.
+            // Remote entity was already deleted; preserve local text in Recovery History & honor deletion.
             doneIds.push(result.operationId);
-            if (typeof result.revision === "number") {
-              await this.syncStore.setTombstone(key, result.revision);
+            if (op.entityType === "document") {
+              await this.reconcileConflictingDocument({
+                entityId: op.entityId,
+                localPayload: op.payload,
+                remotePayload: { id: op.entityId, deleted: true },
+                remoteRevision: result.revision ?? 1,
+                kind: "delete_conflict",
+              });
+            } else {
+              if (typeof result.revision === "number") {
+                await this.syncStore.setTombstone(key, result.revision);
+              }
+              await this.applyRemoteDeleteLocally(op.entityType, op.entityId);
             }
-            await this.applyRemoteDeleteLocally(op.entityType, op.entityId);
           } else if (result.status === "conflict") {
-            // Preserve both versions and let the user choose resolution without losing edits.
             doneIds.push(result.operationId);
-            await this.syncStore.putConflict({
-              id: `${key}:${result.remoteRevision ?? Date.now()}`,
-              entityType: op.entityType,
-              entityId: op.entityId,
-              kind: result.conflictKind ?? "edit_conflict",
-              detectedAt: new Date().toISOString(),
-              localPayload: op.payload,
-              remotePayload: result.remotePayload ?? {},
-              localRevision: op.baseRevision,
-              remoteRevision: result.remoteRevision ?? result.revision ?? 1,
-              operationId: op.operationId,
-            });
+            const remoteRev = result.remoteRevision ?? result.revision ?? 1;
+            if (op.entityType === "document") {
+              await this.reconcileConflictingDocument({
+                entityId: op.entityId,
+                localPayload: op.payload,
+                remotePayload: result.remotePayload ?? {},
+                remoteRevision: remoteRev,
+                kind: result.conflictKind ?? "edit_conflict",
+              });
+            } else if (op.entityType === "goal" && this.ownerId) {
+              const mergedGoal = mergeGoalRecords(
+                op.payload as unknown as Goal,
+                stripRevision(result.remotePayload ?? {}) as unknown as Goal,
+              );
+              await runWithoutSyncEcho(async () => {
+                const store = getDefaultStore();
+                const current = store.get(goalsAtom);
+                const nextGoals = current.goals.some((g) => g.id === mergedGoal.id)
+                  ? current.goals.map((g) => (g.id === mergedGoal.id ? mergedGoal : g))
+                  : [...current.goals, mergedGoal];
+                this.previousGoals = { ...current, goals: nextGoals };
+                store.set(goalsAtom, this.previousGoals);
+              });
+              await this.syncStore.setRevision(key, remoteRev);
+              await this.syncStore.enqueue({
+                ownerId: this.ownerId,
+                deviceId: this.deviceId,
+                entityType: "goal",
+                entityId: mergedGoal.id,
+                action: "upsert",
+                baseRevision: remoteRev,
+                payload: mergedGoal as unknown as Record<string, unknown>,
+                coalesce: true,
+              });
+              this.rerunRequested = true;
+            } else if (op.entityType === "calendar_block" && this.ownerId) {
+              const mergedBlock = mergeCalendarBlockRecords(
+                op.payload as unknown as Block,
+                stripRevision(result.remotePayload ?? {}) as unknown as Block,
+              );
+              await runWithoutSyncEcho(async () => {
+                await applyRemoteCalendarBlock(mergedBlock.id, mergedBlock);
+              });
+              await this.syncStore.setRevision(key, remoteRev);
+              await this.syncStore.enqueue({
+                ownerId: this.ownerId,
+                deviceId: this.deviceId,
+                entityType: "calendar_block",
+                entityId: mergedBlock.id,
+                action: "upsert",
+                baseRevision: remoteRev,
+                payload: mergedBlock as unknown as Record<string, unknown>,
+                coalesce: true,
+              });
+              this.rerunRequested = true;
+            } else {
+              await this.syncStore.setRevision(key, remoteRev);
+            }
           } else {
             doneIds.push(result.operationId);
           }
@@ -922,17 +1397,18 @@ export class SyncEngine {
     }
   }
 
-  private async pullIncrementalChanges(): Promise<void> {
-    if (!this.transport || !this.started) return;
+  private async pullIncrementalChanges(gen: number): Promise<void> {
+    if (!this.transport || !this.started || gen !== this.sessionGeneration) return;
     let cursor = await this.syncStore.getCursor();
 
-    while (this.started) {
+    while (this.started && gen === this.sessionGeneration) {
       const response = await this.transport.pullChanges(cursor, 100);
-      if (!this.started) return;
+      if (!this.started || gen !== this.sessionGeneration) return;
       if (response.changes.length > 0) {
+        this.lastActivityAt = Date.now();
         await this.applyChanges(response.changes);
       }
-      if (!this.started) return;
+      if (!this.started || gen !== this.sessionGeneration) return;
       if (response.nextSeq > cursor) {
         cursor = response.nextSeq;
         await this.syncStore.setCursor(cursor);
@@ -1016,6 +1492,13 @@ export class SyncEngine {
       if (data.documents.length > 0) {
         const remoteDocs = data.documents.map(toClientDocument);
         const remoteById = new Map(remoteDocs.map((d) => [d.id, d]));
+        const docBaseUpdates: Record<string, string> = {};
+        for (const doc of remoteDocs) {
+          if (!pendingKeys.has(entityKeyOf("document", doc.id))) {
+            docBaseUpdates[doc.id] = doc.content;
+          }
+        }
+        await this.syncStore.setDocumentBases(docBaseUpdates);
 
         await applyRemoteDocuments(
           (localDocs, localTrashed) => {
@@ -1164,18 +1647,17 @@ export class SyncEngine {
         if (hasPending && change.entityType === "document") {
           const pendingOps = await this.syncStore.getPendingForEntity(key);
           const localPayload = await resolveLocalDocPayload(pendingOps);
-          await this.syncStore.putConflict({
-            id: `${key}:delete:${change.revision}`,
-            entityType: change.entityType,
+          await this.reconcileConflictingDocument({
             entityId: change.entityId,
-            kind: "delete_conflict",
-            detectedAt: new Date().toISOString(),
             localPayload,
             remotePayload: { id: change.entityId, deleted: true },
-            localRevision: pendingOps.at(-1)?.baseRevision ?? null,
             remoteRevision: change.revision,
+            kind: "delete_conflict",
           });
           continue;
+        }
+        if (change.entityType === "document") {
+          await this.syncStore.deleteDocumentBase(change.entityId);
         }
         await this.applyRemoteDeleteLocally(change.entityType, change.entityId);
         continue;
@@ -1185,28 +1667,40 @@ export class SyncEngine {
       if (hasPending && change.entityType === "goal") continue;
       // Upsert change
       const payload = change.payload ?? {};
-      if (hasPending && (change.entityType === "document" || change.entityType === "calendar_block")) {
+      if (hasPending && change.entityType === "document") {
         const pendingOps = await this.syncStore.getPendingForEntity(key);
         const localPayload = await resolveLocalDocPayload(pendingOps);
-        if (
-          change.entityType !== "document" ||
-          documentContentDiffers(localPayload, payload)
-        ) {
-          // NEVER overwrite an unsynchronized local document — preserve both versions as conflict!
-          await this.syncStore.putConflict({
-            id: `${key}:${change.revision}`,
-            entityType: change.entityType,
-            entityId: change.entityId,
-            kind: "edit_conflict",
-            detectedAt: new Date().toISOString(),
-            localPayload,
-            remotePayload: payload,
-            localRevision: pendingOps.at(-1)?.baseRevision ?? null,
-            remoteRevision: change.revision,
-            operationId: pendingOps.at(-1)?.operationId,
-          });
-          continue;
-        }
+        await this.reconcileConflictingDocument({
+          entityId: change.entityId,
+          localPayload,
+          remotePayload: payload,
+          remoteRevision: change.revision,
+          kind: "edit_conflict",
+        });
+        continue;
+      }
+      if (hasPending && change.entityType === "calendar_block" && this.ownerId) {
+        const pendingOps = await this.syncStore.getPendingForEntity(key);
+        const localBlock = (pendingOps.at(-1)?.payload ?? {}) as unknown as Block;
+        const remoteBlock = stripRevision(payload) as unknown as Block;
+        const mergedBlock = mergeCalendarBlockRecords(localBlock, remoteBlock);
+        await this.syncStore.removeOperationsForEntity(key);
+        await this.syncStore.setRevision(key, change.revision);
+        await runWithoutSyncEcho(async () => {
+          await applyRemoteCalendarBlock(mergedBlock.id, mergedBlock);
+        });
+        await this.syncStore.enqueue({
+          ownerId: this.ownerId,
+          deviceId: this.deviceId,
+          entityType: "calendar_block",
+          entityId: mergedBlock.id,
+          action: "upsert",
+          baseRevision: change.revision,
+          payload: mergedBlock as unknown as Record<string, unknown>,
+          coalesce: true,
+        });
+        this.rerunRequested = true;
+        continue;
       }
 
       await this.syncStore.setRevision(key, change.revision);
@@ -1226,6 +1720,7 @@ export class SyncEngine {
           case "document": {
             const incoming = toClientDocument(payload);
             const currentDocs = store.get(documentsAtom);
+            await this.syncStore.setDocumentBase(incoming.id, incoming.content);
             if (typeof incoming.trashedAt === "number") {
               await applyRemoteDocuments((docs, trashed) => ({
                 active: docs.filter((d) => d.id !== incoming.id),
@@ -1242,16 +1737,13 @@ export class SyncEngine {
                 entityKeyOf("document", colliding.id),
               );
               if (collidingDirty || colliding.content.trim().length > 0) {
-                await this.syncStore.putConflict({
-                  id: `${entityKeyOf("document", colliding.id)}:date:${change.revision}`,
-                  entityType: "document",
+                await this.reconcileConflictingDocument({
                   entityId: colliding.id,
-                  kind: "date_collision",
-                  detectedAt: new Date().toISOString(),
                   localPayload: colliding as unknown as Record<string, unknown>,
                   remotePayload: payload,
-                  localRevision: null,
                   remoteRevision: change.revision,
+                  kind: "date_collision",
+                  removeSourceId: colliding.id,
                 });
                 return;
               }

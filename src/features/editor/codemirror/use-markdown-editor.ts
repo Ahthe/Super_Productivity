@@ -1,7 +1,7 @@
 import { defaultKeymap, historyKeymap, history } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
-import { Compartment, EditorState, Prec } from "@codemirror/state";
+import { Annotation, Compartment, EditorState, Prec, Transaction } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { useAtom, useAtomValue } from "jotai";
 import { useRef, useEffect, useLayoutEffect } from "react";
@@ -37,6 +37,8 @@ import { isPersistedEdit } from "./persisted-edit";
 import { usePaperMode } from "../../../utils/hooks/use-paper-mode";
 import { shouldAutoFocusEditorOnLoad } from "../../../utils/focus-policy";
 import { consumeEditorCheckpoint } from "../../../utils/hooks/use-pwa";
+
+export const remoteSyncAnnotation = Annotation.define<boolean>();
 
 const useTaskHandler = (managed: boolean) => {
   const { taskAutoFlushMode } = useTaskAutoFlush();
@@ -91,8 +93,34 @@ export const useMarkdownEditor = (
   // own debounced echo (possibly already stale because the user kept typing)
   // and must not roll the editor back.
   const lastWroteFromEditorRef = useRef<string | null>(null);
+  const deferredRemoteContentRef = useRef<string | null>(null);
   const pendingFlushRef = useRef<number | null>(null);
   const pendingEditRef = useRef<{ view: EditorView } | null>(null);
+
+  const applyExternalContentToView = useRef<(view: EditorView, nextContent: string) => void>(() => {});
+  applyExternalContentToView.current = (view: EditorView, nextContent: string) => {
+    const currentDocContent = view.state.doc.toString();
+    if (nextContent === currentDocContent) return;
+
+    let from = 0;
+    let to = currentDocContent.length;
+    let end = nextContent.length;
+    while (from < to && from < end && currentDocContent[from] === nextContent[from]) from++;
+    while (to > from && end > from && currentDocContent[to - 1] === nextContent[end - 1]) {
+      to--;
+      end--;
+    }
+    const prevScrollTop = view.scrollDOM.scrollTop;
+    const prevScrollLeft = view.scrollDOM.scrollLeft;
+    lastWroteFromEditorRef.current = null;
+    view.dispatch({
+      changes: { from, to, insert: nextContent.slice(from, end) },
+      annotations: [remoteSyncAnnotation.of(true), Transaction.addToHistory.of(false)],
+    });
+    // Preserve viewport scroll cleanly so background sync never jumps the user's reading position
+    if (view.scrollDOM.scrollTop !== prevScrollTop) view.scrollDOM.scrollTop = prevScrollTop;
+    if (view.scrollDOM.scrollLeft !== prevScrollLeft) view.scrollDOM.scrollLeft = prevScrollLeft;
+  };
 
   const flushPendingMultiEdit = useRef<() => void>(() => {});
   flushPendingMultiEdit.current = () => {
@@ -213,6 +241,13 @@ export const useMarkdownEditor = (
         EditorView.domEventHandlers({
           blur() {
             flushPendingMultiEdit.current();
+          },
+          compositionend(_event, view) {
+            const deferred = deferredRemoteContentRef.current;
+            if (deferred !== null) {
+              deferredRemoteContentRef.current = null;
+              applyExternalContentToView.current(view, deferred);
+            }
           },
         }),
         EditorView.updateListener.of((update) => {
@@ -367,36 +402,26 @@ export const useMarkdownEditor = (
     });
   }, [cursorMotionCompartment, effectiveCursorMotion]);
 
-  // Apply committed external updates before the next input event.
+  // Apply committed external/remote updates cleanly via minimal CodeMirror transactions
+  // without interrupting IME composition, jumping scroll, polluting undo, or stealing focus.
   useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view) return;
 
-    // Fast O(1) guard: if `content` is our own write echoing back (or we have an
-    // active burst pending for this same document), skip serializing the whole doc.
-    if (content === lastWroteFromEditorRef.current || pendingEditRef.current) {
+    // Fast O(1) guard: if `content` is our own write echoing back, skip.
+    if (content === lastWroteFromEditorRef.current) {
       return;
     }
 
-    // Get the current document content
-    const currentDocContent = view.state.doc.toString();
-
-    // Skip if content is exactly the same as current editor content
-    // This prevents cyclic updates when our own changes come back through the state
-    if (content === currentDocContent) {
+    // Defer remote application during active IME composition or uncommitted large-doc burst;
+    // it will apply immediately as soon as composition/burst settles.
+    if (view.composing || pendingEditRef.current) {
+      deferredRemoteContentRef.current = content;
       return;
     }
 
-    // Keep the caret and module anchors attached to unchanged text during calendar edits.
-    let from = 0,
-      to = currentDocContent.length,
-      end = content.length;
-    while (from < to && from < end && currentDocContent[from] === content[from]) from++;
-    while (to > from && end > from && currentDocContent[to - 1] === content[end - 1]) {
-      to--;
-      end--;
-    }
-    view.dispatch({ changes: { from, to, insert: content.slice(from, end) } });
+    deferredRemoteContentRef.current = null;
+    applyExternalContentToView.current(view, content);
   }, [content, documentId]);
 
   return {

@@ -136,6 +136,9 @@ export default defineConfig({
       template: "treemap",
     }),
   ],
+  optimizeDeps: {
+    include: ["sonner"],
+  },
   server: {
     port: 3000,
   },

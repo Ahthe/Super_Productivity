@@ -14,7 +14,6 @@ import {
   signUpWithEmail,
 } from "./auth";
 import {
-  continueLocallyForAccount,
   importWorkspaceToAccount,
   inspectWorkspaceSummary,
   openCloudWorkspaceForAccount,
@@ -80,6 +79,19 @@ export function AuthDialog({
     !inOwnAccountWorkspace &&
     (!existingMeta || existingMeta.mode === "local");
 
+  // Returning user with a remembered cloud/imported workspace enters directly without a modal
+  useEffect(() => {
+    if (
+      auth.status === "signed_in" &&
+      auth.user &&
+      !inOwnAccountWorkspace &&
+      existingMeta &&
+      (existingMeta.mode === "cloud" || existingMeta.mode === "imported")
+    ) {
+      openCloudWorkspaceForAccount({ userId: auth.user.id, email: auth.user.email });
+    }
+  }, [auth.status, auth.user, inOwnAccountWorkspace, existingMeta]);
+
   useEffect(() => {
     setFocusIntent("form");
     const node = dialogRef.current;
@@ -104,18 +116,26 @@ export function AuthDialog({
     }
   }, [auth.status, auth.user, needsWorkspaceChoice, close]);
 
+  // Inspect guest workspace; if it is empty, open the account's cloud workspace automatically
+  // with zero unnecessary decision screen (6.6D Guest Workspace Rules).
   useEffect(() => {
-    if (!needsWorkspaceChoice) return;
+    if (!needsWorkspaceChoice || !auth.user) return;
     let active = true;
+    const signedInUser = auth.user;
     void inspectWorkspaceSummary(guest)
       .then((summary) => {
-        if (active) setMigrationPreview(summary);
+        if (!active) return;
+        if (!summary.hasMeaningfulData) {
+          openCloudWorkspaceForAccount({ userId: signedInUser.id, email: signedInUser.email });
+          return;
+        }
+        setMigrationPreview(summary);
       })
       .catch(() => undefined);
     return () => {
       active = false;
     };
-  }, [needsWorkspaceChoice]);
+  }, [needsWorkspaceChoice, auth.user]);
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -223,7 +243,7 @@ export function AuthDialog({
   };
 
   const headingText = needsWorkspaceChoice
-    ? "Choose workspace"
+    ? "Bring your notes into this account?"
     : mode === "verify"
       ? "Check your email"
       : mode === "reset"
@@ -258,12 +278,13 @@ export function AuthDialog({
         {needsWorkspaceChoice && auth.user ? (
           <div className="sp-auth-stack">
             <p className="sp-auth-subtitle">
-              Signed in as <strong>{auth.user.email}</strong>. Choose how to start on this device.
+              Your existing notes will be saved to <strong>{auth.user.email}</strong> and become available on your other
+              devices.
             </p>
             <div className="sp-sync-notice">
               {migrationPreview ? (
                 <p>
-                  Local workspace:{" "}
+                  Found on this device:{" "}
                   {[
                     count(migrationPreview.pages, "active page"),
                     ...(migrationPreview.trashedPages > 0
@@ -271,13 +292,13 @@ export function AuthDialog({
                       : []),
                     count(migrationPreview.goals, "goal"),
                     count(migrationPreview.blocks, "block"),
-                    count(migrationPreview.snapshots, "snapshot"),
+                    ...(migrationPreview.snapshots > 0 ? [count(migrationPreview.snapshots, "snapshot")] : []),
                   ].join(" · ")}
                 </p>
               ) : (
-                <p>Inspecting your local workspace…</p>
+                <p>Checking notes on this device…</p>
               )}
-              <p>Your original local workspace stays untouched.</p>
+              <p>Your local guest copy stays untouched either way.</p>
             </div>
             {error && (
               <p id={errorId} role="alert" className="sp-sync-error">
@@ -287,7 +308,7 @@ export function AuthDialog({
             <button
               type="button"
               className="sp-btn sp-btn-primary sp-sync-primary"
-              disabled={locked}
+              disabled={locked || !migrationPreview}
               onClick={() => {
                 if (!auth.user) return;
                 setError("");
@@ -301,17 +322,17 @@ export function AuthDialog({
                     if (res.reason === "already_initialized") {
                       setMigrationBusy(false);
                       setError(
-                        "This account workspace already has saved data. Open your cloud workspace instead so existing notes are not overwritten.",
+                        "This account already has saved notes. Choose Keep separate to open your cloud notes without overwriting them.",
                       );
                     }
                   })
                   .catch(() => {
                     setMigrationBusy(false);
-                    setError("Could not import local workspace.");
+                    setError("Could not import local notes.");
                   });
               }}
             >
-              {migrationBusy ? "Importing…" : "Import my existing local workspace"}
+              {migrationBusy ? "Bringing notes…" : "Bring my notes"}
             </button>
             <button
               type="button"
@@ -322,19 +343,7 @@ export function AuthDialog({
                 openCloudWorkspaceForAccount({ userId: auth.user.id, email: auth.user.email });
               }}
             >
-              Open my cloud workspace
-            </button>
-            <button
-              type="button"
-              className="sp-btn sp-btn-ghost"
-              disabled={migrationBusy}
-              onClick={() => {
-                if (!auth.user) return;
-                continueLocallyForAccount({ userId: auth.user.id, email: auth.user.email });
-                close();
-              }}
-            >
-              Continue locally
+              Keep separate
             </button>
           </div>
         ) : mode === "verify" ? (

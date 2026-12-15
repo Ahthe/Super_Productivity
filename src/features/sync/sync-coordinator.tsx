@@ -6,7 +6,8 @@ import { authStateAtom, completePasswordRecovery, initAuth, MIN_PASSWORD_LENGTH 
 import { AuthDialog, type AuthDialogMode, type OpenAuthDialogDetail } from "./auth-dialog";
 import { ConflictDialog } from "./conflict-dialog";
 import { getSyncEngine } from "./engine";
-import { accountIdFromScope, scope } from "./scope";
+import { openCloudWorkspaceForAccount } from "./migration";
+import { accountIdFromScope, getAccountWorkspaceMeta, guest, scope } from "./scope";
 
 function RecoveryDialog() {
   const ref = useRef<HTMLDialogElement>(null);
@@ -146,6 +147,14 @@ export function SyncCoordinator() {
 
   useEffect(() => {
     const scopeAccountId = accountIdFromScope(scope);
+    // Returning signed-in user landing on guest enters their remembered account workspace directly
+    if (!scopeAccountId && scope === guest && auth.status === "signed_in" && auth.user) {
+      const meta = getAccountWorkspaceMeta(auth.user.id);
+      if (meta && (meta.mode === "cloud" || meta.mode === "imported")) {
+        openCloudWorkspaceForAccount({ userId: auth.user.id, email: auth.user.email });
+      }
+      return;
+    }
     if (!scopeAccountId) return;
 
     const engine = getSyncEngine();

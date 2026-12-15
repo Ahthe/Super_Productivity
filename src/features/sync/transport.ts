@@ -73,11 +73,18 @@ export class SyncAuthError extends Error {
   }
 }
 
+export type RealtimeChannelStatus = "SUBSCRIBED" | "CLOSED" | "CHANNEL_ERROR" | "TIMED_OUT";
+
 export type SyncTransport = {
   pushBatch(deviceId: string, operations: OutboxOperation[]): Promise<PushBatchResponse>;
   pullChanges(afterSeq: number, limit?: number): Promise<PullChangesResponse>;
   bootstrap(): Promise<BootstrapResponse>;
-  subscribe(ownerId: string, onRemoteChange: (deviceId?: string) => void): () => void;
+  subscribe(
+    ownerId: string,
+    onRemoteChange: (deviceId?: string) => void,
+    onStatusChange?: (status: RealtimeChannelStatus) => void,
+  ): () => void;
+  refreshSession?: () => Promise<boolean>;
 };
 
 function isAuthError(error: { message?: string; code?: string; status?: number } | null): boolean {
@@ -94,7 +101,29 @@ function isAuthError(error: { message?: string; code?: string; status?: number }
   );
 }
 
-export function createSupabaseTransport(client: SupabaseClient): SyncTransport {
+const DEFAULT_RPC_TIMEOUT_MS = 15_000;
+
+function withTimeout<T>(promise: PromiseLike<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  return new Promise<T>((resolve, reject) => {
+    timer = setTimeout(() => {
+      timer = null;
+      reject(new Error(`${label} timed out. Will retry automatically.`));
+    }, timeoutMs);
+    Promise.resolve(promise).then(
+      (value) => {
+        if (timer) clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        if (timer) clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+export function createSupabaseTransport(client: SupabaseClient, timeoutMs = DEFAULT_RPC_TIMEOUT_MS): SyncTransport {
   return {
     async pushBatch(deviceId, operations) {
       const payload = operations.map((op) => ({
@@ -105,10 +134,14 @@ export function createSupabaseTransport(client: SupabaseClient): SyncTransport {
         baseRevision: op.baseRevision,
         payload: op.payload,
       }));
-      const { data, error } = await client.rpc("sync_push_batch", {
-        p_device_id: deviceId,
-        p_operations: payload,
-      });
+      const { data, error } = await withTimeout(
+        client.rpc("sync_push_batch", {
+          p_device_id: deviceId,
+          p_operations: payload,
+        }),
+        timeoutMs,
+        "Sync upload",
+      );
       if (error) {
         if (isAuthError(error)) throw new SyncAuthError(error.message);
         throw new Error(error.message);
@@ -117,10 +150,14 @@ export function createSupabaseTransport(client: SupabaseClient): SyncTransport {
     },
 
     async pullChanges(afterSeq, limit = 100) {
-      const { data, error } = await client.rpc("sync_pull_changes", {
-        p_after_seq: afterSeq,
-        p_limit: limit,
-      });
+      const { data, error } = await withTimeout(
+        client.rpc("sync_pull_changes", {
+          p_after_seq: afterSeq,
+          p_limit: limit,
+        }),
+        timeoutMs,
+        "Sync pull",
+      );
       if (error) {
         if (isAuthError(error)) throw new SyncAuthError(error.message);
         throw new Error(error.message);
@@ -129,7 +166,7 @@ export function createSupabaseTransport(client: SupabaseClient): SyncTransport {
     },
 
     async bootstrap() {
-      const { data, error } = await client.rpc("sync_bootstrap");
+      const { data, error } = await withTimeout(client.rpc("sync_bootstrap"), timeoutMs, "Workspace load");
       if (error) {
         if (isAuthError(error)) throw new SyncAuthError(error.message);
         throw new Error(error.message);
@@ -137,11 +174,20 @@ export function createSupabaseTransport(client: SupabaseClient): SyncTransport {
       return data as BootstrapResponse;
     },
 
-    subscribe(ownerId, onRemoteChange) {
+    async refreshSession() {
+      try {
+        const { data, error } = await withTimeout(client.auth.refreshSession(), timeoutMs, "Session refresh");
+        return !error && Boolean(data.session?.access_token);
+      } catch {
+        return false;
+      }
+    },
+
+    subscribe(ownerId, onRemoteChange, onStatusChange) {
       let channel: RealtimeChannel | null = null;
       try {
         channel = client
-          .channel(`sp-sync-${ownerId}`)
+          .channel(`sp-sync-${ownerId}-${crypto.randomUUID().slice(0, 8)}`)
           .on(
             "postgres_changes",
             {
@@ -155,9 +201,18 @@ export function createSupabaseTransport(client: SupabaseClient): SyncTransport {
               onRemoteChange(record?.device_id);
             },
           )
-          .subscribe();
+          .subscribe((status) => {
+            if (
+              status === "SUBSCRIBED" ||
+              status === "CLOSED" ||
+              status === "CHANNEL_ERROR" ||
+              status === "TIMED_OUT"
+            ) {
+              onStatusChange?.(status);
+            }
+          });
       } catch {
-        // Fallback incremental polling handles delivery if Realtime fails to open.
+        onStatusChange?.("CHANNEL_ERROR");
       }
       return () => {
         if (channel) {

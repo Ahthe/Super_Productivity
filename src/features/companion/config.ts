@@ -28,10 +28,11 @@ export const HEAD_TRAVEL = 6;
 export const EAR_LAG_TRAVEL = 3;
 
 export const IDLE_LOOK_TARGETS: Array<[number, number]> = [
-  [-0.55, -0.45],
-  [-0.2, -0.55],
-  [0.15, -0.4],
-  [-0.7, -0.1],
+  [-0.65, -0.45],
+  [-0.25, -0.6],
+  [0.25, -0.42],
+  [-0.75, -0.05],
+  [0.45, -0.15],
   [0, 0],
 ];
 
@@ -40,12 +41,13 @@ export const R_NEAR = 130;
 export const R_FAR = 420;
 export const R_TRACK_SAT = 110;
 export const LID_STAGGER_MS = 18;
-export const SACCADE_MS = 120;
+export const SACCADE_MS = 130;
 
-export const TYPING_CALM_MS = 4500;
-export const TASK_REACTION_COOLDOWN_MS = 4500;
-export const BORED_AFTER_MS = 35_000;
-export const DROWSY_AFTER_MS = 65_000;
+export const TYPING_CALM_MS = 4200;
+export const TOUCH_GLANCE_MS = 2400;
+export const TASK_REACTION_COOLDOWN_MS = 3200;
+export const BORED_AFTER_MS = 24_000;
+export const DROWSY_AFTER_MS = 48_000;
 
 export const POLICY: Record<CompanionMode, PosePolicy> = {
   idle: {
@@ -59,52 +61,52 @@ export const POLICY: Record<CompanionMode, PosePolicy> = {
     gain: 0.6,
   },
   tracking: {
-    earY: 27,
-    earSpread: -2,
-    lidRy: 14.8,
+    earY: 26,
+    earSpread: -2.5,
+    lidRy: 15,
     lidCy: 0,
-    eyeRx: 8.2,
+    eyeRx: 8.3,
     flatTop: 0,
-    slant: 0.06,
+    slant: 0.08,
     gain: 0.9,
   },
   curious: {
-    earY: 26,
-    earSpread: -2,
-    lidRy: 15.5,
-    lidCy: 0,
-    eyeRx: 8.8,
+    earY: 22,
+    earSpread: -3.5,
+    lidRy: 16.4,
+    lidCy: -0.8,
+    eyeRx: 9.1,
     flatTop: 0,
-    slant: 0,
+    slant: 0.04,
     gain: 0.85,
   },
   attentive: {
-    earY: 30,
-    earSpread: -1,
-    lidRy: 13.8,
-    lidCy: 0,
-    eyeRx: 7.8,
+    earY: 25,
+    earSpread: -2,
+    lidRy: 14.8,
+    lidCy: -0.5,
+    eyeRx: 8.2,
     flatTop: 0,
     slant: 0,
     gain: 0,
   },
   bored: {
     earY: 44,
-    earSpread: 5,
-    lidRy: 10,
-    lidCy: 3,
+    earSpread: 5.5,
+    lidRy: 9.5,
+    lidCy: 3.5,
     eyeRx: 7.8,
-    flatTop: 0.45,
+    flatTop: 0.48,
     slant: 0,
     gain: 0,
   },
   drowsy: {
-    earY: 51,
-    earSpread: 10,
-    lidRy: 6.5,
-    lidCy: 7.5,
+    earY: 52,
+    earSpread: 10.5,
+    lidRy: 6.2,
+    lidCy: 7.8,
     eyeRx: 7.8,
-    flatTop: 0.72,
+    flatTop: 0.74,
     slant: 0,
     gain: 0,
   },

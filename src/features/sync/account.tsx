@@ -5,9 +5,8 @@ import { scheduledBlocks } from "../calendar/schedule";
 import { authStateAtom, signOutAccount } from "./auth";
 import { openAuthDialog } from "./auth-dialog";
 import type { preview } from "./backup";
-import { getSyncEngine, syncStateAtom, type SyncDisplayStatus } from "./engine";
+import { getSyncEngine, syncStateAtom, type SyncEngineState } from "./engine";
 import {
-  continueLocallyForAccount,
   importWorkspaceToAccount,
   inspectWorkspaceSummary,
   openCloudWorkspaceForAccount,
@@ -28,26 +27,66 @@ function count(value: number, unit: string) {
   return `${value} ${unit}${value === 1 ? "" : "s"}`;
 }
 
-function statusLabel(
-  status: SyncDisplayStatus,
-  pendingCount: number,
-  lastSyncedAt: string | null,
+type CalmStatus = {
+  dot: "saved" | "syncing" | "offline" | "paused" | "conflict";
+  label: string;
+};
+
+function resolveRawStatus(
+  syncState: SyncEngineState,
   saveStatus: "saving" | "error" | "saved",
-): string {
-  if (saveStatus === "error") return "Couldn't save changes";
-  switch (status) {
-    case "conflict":
-      return "Review changes";
-    case "syncing":
-      return "Syncing…";
-    case "paused":
-      return "Sync pending";
-    case "offline":
-      return "Saved on this device";
-    case "saved":
-      if (pendingCount > 0) return "Sync pending";
-      return lastSyncedAt ? "Synced" : "Saved on this device";
+): CalmStatus {
+  if (saveStatus === "error") {
+    return { dot: "conflict", label: "Changes saved locally. Sync needs attention." };
   }
+  if (syncState.status === "conflict" || syncState.conflictCount > 0) {
+    return { dot: "conflict", label: "Changes saved locally. Sync needs attention." };
+  }
+  if (syncState.status === "offline") {
+    return { dot: "offline", label: "Saved on this device" };
+  }
+  if (syncState.status === "paused") {
+    return { dot: "paused", label: "Sign in to continue syncing" };
+  }
+  if (syncState.consecutiveErrors >= 3) {
+    return { dot: "conflict", label: "Changes saved locally. Sync needs attention." };
+  }
+  if (!syncState.lastSyncedAt && syncState.status === "syncing") {
+    return { dot: "syncing", label: "Connecting…" };
+  }
+  if (syncState.pendingCount > 0 || saveStatus === "saving" || syncState.status === "syncing") {
+    return { dot: "syncing", label: "Saving…" };
+  }
+  if (syncState.lastSyncedAt) {
+    return { dot: "saved", label: "Synced" };
+  }
+  return { dot: "offline", label: "Saved on this device" };
+}
+
+/**
+ * Delays brief transient "Saving…" transitions by 350ms so normal typing never
+ * flickers between Synced and Saving… on every keystroke, while never falsely
+ * showing Synced once pending work remains queued.
+ */
+function useCalmSyncStatus(
+  syncState: SyncEngineState,
+  saveStatus: "saving" | "error" | "saved",
+): CalmStatus {
+  const raw = resolveRawStatus(syncState, saveStatus);
+  const [displayed, setDisplayed] = useState<CalmStatus>(raw);
+
+  useEffect(() => {
+    if (raw.label === displayed.label && raw.dot === displayed.dot) return;
+    const isTransientSaving = raw.label === "Saving…" && displayed.label === "Synced";
+    if (!isTransientSaving) {
+      setDisplayed(raw);
+      return;
+    }
+    const timer = window.setTimeout(() => setDisplayed(raw), 350);
+    return () => window.clearTimeout(timer);
+  }, [raw.label, raw.dot, displayed.label, displayed.dot, raw]);
+
+  return displayed;
 }
 
 function formatLastSync(iso: string | null): string {
@@ -64,6 +103,7 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
   const saved = useAtomValue(saveStatusAtom);
   const auth = useAtomValue(authStateAtom);
   const syncState = useAtomValue(syncStateAtom);
+  const calmStatus = useCalmSyncStatus(syncState, saved);
 
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState("");
@@ -71,9 +111,8 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
 
   const [migrationPreview, setMigrationPreview] = useState<WorkspacePreviewSummary | null>(null);
   const [migrationBusy, setMigrationBusy] = useState(false);
-  const [continuedLocally, setContinuedLocally] = useState(false);
 
-  // Existing local backup / restore state
+  // Local backup / restore state
   const [selected, set] = useState<Awaited<ReturnType<typeof preview>>>();
   const [error, fail] = useState("");
   const [busy, pending] = useState(false);
@@ -86,21 +125,26 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
     auth.status === "signed_in" &&
     Boolean(auth.user) &&
     !inOwnAccountWorkspace &&
-    (!existingMeta || existingMeta.mode === "local") &&
-    !continuedLocally;
+    (!existingMeta || existingMeta.mode === "local");
 
   useEffect(() => {
-    if (!needsWorkspaceChoice) return;
+    if (!needsWorkspaceChoice || !auth.user) return;
     let active = true;
+    const signedInUser = auth.user;
     void inspectWorkspaceSummary(guest)
       .then((summary) => {
-        if (active) setMigrationPreview(summary);
+        if (!active) return;
+        if (!summary.hasMeaningfulData) {
+          openCloudWorkspaceForAccount({ userId: signedInUser.id, email: signedInUser.email });
+          return;
+        }
+        setMigrationPreview(summary);
       })
       .catch(() => undefined);
     return () => {
       active = false;
     };
-  }, [needsWorkspaceChoice]);
+  }, [needsWorkspaceChoice, auth.user]);
 
   async function runBackupAction(action: () => Promise<void>) {
     fail("");
@@ -159,10 +203,10 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
 
         {auth.status === "loading" && (
           <div className="sp-sync-header">
-            <strong>Checking account</strong>
+            <strong>Account</strong>
             <span className="sp-sync-status" data-status="syncing">
               <span className="sp-sync-dot" aria-hidden="true" />
-              Syncing…
+              Connecting…
             </span>
           </div>
         )}
@@ -176,23 +220,16 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
                 {saved === "error" ? "Couldn't save changes" : "Saved on this device"}
               </span>
             </div>
-            <p className="sp-sync-meta">Sign in to sync across devices, or keep writing locally.</p>
+            <p className="sp-sync-meta">Sign in to sync automatically across your devices.</p>
             {auth.notice && (
               <p role="alert" className="sp-sync-error">
                 {auth.notice}
               </p>
             )}
-            <button
-              type="button"
-              className="sp-sync-primary"
-              onClick={() => launchAuth("signin")}
-            >
+            <button type="button" className="sp-sync-primary" onClick={() => launchAuth("signin")}>
               Sign in
             </button>
-            <button
-              type="button"
-              onClick={() => launchAuth("signup")}
-            >
+            <button type="button" onClick={() => launchAuth("signup")}>
               Create account
             </button>
           </>
@@ -201,19 +238,19 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
         {auth.status === "session_expired" && (
           <>
             <div className="sp-sync-header">
-              <strong>Account paused</strong>
+              <strong>Account</strong>
               <span className="sp-sync-status" data-status="paused">
                 <span className="sp-sync-dot" aria-hidden="true" />
-                Sync pending
+                Sign in to continue syncing
               </span>
             </div>
             <p className="sp-sync-meta">
-              Your session expired. Unsynced edits ({syncState.pendingCount}) are safely kept on this device.
+              Your edits ({syncState.pendingCount}) are safely saved on this device.
             </p>
             <button
               type="button"
               className="sp-sync-primary"
-              onClick={() => launchAuth("signin", "Sign in again to resume syncing.")}
+              onClick={() => launchAuth("signin", "Sign in to continue syncing")}
             >
               Sign in again
             </button>
@@ -228,32 +265,15 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
               </span>
               <span
                 className="sp-sync-status"
-                data-status={saved === "error" ? "conflict" : inOwnAccountWorkspace ? syncState.status : "paused"}
+                data-status={inOwnAccountWorkspace ? calmStatus.dot : "offline"}
               >
                 <span className="sp-sync-dot" aria-hidden="true" />
-                {inOwnAccountWorkspace
-                  ? statusLabel(syncState.status, syncState.pendingCount, syncState.lastSyncedAt, saved)
-                  : saved === "error"
-                    ? "Couldn't save changes"
-                    : "Saved on this device"}
+                {inOwnAccountWorkspace ? calmStatus.label : "Saved on this device"}
               </span>
             </div>
 
             {inOwnAccountWorkspace ? (
               <>
-                <p className="sp-sync-meta">
-                  {syncState.status === "offline"
-                    ? "Offline · Writing continues locally and syncs when reconnected."
-                    : `Last sync · ${formatLastSync(syncState.lastSyncedAt)}`}
-                  {syncState.pendingCount > 0 ? ` · ${count(syncState.pendingCount, "pending change")}` : ""}
-                </p>
-
-                {syncState.lastError && syncState.status !== "syncing" && (
-                  <p role="alert" className="sp-sync-error">
-                    {syncState.lastError}
-                  </p>
-                )}
-
                 {syncState.conflictCount > 0 && (
                   <button
                     type="button"
@@ -270,7 +290,7 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
                 {confirmSignOut ? (
                   <div className="sp-sync-notice">
                     <p>
-                      You have {count(syncState.pendingCount, "unsynced change")}. Sync or export before signing out.
+                      {count(syncState.pendingCount, "change")} still waiting to upload. Wait for sync or sign out now?
                     </p>
                     <button
                       type="button"
@@ -280,29 +300,25 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
                     >
                       Sync and sign out
                     </button>
-                    <button
-                      type="button"
-                      disabled={authBusy}
-                      onClick={() => void handleSignOut(false)}
-                    >
+                    <button type="button" disabled={authBusy} onClick={() => void handleSignOut(false)}>
                       Sign out anyway
                     </button>
-                    <button
-                      type="button"
-                      disabled={authBusy}
-                      onClick={() => setConfirmSignOut(false)}
-                    >
+                    <button type="button" disabled={authBusy} onClick={() => setConfirmSignOut(false)}>
                       Cancel
                     </button>
                   </div>
                 ) : (
-                  <div className="sp-sync-row">
+                  <>
                     <button
                       type="button"
-                      disabled={syncState.status === "syncing" || authBusy}
-                      onClick={() => void getSyncEngine().syncNow()}
+                      disabled={busy}
+                      onClick={() =>
+                        runBackupAction(async () => {
+                          await (await import("./backup")).download();
+                        })
+                      }
                     >
-                      Sync now
+                      Export backup
                     </button>
                     <button
                       type="button"
@@ -314,17 +330,88 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
                     >
                       Sign out
                     </button>
-                  </div>
+                  </>
                 )}
+
+                <details className="sp-sync-details">
+                  <summary>Details &amp; restore</summary>
+                  <div className="sp-sync-details-body">
+                    <p className="sp-sync-meta">
+                      Last synced: {formatLastSync(syncState.lastSyncedAt)}
+                      {syncState.pendingCount > 0 ? ` · ${count(syncState.pendingCount, "pending change")}` : ""}
+                    </p>
+                    {syncState.lastError && syncState.consecutiveErrors > 0 && (
+                      <p role="alert" className="sp-sync-error">
+                        {syncState.lastError}
+                      </p>
+                    )}
+                    {(list.length > 0 || scope !== guest) && (
+                      <select
+                        aria-label="Local workspace"
+                        value={scope}
+                        disabled={locked}
+                        onChange={(e) => switchWorkspace(e.target.value)}
+                      >
+                        <option value={guest}>Guest workspace</option>
+                        {scopeAccountId && <option value={scope}>Account workspace</option>}
+                        {list.map((c, i) => (
+                          <option key={c.id} value={c.id}>
+                            Copy {i + 1} · {new Date(c.created).toLocaleDateString()}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <label>
+                      Preview backup
+                      <input
+                        type="file"
+                        accept=".json,application/json"
+                        disabled={locked}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = "";
+                          set(undefined);
+                          if (file) void runBackupAction(async () => set(await (await import("./backup")).preview(file)));
+                        }}
+                      />
+                    </label>
+                    {selected && (
+                      <>
+                        <p>
+                          {[
+                            count(selected.data.pages.length, "page"),
+                            ...(selected.trashedPages > 0 ? [count(selected.trashedPages, "deleted page")] : []),
+                            count(selected.goals, "goal"),
+                            count(selected.data.blocks.length + scheduledBlocks(selected.data.pages).length, "block"),
+                            count(selected.snapshots, "snapshot"),
+                          ].join(" · ")}
+                        </p>
+                        <p>Opens a separate local copy. Your current pages stay here.</p>
+                        <button
+                          type="button"
+                          className="sp-sync-primary"
+                          disabled={locked}
+                          onClick={() =>
+                            runBackupAction(async () =>
+                              switchWorkspace(await (await import("./backup")).restore(selected.data)),
+                            )
+                          }
+                        >
+                          Restore as copy
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </details>
               </>
             ) : (
               <>
                 {needsWorkspaceChoice ? (
                   <div className="sp-sync-notice">
-                    <strong>Choose workspace</strong>
+                    <strong>Bring your notes into this account?</strong>
                     {migrationPreview ? (
                       <p>
-                        Local workspace:{" "}
+                        Found on this device:{" "}
                         {[
                           count(migrationPreview.pages, "active page"),
                           ...(migrationPreview.trashedPages > 0
@@ -332,13 +419,11 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
                             : []),
                           count(migrationPreview.goals, "goal"),
                           count(migrationPreview.blocks, "block"),
-                          count(migrationPreview.snapshots, "snapshot"),
                         ].join(" · ")}
                       </p>
                     ) : (
-                      <p>Inspecting your local workspace…</p>
+                      <p>Checking notes on this device…</p>
                     )}
-                    <p>Your original local workspace stays untouched.</p>
                     {authError && (
                       <p role="alert" className="sp-sync-error">
                         {authError}
@@ -347,7 +432,7 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
                     <button
                       type="button"
                       className="sp-sync-primary"
-                      disabled={migrationBusy || locked}
+                      disabled={migrationBusy || locked || !migrationPreview}
                       onClick={() => {
                         if (!auth.user) return;
                         setAuthError("");
@@ -361,17 +446,17 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
                             if (res.reason === "already_initialized") {
                               setMigrationBusy(false);
                               setAuthError(
-                                "This account workspace already has saved data. Open your cloud workspace instead so existing notes are not overwritten.",
+                                "This account already has saved notes. Choose Keep separate to open your cloud notes.",
                               );
                             }
                           })
                           .catch(() => {
                             setMigrationBusy(false);
-                            setAuthError("Could not import local workspace.");
+                            setAuthError("Could not import local notes.");
                           });
                       }}
                     >
-                      {migrationBusy ? "Importing…" : "Import my existing local workspace"}
+                      {migrationBusy ? "Bringing notes…" : "Bring my notes"}
                     </button>
                     <button
                       type="button"
@@ -381,25 +466,11 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
                         openCloudWorkspaceForAccount({ userId: auth.user.id, email: auth.user.email });
                       }}
                     >
-                      Open my cloud workspace
-                    </button>
-                    <button
-                      type="button"
-                      disabled={migrationBusy}
-                      onClick={() => {
-                        if (!auth.user) return;
-                        continueLocallyForAccount({ userId: auth.user.id, email: auth.user.email });
-                        setContinuedLocally(true);
-                      }}
-                    >
-                      Continue locally
+                      Keep separate
                     </button>
                   </div>
                 ) : (
                   <>
-                    <p className="sp-sync-meta">
-                      Writing in local guest workspace. Nothing here is uploaded until you choose to import.
-                    </p>
                     <button
                       type="button"
                       className="sp-sync-primary"
@@ -409,10 +480,7 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
                         switchWorkspace(userScope(auth.user.id));
                       }}
                     >
-                      Open my cloud workspace
-                    </button>
-                    <button type="button" onClick={() => setContinuedLocally(false)}>
-                      Import local workspace…
+                      Open account workspace
                     </button>
                     <button type="button" disabled={authBusy} onClick={() => void handleSignOut(false)}>
                       Sign out
@@ -425,76 +493,80 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
         )}
       </div>
 
-      <div className="sp-sync-divider" />
-      <div className="sp-sync-subhead">Local backup</div>
-      <p className="sp-sync-meta">Backups include private notes and are saved as plain text.</p>
-
-      {(list.length > 0 || scope !== guest) && (
-        <select
-          aria-label="Local workspace"
-          value={scope}
-          disabled={locked}
-          onChange={(e) => switchWorkspace(e.target.value)}
-        >
-          <option value={guest}>Original workspace</option>
-          {scopeAccountId && <option value={scope}>Account workspace</option>}
-          {list.map((c, i) => (
-            <option key={c.id} value={c.id}>
-              Copy {i + 1} · {new Date(c.created).toLocaleDateString()}
-            </option>
-          ))}
-        </select>
-      )}
-
-      <button
-        type="button"
-        disabled={busy}
-        onClick={() =>
-          runBackupAction(async () => {
-            await (await import("./backup")).download();
-          })
-        }
-      >
-        Export backup
-      </button>
-
-      <label>
-        Preview backup
-        <input
-          type="file"
-          accept=".json,application/json"
-          disabled={locked}
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            e.target.value = "";
-            set(undefined);
-            if (file) void runBackupAction(async () => set(await (await import("./backup")).preview(file)));
-          }}
-        />
-      </label>
-
-      {selected && (
+      {!inOwnAccountWorkspace && (
         <>
-          <p>
-            {[
-              count(selected.data.pages.length, "page"),
-              ...(selected.trashedPages > 0 ? [count(selected.trashedPages, "deleted page")] : []),
-              count(selected.goals, "goal"),
-              count(selected.data.blocks.length + scheduledBlocks(selected.data.pages).length, "block"),
-              count(selected.snapshots, "snapshot"),
-            ].join(" · ")}
-          </p>
-          <p>Opens a separate local copy. Your current pages stay here.</p>
+          <div className="sp-sync-divider" />
+          <div className="sp-sync-subhead">Local backup</div>
+          <p className="sp-sync-meta">Backups include private notes and are saved as plain text.</p>
+
+          {(list.length > 0 || scope !== guest) && (
+            <select
+              aria-label="Local workspace"
+              value={scope}
+              disabled={locked}
+              onChange={(e) => switchWorkspace(e.target.value)}
+            >
+              <option value={guest}>Original workspace</option>
+              {scopeAccountId && <option value={scope}>Account workspace</option>}
+              {list.map((c, i) => (
+                <option key={c.id} value={c.id}>
+                  Copy {i + 1} · {new Date(c.created).toLocaleDateString()}
+                </option>
+              ))}
+            </select>
+          )}
+
           <button
             type="button"
-            className="sp-sync-primary"
-            disabled={locked}
+            disabled={busy}
             onClick={() =>
-              runBackupAction(async () => switchWorkspace(await (await import("./backup")).restore(selected.data)))
+              runBackupAction(async () => {
+                await (await import("./backup")).download();
+              })
             }
           >
-            Restore as copy
+            Export backup
           </button>
+
+          <label>
+            Preview backup
+            <input
+              type="file"
+              accept=".json,application/json"
+              disabled={locked}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                set(undefined);
+                if (file) void runBackupAction(async () => set(await (await import("./backup")).preview(file)));
+              }}
+            />
+          </label>
+
+          {selected && (
+            <>
+              <p>
+                {[
+                  count(selected.data.pages.length, "page"),
+                  ...(selected.trashedPages > 0 ? [count(selected.trashedPages, "deleted page")] : []),
+                  count(selected.goals, "goal"),
+                  count(selected.data.blocks.length + scheduledBlocks(selected.data.pages).length, "block"),
+                  count(selected.snapshots, "snapshot"),
+                ].join(" · ")}
+              </p>
+              <p>Opens a separate local copy. Your current pages stay here.</p>
+              <button
+                type="button"
+                className="sp-sync-primary"
+                disabled={locked}
+                onClick={() =>
+                  runBackupAction(async () => switchWorkspace(await (await import("./backup")).restore(selected.data)))
+                }
+              >
+                Restore as copy
+              </button>
+            </>
+          )}
         </>
       )}
 

@@ -188,6 +188,8 @@ test.describe("Authentication UI visibility, contrast, and submission", () => {
 
       await page.goto("/");
       await page.locator(".cm-content").waitFor();
+      await page.locator(".cm-content").click();
+      await page.keyboard.insertText("Guest note before sign in");
 
       await page.locator("footer").getByRole("button", { name: "System" }).first().click();
       await page.locator(".cosmos-menu-panel").getByRole("button", { name: "Account & sync" }).click();
@@ -227,7 +229,9 @@ test.describe("Authentication UI visibility, contrast, and submission", () => {
       await dialog.getByRole("button", { name: "Return to sign in" }).click();
       await dialog.getByLabel("Password", { exact: true }).fill("correct123");
       await dialog.getByLabel("Password", { exact: true }).press("Enter");
-      await expect(dialog.getByRole("heading", { name: "Choose workspace" })).toBeVisible();
+      await expect(dialog.getByRole("heading", { name: "Bring your notes into this account?" })).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "Bring my notes" })).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "Keep separate" })).toBeVisible();
       expect(mock.counts().signInCalls).toBe(2);
     } finally {
       await mock.stop();

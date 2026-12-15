@@ -94,6 +94,7 @@ const SCOPED_LOCAL_KEYS = [
   "sp:guest:started",
   "sp:guest:goals",
   "sp:guest:historical-activity",
+  "sp:recovery-history",
   "ephe:completed-tasks",
   "ephe:snapshots",
   "ephe:editor-content",

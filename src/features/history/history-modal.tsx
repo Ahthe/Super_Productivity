@@ -10,8 +10,18 @@ import {
   TransitionChild,
 } from "@headlessui/react";
 import { XIcon } from "@phosphor-icons/react";
+import { useAtomValue, useSetAtom } from "jotai";
 import { Fragment, useEffect, useState } from "react";
+import { activeDocumentIndexAtom, documentsAtom } from "../../utils/atoms/multi-document";
+import { showToast } from "../../utils/components/toast";
 import type { Snapshot } from "../snapshots/snapshot-storage";
+import {
+  clearRecoveryHistory,
+  deleteRecoveryEntry,
+  recoveryHistoryAtom,
+  refreshRecoveryHistoryAtom,
+  type RecoveryEntry,
+} from "../sync/recovery-history";
 import { useHistoryData } from "./use-history-data";
 
 type HistoryModalProps = {
@@ -56,6 +66,10 @@ const BUTTON_STYLES = {
 
 export const HistoryModal = ({ isOpen, onClose, initialTabIndex = 0 }: HistoryModalProps) => {
   const [selectedSnapshot, setSelectedSnapshot] = useState<Snapshot | null>(null);
+  const [selectedRecovery, setSelectedRecovery] = useState<RecoveryEntry | null>(null);
+  const recoveryEntries = useAtomValue(recoveryHistoryAtom);
+  const setDocuments = useSetAtom(documentsAtom);
+  const setActiveIndex = useSetAtom(activeDocumentIndexAtom);
   const {
     snapshots,
     tasks,
@@ -68,10 +82,44 @@ export const HistoryModal = ({ isOpen, onClose, initialTabIndex = 0 }: HistoryMo
   } = useHistoryData(isOpen);
 
   useEffect(() => {
+    if (isOpen) {
+      refreshRecoveryHistoryAtom();
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
     if (isOpen && snapshots.length > 0 && !selectedSnapshot) {
       setSelectedSnapshot(snapshots[0]);
     }
   }, [isOpen, snapshots, selectedSnapshot]);
+
+  useEffect(() => {
+    if (isOpen && recoveryEntries.length > 0 && (!selectedRecovery || !recoveryEntries.some((r) => r.id === selectedRecovery.id))) {
+      setSelectedRecovery(recoveryEntries[0]);
+    } else if (recoveryEntries.length === 0 && selectedRecovery) {
+      setSelectedRecovery(null);
+    }
+  }, [isOpen, recoveryEntries, selectedRecovery]);
+
+  const handleRestoreRecoveryAsPage = (entry: RecoveryEntry) => {
+    const newId = crypto.randomUUID();
+    let newIndex = 0;
+    setDocuments((prev) => {
+      newIndex = prev.length;
+      return [
+        ...prev,
+        {
+          id: newId,
+          title: `${entry.title} (recovered)`,
+          content: entry.content,
+          lastModified: Date.now(),
+        },
+      ];
+    });
+    setActiveIndex(newIndex);
+    showToast("Restored recovered version as a new page");
+    onClose();
+  };
 
   const handleSnapshotClick = (snapshot: Snapshot) => {
     setSelectedSnapshot(snapshot);
@@ -171,6 +219,17 @@ export const HistoryModal = ({ isOpen, onClose, initialTabIndex = 0 }: HistoryMo
                         }
                       >
                         Snapshots
+                      </Tab>
+                      <Tab
+                        className={({ selected }) =>
+                          `min-h-9 rounded-[6px] px-3 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[var(--sp-focus-ring)] ${
+                            selected
+                              ? "bg-[var(--sp-elevated)] text-[var(--sp-text)] shadow-[var(--sp-shadow-subtle)]"
+                              : "text-[var(--sp-text-secondary)] hover:text-[var(--sp-text)]"
+                          }`
+                        }
+                      >
+                        Recovery{recoveryEntries.length > 0 ? ` (${recoveryEntries.length})` : ""}
                       </Tab>
                     </TabList>
                     <button
@@ -327,6 +386,100 @@ export const HistoryModal = ({ isOpen, onClose, initialTabIndex = 0 }: HistoryMo
                                 ))}
                               </div>
                             )}
+                          </div>
+                        )}
+                      </div>
+                    </TabPanel>
+                    <TabPanel>
+                      {recoveryEntries.length > 0 && (
+                        <div className="mb-3 flex items-center justify-end">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (confirm("Clear all saved recovery versions? This cannot be undone.")) {
+                                clearRecoveryHistory();
+                                setSelectedRecovery(null);
+                              }
+                            }}
+                            className={BUTTON_STYLES.danger}
+                          >
+                            Clear all
+                          </button>
+                        </div>
+                      )}
+                      <div className="flex h-[58dvh] flex-col gap-4 md:flex-row">
+                        <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:border-r md:border-[var(--sp-border)] md:pr-4">
+                          {recoveryEntries.length === 0 ? (
+                            <div className="flex h-full items-center justify-center">
+                              <div className="text-center text-sm text-[var(--sp-text-secondary)]">
+                                No recovery versions saved.
+                                <br />
+                                Alternate edits from simultaneous device changes appear here automatically.
+                              </div>
+                            </div>
+                          ) : selectedRecovery ? (
+                            <div className="flex h-full min-h-0 flex-col">
+                              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                  <h4 className="text-sm font-medium text-[var(--sp-text)]">{selectedRecovery.title}</h4>
+                                  <p className="text-xs text-[var(--sp-text-secondary)] tabular-nums">
+                                    {formatDate(selectedRecovery.savedAt)} · {selectedRecovery.summary}
+                                  </p>
+                                </div>
+                                <div className="flex gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRestoreRecoveryAsPage(selectedRecovery)}
+                                    className={BUTTON_STYLES.primary}
+                                  >
+                                    Restore as page
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      deleteRecoveryEntry(selectedRecovery.id);
+                                      setSelectedRecovery(null);
+                                    }}
+                                    className={BUTTON_STYLES.danger}
+                                  >
+                                    Delete
+                                  </button>
+                                </div>
+                              </div>
+                              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-[var(--sp-radius-sm)] border border-[var(--sp-border)] bg-[var(--sp-surface)] p-4 font-mono text-xs leading-relaxed text-[var(--sp-text)]">
+                                {getSnapshotLineEntries(selectedRecovery.content).map(({ key, line }) => (
+                                  <div
+                                    key={`${selectedRecovery.id}-${key}`}
+                                    className={line.trim() === "" ? "h-4" : ""}
+                                  >
+                                    {line}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          ) : null}
+                        </div>
+                        {recoveryEntries.length > 0 && (
+                          <div className="max-h-40 overflow-y-auto overscroll-contain border-t border-[var(--sp-border)] pt-2 md:max-h-none md:w-56 md:border-t-0 md:pt-0">
+                            <div className="flex flex-col gap-1">
+                              {recoveryEntries.map((entry) => (
+                                <button
+                                  key={entry.id}
+                                  type="button"
+                                  className={`w-full cursor-pointer rounded-[var(--sp-radius-sm)] px-3 py-2.5 text-left text-xs transition-colors ${
+                                    selectedRecovery?.id === entry.id
+                                      ? "bg-[var(--sp-selected)] font-medium text-[var(--sp-text)]"
+                                      : "text-[var(--sp-text-secondary)] hover:bg-[var(--sp-hover)] hover:text-[var(--sp-text)]"
+                                  }`}
+                                  onClick={() => setSelectedRecovery(entry)}
+                                >
+                                  <span className="block truncate font-medium text-[var(--sp-text)]">{entry.title}</span>
+                                  <span className="mt-0.5 block truncate text-[11px] tabular-nums opacity-80">
+                                    {formatDate(entry.savedAt)}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
                           </div>
                         )}
                       </div>

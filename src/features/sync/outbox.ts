@@ -41,6 +41,7 @@ type MetaRecord =
   | { key: "cursor"; seq: number }
   | { key: "revisions"; map: Record<string, number> }
   | { key: "tombstones"; map: Record<string, number> }
+  | { key: "docBases"; map: Record<string, string> }
   | { key: "lastSyncedAt"; value: string | null }
   | { key: "bootstrapped"; value: boolean }
   | { key: "importLedger"; fingerprint: string; importedAt: string };
@@ -122,6 +123,10 @@ export type SyncStore = {
   getTombstones(): Promise<Record<string, number>>;
   setTombstones(map: Record<string, number>): Promise<void>;
   setTombstone(entityKey: string, revision: number): Promise<void>;
+  getDocumentBases(): Promise<Record<string, string>>;
+  setDocumentBase(documentId: string, content: string): Promise<void>;
+  setDocumentBases(updates: Record<string, string>): Promise<void>;
+  deleteDocumentBase(documentId: string): Promise<void>;
   getLastSyncedAt(): Promise<string | null>;
   setLastSyncedAt(iso: string | null): Promise<void>;
   isBootstrapped(): Promise<boolean>;
@@ -375,6 +380,44 @@ export function createSyncStore(workspaceId = scope): SyncStore {
       const map = rec?.key === "tombstones" ? { ...rec.map } : {};
       map[entityKey] = Math.max(map[entityKey] ?? 0, revision);
       await tx.store.put({ key: "tombstones", map });
+      await tx.done;
+    },
+
+    async getDocumentBases() {
+      const db = await getDb();
+      const rec = await db.get("meta", "docBases");
+      return rec?.key === "docBases" ? rec.map : {};
+    },
+
+    async setDocumentBase(documentId, content) {
+      const db = await getDb();
+      const tx = db.transaction("meta", "readwrite");
+      const rec = await tx.store.get("docBases");
+      const map = rec?.key === "docBases" ? { ...rec.map } : {};
+      map[documentId] = content;
+      await tx.store.put({ key: "docBases", map });
+      await tx.done;
+    },
+
+    async setDocumentBases(updates) {
+      if (!Object.keys(updates).length) return;
+      const db = await getDb();
+      const tx = db.transaction("meta", "readwrite");
+      const rec = await tx.store.get("docBases");
+      const map = rec?.key === "docBases" ? { ...rec.map, ...updates } : { ...updates };
+      await tx.store.put({ key: "docBases", map });
+      await tx.done;
+    },
+
+    async deleteDocumentBase(documentId) {
+      const db = await getDb();
+      const tx = db.transaction("meta", "readwrite");
+      const rec = await tx.store.get("docBases");
+      if (rec?.key === "docBases" && documentId in rec.map) {
+        const map = { ...rec.map };
+        delete map[documentId];
+        await tx.store.put({ key: "docBases", map });
+      }
       await tx.done;
     },
 

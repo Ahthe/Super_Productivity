@@ -1,6 +1,7 @@
 import type { Extension } from "@codemirror/state";
 import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import type { CursorMotion } from "../../../utils/hooks/use-cursor-motion";
+import { remoteSyncAnnotation } from "./use-markdown-editor";
 
 type CaretMeasure =
   | { visible: false }
@@ -9,51 +10,80 @@ type CaretMeasure =
       x: number;
       y: number;
       h: number;
+      scrollTop: number;
+      scrollLeft: number;
     };
 
-type MoveKind = "typing" | "nav" | "passive";
+type MoveKind = "typing" | "nav" | "pointer" | "passive";
 
-const LONG_JUMP_PX = 240;
-const MAX_VERTICAL_JUMP_LINES = 2.6;
-const WRAP_DY_FACTOR = 0.65;
-const WRAP_DX_PX = 100;
-const RAPID_BURST_MS = 85;
+const MAX_ANIMATED_JUMP_PX = 460;
+const MAX_STREAK_LEN_PX = 180;
+const RAPID_BURST_MS = 65;
 const BLINK_IDLE_MS = 540;
 
 /**
- * Transform-based CodeMirror 6 caret engine supporting Classic, Smooth, and Ninja motion.
+ * Evaluates a 1D cubic-bezier curve (approximating CSS cubic-bezier(p1x, p1y, p2x, p2y))
+ * so interrupting a mid-flight animation starts cleanly from the actual on-screen visual pixel.
+ */
+function sampleCubicBezier(t: number, p1x: number, p1y: number, p2x: number, p2y: number): number {
+  const clamped = Math.max(0, Math.min(1, t));
+  if (clamped === 0 || clamped === 1) return clamped;
+  // Newton-Raphson solve for parameter u where BezierX(u) = clamped
+  let u = clamped;
+  for (let i = 0; i < 4; i++) {
+    const inv = 1 - u;
+    const x = 3 * inv * inv * u * p1x + 3 * inv * u * u * p2x + u * u * u;
+    const dx = 3 * inv * inv * p1x + 6 * inv * u * (p2x - p1x) + 3 * u * u * (1 - p2x);
+    if (Math.abs(dx) < 1e-5) break;
+    u = Math.max(0, Math.min(1, u - (x - clamped) / dx));
+  }
+  const inv = 1 - u;
+  return 3 * inv * inv * u * p1y + 3 * inv * u * u * p2y + u * u * u;
+}
+
+/**
+ * Transform-based CodeMirror 6 caret engine reproducing the Obsidian Ninja Cursor (0.0.14)
+ * directional motion-streak physics alongside Smooth and Classic modes.
  *
- * Calibrated motion targets:
- * - Rapid typing burst: 36ms (Smooth) / 44ms (Ninja) — within 35–50ms
- * - Normal typing:      58ms (Smooth) / 66ms (Ninja) — within 55–75ms
- * - Arrow navigation:   70ms (Smooth) / 78ms (Ninja) — within 65–85ms
- * - Large jumps / wraps / scrolling / reduced motion: Immediate (no catch-up or cross-paragraph sweep)
- * - IME composition & non-empty selections: Yields cleanly to native browser caret/handles
+ * - Classic: Immediate native-style movement.
+ * - Smooth:  Gentle interpolation (62ms) without directional stretching.
+ * - Ninja:   75ms cubic-bezier(0.34, 1.26, 0.84, 1) glide paired with an angled
+ *            directional gradient streak (`atan2(dx, y1 - y2) + PI/2`) whose length
+ *            and thickness scale with travel distance and movement angle.
  */
 export function createCursorLayer(motion: CursorMotion): Extension {
   const plugin = ViewPlugin.fromClass(
     class {
       layerEl: HTMLDivElement;
       caretEl: HTMLDivElement;
+      streakEl: HTMLDivElement;
       hasPos = false;
       curX = 0;
       curY = 0;
+      lastScrollTop = 0;
+      lastScrollLeft = 0;
       animFromX = 0;
       animFromY = 0;
       animToX = 0;
       animToY = 0;
       animStart = 0;
       animDuration = 0;
-      anim: Animation | null = null;
+      animIsNinja = false;
+      caretAnim: Animation | null = null;
+      streakAnim: Animation | null = null;
       lastMoveAt = 0;
       blinkTimer: number | null = null;
-      suppressNextAnim = true;
       pendingMoveKind: MoveKind = "passive";
+      suppressNextAnim = true;
       reducedMotionQuery: MediaQueryList | null;
       measureSpec: {
         read: (view: EditorView) => CaretMeasure;
         write: (measured: CaretMeasure, view: EditorView) => void;
       };
+
+      private domComposing = false;
+      private onCompositionStart: () => void;
+      private onCompositionEnd: () => void;
 
       constructor(readonly view: EditorView) {
         this.reducedMotionQuery =
@@ -61,11 +91,20 @@ export function createCursorLayer(motion: CursorMotion): Extension {
             ? window.matchMedia("(prefers-reduced-motion: reduce)")
             : null;
 
-        this.layerEl = view.dom.ownerDocument.createElement("div");
+        const doc = view.dom.ownerDocument;
+        this.layerEl = doc.createElement("div");
         this.layerEl.className = "sp-cursor-layer";
         this.layerEl.setAttribute("aria-hidden", "true");
 
-        this.caretEl = view.dom.ownerDocument.createElement("div");
+        // Directional motion-streak tail (Obsidian Ninja Cursor 0.0.14 style)
+        this.streakEl = doc.createElement("div");
+        this.streakEl.className = "sp-cursor-streak";
+        this.streakEl.style.visibility = "hidden";
+        this.streakEl.style.opacity = "0";
+        this.layerEl.appendChild(this.streakEl);
+
+        // Primary caret head
+        this.caretEl = doc.createElement("div");
         this.caretEl.className = "sp-cursor-caret";
         this.caretEl.dataset.motion = motion;
         this.caretEl.dataset.blink = "idle";
@@ -78,11 +117,26 @@ export function createCursorLayer(motion: CursorMotion): Extension {
           read: (v) => this.readCaret(v),
           write: (m, v) => this.writeCaret(m, v),
         };
+        this.onCompositionStart = () => {
+          this.domComposing = true;
+          this.cancelAnims();
+          this.caretEl.style.visibility = "hidden";
+          this.view.dom.classList.remove("sp-custom-caret-active");
+          this.hasPos = false;
+        };
+        this.onCompositionEnd = () => {
+          this.domComposing = false;
+          this.suppressNextAnim = true;
+          this.pendingMoveKind = "passive";
+          this.view.requestMeasure(this.measureSpec);
+        };
+        view.contentDOM.addEventListener("compositionstart", this.onCompositionStart);
+        view.contentDOM.addEventListener("compositionend", this.onCompositionEnd);
         view.requestMeasure(this.measureSpec);
       }
 
       readCaret(view: EditorView): CaretMeasure {
-        if (!view.hasFocus || view.composing) return { visible: false };
+        if (!view.hasFocus || view.composing || this.domComposing) return { visible: false };
         const { ranges, main } = view.state.selection;
         if (ranges.length !== 1 || !main.empty) return { visible: false };
 
@@ -90,24 +144,28 @@ export function createCursorLayer(motion: CursorMotion): Extension {
         if (!coords) return { visible: false };
 
         const scrollRect = view.scrollDOM.getBoundingClientRect();
-        const x = coords.left - scrollRect.left + view.scrollDOM.scrollLeft;
-        const y = coords.top - scrollRect.top + view.scrollDOM.scrollTop;
+        const scrollTop = view.scrollDOM.scrollTop;
+        const scrollLeft = view.scrollDOM.scrollLeft;
+        const x = coords.left - scrollRect.left + scrollLeft;
+        const y = coords.top - scrollRect.top + scrollTop;
         const rawH = coords.bottom - coords.top;
         const h = rawH > 4 ? rawH : view.defaultLineHeight;
 
-        return { visible: true, x, y, h };
+        return { visible: true, x, y, h, scrollTop, scrollLeft };
       }
 
       currentVisualPos(now: number): { x: number; y: number } {
-        if (!this.anim || this.animDuration <= 0) {
+        if (!this.caretAnim || this.animDuration <= 0) {
           return { x: this.curX, y: this.curY };
         }
         const elapsed = now - this.animStart;
         if (elapsed >= this.animDuration) {
           return { x: this.animToX, y: this.animToY };
         }
-        const t = Math.max(0, Math.min(1, elapsed / this.animDuration));
-        const eased = 1 - (1 - t) * (1 - t) * (1 - t);
+        const t = elapsed / this.animDuration;
+        const eased = this.animIsNinja
+          ? sampleCubicBezier(t, 0.34, 1.26, 0.84, 1)
+          : sampleCubicBezier(t, 0.22, 1, 0.36, 1);
         return {
           x: this.animFromX + (this.animToX - this.animFromX) * eased,
           y: this.animFromY + (this.animToY - this.animFromY) * eased,
@@ -123,20 +181,28 @@ export function createCursorLayer(motion: CursorMotion): Extension {
         }, BLINK_IDLE_MS);
       }
 
-      cancelAnim() {
-        if (this.anim) {
-          this.anim.cancel();
-          this.anim = null;
+      cancelAnims() {
+        if (this.caretAnim) {
+          this.caretAnim.cancel();
+          this.caretAnim = null;
         }
+        if (this.streakAnim) {
+          this.streakAnim.cancel();
+          this.streakAnim = null;
+        }
+        this.streakEl.style.visibility = "hidden";
+        this.streakEl.style.opacity = "0";
         this.animDuration = 0;
       }
 
       writeCaret(measured: CaretMeasure, view: EditorView) {
         const moveKind = this.pendingMoveKind;
+        const suppressed = this.suppressNextAnim;
         this.pendingMoveKind = "passive";
+        this.suppressNextAnim = false;
 
         if (!measured.visible) {
-          this.cancelAnim();
+          this.cancelAnims();
           this.caretEl.style.visibility = "hidden";
           view.dom.classList.remove("sp-custom-caret-active");
           this.hasPos = false;
@@ -144,46 +210,65 @@ export function createCursorLayer(motion: CursorMotion): Extension {
         }
 
         view.dom.classList.add("sp-custom-caret-active");
-        const { x, y, h } = measured;
+        const { x, y, h, scrollTop, scrollLeft } = measured;
         const now = performance.now();
+
+        // If this measure was strictly a passive geometry/scroll notification while the
+        // logical caret destination hasn't changed, do NOT kill an active typing animation!
+        if (
+          moveKind === "passive" &&
+          this.hasPos &&
+          this.caretAnim &&
+          Math.abs(x - this.curX) < 0.75 &&
+          Math.abs(y - this.curY) < 0.75
+        ) {
+          this.lastScrollTop = scrollTop;
+          this.lastScrollLeft = scrollLeft;
+          return;
+        }
+
         const prevVisual = this.hasPos ? this.currentVisualPos(now) : { x, y };
-
-        this.caretEl.style.visibility = "visible";
-        this.caretEl.style.height = `${h.toFixed(1)}px`;
-
         const dx = x - prevVisual.x;
         const dy = y - prevVisual.y;
         const dist = Math.hypot(dx, dy);
 
-        const isLargeJump = dist > LONG_JUMP_PX || Math.abs(dy) > h * MAX_VERTICAL_JUMP_LINES;
-        const isWrapJump = Math.abs(dy) >= h * WRAP_DY_FACTOR && Math.abs(dx) > WRAP_DX_PX;
         const prefersReduced = this.reducedMotionQuery?.matches ?? false;
+        const effectiveMotion: CursorMotion = prefersReduced ? "classic" : motion;
+        this.caretEl.dataset.motion = effectiveMotion;
+
+        this.caretEl.style.visibility = "visible";
+        this.caretEl.style.height = `${h.toFixed(1)}px`;
+
+        const scrolled =
+          this.hasPos &&
+          (Math.abs(scrollTop - this.lastScrollTop) > 1 || Math.abs(scrollLeft - this.lastScrollLeft) > 1);
+        const isTooFar = dist > MAX_ANIMATED_JUMP_PX;
 
         const canAnimate =
-          motion !== "classic" &&
-          !prefersReduced &&
+          effectiveMotion !== "classic" &&
           this.hasPos &&
-          !this.suppressNextAnim &&
+          !suppressed &&
           moveKind !== "passive" &&
-          dist >= 0.75 &&
-          !isLargeJump &&
-          !isWrapJump &&
+          !(moveKind === "pointer" && scrolled) &&
+          dist >= 1 &&
+          !isTooFar &&
           typeof this.caretEl.animate === "function";
 
-        this.cancelAnim();
+        this.cancelAnims();
         this.caretEl.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0)`;
 
         if (canAnimate) {
           const isBurst = now - this.lastMoveAt < RAPID_BURST_MS;
-          if (motion === "smooth") {
-            const duration = moveKind === "nav" ? (isBurst ? 48 : 70) : isBurst ? 36 : 58;
+          if (effectiveMotion === "smooth") {
+            const duration = moveKind === "nav" || moveKind === "pointer" ? 68 : isBurst ? 42 : 58;
             this.animFromX = prevVisual.x;
             this.animFromY = prevVisual.y;
             this.animToX = x;
             this.animToY = y;
             this.animStart = now;
             this.animDuration = duration;
-            this.anim = this.caretEl.animate(
+            this.animIsNinja = false;
+            this.caretAnim = this.caretEl.animate(
               [
                 { transform: `translate3d(${prevVisual.x.toFixed(2)}px, ${prevVisual.y.toFixed(2)}px, 0)` },
                 { transform: `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0)` },
@@ -194,20 +279,25 @@ export function createCursorLayer(motion: CursorMotion): Extension {
               },
             );
           } else {
-            // Ninja cursor: responsive directional stretch inspired by Obsidian Ninja Cursor 0.0.14
-            const duration = moveKind === "nav" ? (isBurst ? 56 : 78) : isBurst ? 44 : 66;
-            const horizontal = Math.abs(dy) < h * 0.5;
-            const midX = prevVisual.x + dx * 0.52;
-            const midY = prevVisual.y + dy * 0.52;
-            const midTransform = horizontal
-              ? `translate3d(${midX.toFixed(2)}px, ${midY.toFixed(2)}px, 0) scaleX(${Math.min(
-                  isBurst ? 1.85 : 2.5,
-                  1 + Math.min(dist, 92) / 30,
-                ).toFixed(2)}) scaleY(0.95)`
-              : `translate3d(${midX.toFixed(2)}px, ${midY.toFixed(2)}px, 0) scaleX(0.92) scaleY(${Math.min(
-                  1.45,
-                  1 + Math.min(dist, 92) / 150,
-                ).toFixed(2)})`;
+            // Authentic Obsidian Ninja Cursor (0.0.14) directional motion physics:
+            // 75ms cubic-bezier(0.34, 1.26, 0.84, 1) caret glide + angled fading directional streak.
+            const duration = isBurst ? 58 : 75;
+            const dyCartesian = prevVisual.y - y;
+            const dragAngle = Math.atan2(dx, dyCartesian) + Math.PI / 2;
+            const streakWidth = Math.min(dist, MAX_STREAK_LEN_PX);
+            const streakHeight =
+              Math.abs(Math.sin(dragAngle)) * 6 + Math.abs(Math.cos(dragAngle)) * h;
+            const yOffset = (h - streakHeight) / 2;
+            const startY = prevVisual.y + yOffset;
+            const endY = y + yOffset;
+            const angleDeg = (dragAngle * 180) / Math.PI;
+
+            // Directional stretch on the gliding caret head + crisp settle
+            const horiz = Math.abs(dy) < h * 0.55;
+            const stretchScaleX = horiz ? Math.min(2.6, 1 + Math.min(dist, 96) / 36) : 0.94;
+            const stretchScaleY = horiz ? 0.96 : Math.min(1.42, 1 + Math.min(dist, 120) / 140);
+            const midX = prevVisual.x + dx * 0.55;
+            const midY = prevVisual.y + dy * 0.55;
 
             this.animFromX = prevVisual.x;
             this.animFromY = prevVisual.y;
@@ -215,25 +305,73 @@ export function createCursorLayer(motion: CursorMotion): Extension {
             this.animToY = y;
             this.animStart = now;
             this.animDuration = duration;
-            this.anim = this.caretEl.animate(
+            this.animIsNinja = true;
+
+            this.caretAnim = this.caretEl.animate(
               [
                 {
                   transform: `translate3d(${prevVisual.x.toFixed(2)}px, ${prevVisual.y.toFixed(2)}px, 0) scaleX(1) scaleY(1)`,
                 },
-                { transform: midTransform, offset: 0.34 },
-                { transform: `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) scaleX(1) scaleY(1)` },
+                {
+                  transform: `translate3d(${midX.toFixed(2)}px, ${midY.toFixed(2)}px, 0) scaleX(${stretchScaleX.toFixed(2)}) scaleY(${stretchScaleY.toFixed(2)})`,
+                  offset: 0.35,
+                },
+                {
+                  transform: `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) scaleX(1) scaleY(1)`,
+                },
               ],
               {
                 duration,
                 easing: "cubic-bezier(0.34, 1.26, 0.84, 1)",
               },
             );
+
+            // Render the trailing directional slash/streak (matches Obsidian `.x-cursor:after`),
+            // staying strictly between (prevVisual -> target) without overshooting behind prevVisual.
+            const streakStartX = prevVisual.x + dx * 0.45;
+            const streakStartY = startY + (endY - startY) * 0.45;
+            this.streakEl.style.visibility = "visible";
+            this.streakEl.style.width = `${Math.max(4, streakWidth).toFixed(1)}px`;
+            this.streakEl.style.height = `${Math.max(3, streakHeight).toFixed(1)}px`;
+            this.streakEl.style.transform = `translate3d(${x.toFixed(2)}px, ${endY.toFixed(2)}px, 0) rotate(${angleDeg.toFixed(2)}deg)`;
+
+            this.streakAnim = this.streakEl.animate(
+              [
+                {
+                  transform: `translate3d(${streakStartX.toFixed(2)}px, ${streakStartY.toFixed(2)}px, 0) rotate(${angleDeg.toFixed(2)}deg) scaleX(0.75)`,
+                  opacity: 0.64,
+                },
+                {
+                  transform: `translate3d(${(prevVisual.x + dx * 0.85).toFixed(2)}px, ${(startY + (endY - startY) * 0.85).toFixed(2)}px, 0) rotate(${angleDeg.toFixed(2)}deg) scaleX(0.95)`,
+                  opacity: 0.46,
+                  offset: 0.48,
+                },
+                {
+                  transform: `translate3d(${x.toFixed(2)}px, ${endY.toFixed(2)}px, 0) rotate(${angleDeg.toFixed(2)}deg) scaleX(0.08)`,
+                  opacity: 0,
+                },
+              ],
+              {
+                duration,
+                easing: "cubic-bezier(0.34, 1.26, 0.84, 1)",
+              },
+            );
+
+            const activeStreak = this.streakAnim;
+            activeStreak.onfinish = () => {
+              if (this.streakAnim === activeStreak) {
+                this.streakAnim = null;
+                this.streakEl.style.visibility = "hidden";
+                this.streakEl.style.opacity = "0";
+              }
+            };
           }
-          if (this.anim) {
-            const active = this.anim;
+
+          if (this.caretAnim) {
+            const active = this.caretAnim;
             active.onfinish = () => {
-              if (this.anim === active) {
-                this.anim = null;
+              if (this.caretAnim === active) {
+                this.caretAnim = null;
                 this.animDuration = 0;
               }
             };
@@ -246,59 +384,74 @@ export function createCursorLayer(motion: CursorMotion): Extension {
         }
         this.curX = x;
         this.curY = y;
+        this.lastScrollTop = scrollTop;
+        this.lastScrollLeft = scrollLeft;
         this.hasPos = true;
-        this.suppressNextAnim = false;
       }
 
       update(update: ViewUpdate) {
+        const isRemoteSync =
+          update.transactions.length > 0 &&
+          update.transactions.every((tr) => tr.annotation(remoteSyncAnnotation) === true);
+        if (isRemoteSync) {
+          // Remote sync updates re-anchor quietly without triggering a stray Ninja slash
+          this.suppressNextAnim = true;
+          this.pendingMoveKind = "passive";
+          update.view.requestMeasure(this.measureSpec);
+          return;
+        }
+
         const activeMove = update.docChanged || update.selectionSet;
         const passiveShift = update.focusChanged || update.geometryChanged || update.viewportChanged;
         if (!activeMove && !passiveShift) return;
 
-        // Track pointer/large-jump navigation vs typing vs arrow navigation cleanly
         const isPointerSelect = update.transactions.some((tr) => tr.isUserEvent("select.pointer"));
         const isPasteOrUndo = update.transactions.some(
           (tr) => tr.isUserEvent("input.paste") || tr.isUserEvent("undo") || tr.isUserEvent("redo"),
         );
 
-        if (!activeMove && passiveShift) {
-          this.suppressNextAnim = true;
-          this.pendingMoveKind = "passive";
-        } else if (update.focusChanged || isPointerSelect || isPasteOrUndo) {
-          this.suppressNextAnim = true;
-          this.pendingMoveKind = "passive";
-        } else if (update.docChanged) {
-          this.pendingMoveKind = "typing";
-        } else {
-          this.pendingMoveKind = "nav";
+        if (activeMove) {
+          if (update.focusChanged || isPasteOrUndo) {
+            this.suppressNextAnim = true;
+            this.pendingMoveKind = "passive";
+          } else if (update.docChanged) {
+            this.suppressNextAnim = false;
+            this.pendingMoveKind = "typing";
+          } else if (isPointerSelect) {
+            this.suppressNextAnim = false;
+            this.pendingMoveKind = "pointer";
+          } else {
+            this.suppressNextAnim = false;
+            this.pendingMoveKind = "nav";
+          }
+        } else if (passiveShift) {
+          // CRITICAL FIX (6.6G): NEVER let a follow-up geometryChanged / viewportChanged
+          // event overwrite a pending active typing/nav animation in the same frame!
+          if (this.pendingMoveKind === "passive") {
+            if (update.focusChanged) {
+              this.suppressNextAnim = true;
+            }
+          }
         }
 
         update.view.requestMeasure(this.measureSpec);
       }
 
       destroy() {
-        this.cancelAnim();
+        this.cancelAnims();
         if (this.blinkTimer !== null) {
           window.clearTimeout(this.blinkTimer);
           this.blinkTimer = null;
         }
+        this.view.contentDOM.removeEventListener("compositionstart", this.onCompositionStart);
+        this.view.contentDOM.removeEventListener("compositionend", this.onCompositionEnd);
         this.view.dom.classList.remove("sp-custom-caret-active");
         this.layerEl.remove();
       }
     },
   );
 
-  // Immediately yield to native caret on IME composition boundaries
-  const imeGuard = EditorView.domEventHandlers({
-    compositionstart(_event, view) {
-      view.dom.classList.remove("sp-custom-caret-active");
-    },
-    compositionend(_event, view) {
-      view.requestMeasure();
-    },
-  });
-
-  return [plugin, imeGuard];
+  return plugin;
 }
 
 export const customCursorLayer: Extension = createCursorLayer("ninja");

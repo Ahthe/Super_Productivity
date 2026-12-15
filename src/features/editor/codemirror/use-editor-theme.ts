@@ -89,6 +89,16 @@ export const useEditorTheme = (
         pointerEvents: "none",
         transformOrigin: "center center",
       },
+      ".sp-cursor-streak": {
+        position: "absolute",
+        top: "0",
+        left: "0",
+        borderRadius: "2px",
+        color: isDarkMode ? CURSOR.valueDark : CURSOR.valueLight,
+        background: `linear-gradient(to right, ${isDarkMode ? CURSOR.valueDark : CURSOR.valueLight}, transparent)`,
+        pointerEvents: "none",
+        transformOrigin: "0px 50%",
+      },
       ".sp-cursor-caret[data-blink='idle']": {
         animation: "sp-caret-blink 1.15s ease-in-out infinite",
       },

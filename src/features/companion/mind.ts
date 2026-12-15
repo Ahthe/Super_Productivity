@@ -9,6 +9,7 @@ import {
   SACCADE_MS,
   TASK_REACTION_COOLDOWN_MS,
   TICK_MS,
+  TOUCH_GLANCE_MS,
   TYPING_CALM_MS,
   type CompanionMode,
   type Side,
@@ -31,9 +32,10 @@ export function startCompanionMind(
   let lastPointerY = 0;
   let lastActiveAt = Date.now();
   let lastTypedAt = 0;
+  let lastTouchAt = 0;
   let lastTaskReactionAt = 0;
-  let nextBlinkAt = Date.now() + rand(2400, 5600);
-  let nextLookAt = Date.now() + rand(6500, 14000);
+  let nextBlinkAt = Date.now() + rand(2200, 4800);
+  let nextLookAt = Date.now() + (isCoarsePointer ? rand(3200, 6200) : rand(6000, 12000));
   let lookIndex = -1;
   let onScreen = true;
   let tabVisible = document.visibilityState === "visible";
@@ -46,15 +48,23 @@ export function startCompanionMind(
     const p = POLICY[next];
     scheduler.run("pose", (ctx) => {
       const ease: [number, number, number, number] = [0.22, 1, 0.36, 1];
-      ctx.anim(rig.earLY, p.earY, { duration: 0.36, ease });
-      ctx.anim(rig.earRY, p.earY, { duration: 0.36, ease });
-      ctx.anim(rig.earSpreadL, p.earSpread, { duration: 0.36, ease });
-      ctx.anim(rig.earSpreadR, p.earSpread, { duration: 0.36, ease });
-      ctx.anim(rig.poseLidRy, p.lidRy, { duration: 0.36, ease });
-      ctx.anim(rig.lidCy, p.lidCy, { duration: 0.36, ease });
-      ctx.anim(rig.eyeRx, p.eyeRx, { duration: 0.36, ease });
-      ctx.anim(rig.flatTop, p.flatTop, { duration: 0.36, ease });
-      ctx.anim(rig.slant, p.slant, { duration: 0.36, ease });
+      ctx.anim(rig.earLY, p.earY, { duration: 0.34, ease });
+      ctx.anim(rig.earRY, p.earY, { duration: 0.34, ease });
+      ctx.anim(rig.earSpreadL, p.earSpread, { duration: 0.34, ease });
+      ctx.anim(rig.earSpreadR, p.earSpread, { duration: 0.34, ease });
+      ctx.anim(rig.poseLidRy, p.lidRy, { duration: 0.34, ease });
+      ctx.anim(rig.lidCy, p.lidCy, { duration: 0.34, ease });
+      ctx.anim(rig.eyeRx, p.eyeRx, { duration: 0.34, ease });
+      ctx.anim(rig.flatTop, p.flatTop, { duration: 0.34, ease });
+      ctx.anim(rig.slant, p.slant, { duration: 0.34, ease });
+    });
+  };
+
+  const lookAt = (gx: number, gy: number, durationMs = SACCADE_MS) => {
+    scheduler.run("gaze", (ctx) => {
+      const ease: [number, number, number, number] = [0.22, 1, 0.36, 1];
+      ctx.anim(rig.gazeX, gx, { duration: durationMs / 1000, ease });
+      ctx.anim(rig.gazeY, gy, { duration: durationMs / 1000, ease });
     });
   };
 
@@ -83,10 +93,10 @@ export function startCompanionMind(
     const side: Side = preferred ?? (Math.random() < 0.5 ? "left" : "right");
     const mv = side === "left" ? rig.earFlickOffsetL : rig.earFlickOffsetR;
     scheduler.run("ear", (ctx) => {
-      ctx.busyFor(240);
-      ctx.anim(mv, -7, { duration: 0.06, ease: [0, 0, 0.2, 1] });
-      ctx.after(65, () => {
-        ctx.anim(mv, 0, { duration: 0.16, ease: [0.34, 1.25, 0.64, 1] });
+      ctx.busyFor(260);
+      ctx.anim(mv, -8.5, { duration: 0.06, ease: [0, 0, 0.2, 1] });
+      ctx.after(70, () => {
+        ctx.anim(mv, 0, { duration: 0.17, ease: [0.34, 1.25, 0.64, 1] });
       });
     });
   };
@@ -95,7 +105,7 @@ export function startCompanionMind(
     rect = el.getBoundingClientRect();
   };
 
-  // Throttled pointer tracking: active ONLY on desktop fine pointers and ONLY while visible & nearby
+  // Throttled mouse tracking on fine pointers
   let moveScheduled = false;
   let queuedX = 0;
   let queuedY = 0;
@@ -114,7 +124,6 @@ export function startCompanionMind(
       lastPointerY = queuedY;
       pointerPresent = true;
 
-      // Stay quiet and attentive while actively typing
       if (now - lastTypedAt < TYPING_CALM_MS) return;
 
       const { gx, gy, dist } = gazeFromClientPoint(lastPointerX, lastPointerY, rect, POLICY[mode].gain);
@@ -132,13 +141,35 @@ export function startCompanionMind(
     });
   };
 
+  // Expressive touch/tap reaction on mobile (zero continuous touchmove loop, wakes cleanly on tap!)
+  const onPointerDown = (e: PointerEvent) => {
+    if (e.pointerType === "mouse") return;
+    if (!tabVisible || !onScreen) return;
+    measure();
+    if (!rect) return;
+    const now = Date.now();
+    lastActiveAt = now;
+    lastTouchAt = now;
+
+    const { gx, gy, dist } = gazeFromClientPoint(e.clientX, e.clientY, rect, 0.9);
+    const tappedCompanion = dist < 52 || Boolean((e.target as HTMLElement | null)?.closest?.(".sp-companion-btn"));
+    setMode("curious");
+    lookAt(gx, gy, 140);
+    if (tappedCompanion) {
+      earFlick();
+      blink(false);
+    } else if (!scheduler.isBusy("ear")) {
+      earFlick(gx < 0 ? "left" : "right");
+    }
+  };
+
   const onPointerLeave = (e: PointerEvent) => {
     if (e.relatedTarget === null) {
       pointerPresent = false;
     }
   };
 
-  // Zero-cost typing detection: never triggers movement per keypress — holds calm attentive pose
+  // Zero-cost typing detection: holds a clear, calm attentive expression looking toward the paper
   const onEditorInput = (e: Event) => {
     const target = e.target as HTMLElement | null;
     if (!target?.closest?.(".cm-content")) return;
@@ -147,38 +178,49 @@ export function startCompanionMind(
     lastActiveAt = now;
     if (mode !== "attentive") {
       setMode("attentive");
-      rig.gazeX.set(-0.28);
-      rig.gazeY.set(-0.32);
+      lookAt(-0.42, -0.42, 180);
     }
   };
 
-  // Subtle acknowledgment when completing a task (occasional blink or ear flick, never noisy)
+  // Expressive subtle acknowledgment when completing a task on both desktop & mobile
   const onTaskCompleted = () => {
     if (!tabVisible || !onScreen) return;
     const now = Date.now();
     if (now - lastTaskReactionAt < TASK_REACTION_COOLDOWN_MS) return;
     lastTaskReactionAt = now;
     lastActiveAt = now;
-    if (Math.random() < 0.5) blink(false);
-    else earFlick();
+    setMode("curious");
+    earFlick();
+    blink(false);
   };
 
   const tick = () => {
     if (!tabVisible || !onScreen) return;
     const now = Date.now();
     const isTyping = now - lastTypedAt < TYPING_CALM_MS;
+    const inTouchGlance = now - lastTouchAt < TOUCH_GLANCE_MS;
 
     if (isTyping) {
-      if (mode !== "attentive") setMode("attentive");
-      // Only very infrequent calm blinks during typing — zero jitter
+      if (mode !== "attentive") {
+        setMode("attentive");
+        lookAt(-0.42, -0.42, 180);
+      }
       if (now > nextBlinkAt) {
         blink(false);
-        nextBlinkAt = now + rand(4800, 8200);
+        nextBlinkAt = now + rand(4400, 7600);
       }
       return;
     }
 
-    if (mode === "attentive") {
+    if (inTouchGlance) {
+      if (now > nextBlinkAt && !scheduler.isBusy("blink")) {
+        blink(false);
+        nextBlinkAt = now + rand(3000, 5600);
+      }
+      return;
+    }
+
+    if (mode === "attentive" || (isCoarsePointer && mode === "curious")) {
       setMode("idle");
     }
 
@@ -191,22 +233,21 @@ export function startCompanionMind(
 
     if (now > nextBlinkAt && !scheduler.isBusy("blink")) {
       blink(mode === "drowsy");
-      const interval = mode === "drowsy" || mode === "bored" ? rand(6200, 10500) : rand(3000, 6800);
+      const interval = mode === "drowsy" || mode === "bored" ? rand(5600, 9400) : rand(2600, 5800);
       nextBlinkAt = now + interval;
     }
 
-    // Subtle idle eye glances when pointer is not nearby (or on mobile)
+    // Subtle idle eye glances (and occasional ear flick on mobile so Batcat clearly feels alive)
     if (now > nextLookAt && (mode === "idle" || mode === "bored") && !scheduler.isBusy("gaze")) {
       let nextIdx = Math.floor(Math.random() * IDLE_LOOK_TARGETS.length);
       if (nextIdx === lookIndex) nextIdx = (nextIdx + 1) % IDLE_LOOK_TARGETS.length;
       lookIndex = nextIdx;
       const [tx, ty] = IDLE_LOOK_TARGETS[nextIdx];
-      scheduler.run("gaze", (ctx) => {
-        const ease: [number, number, number, number] = [0.22, 1, 0.36, 1];
-        ctx.anim(rig.gazeX, tx, { duration: SACCADE_MS / 1000, ease });
-        ctx.anim(rig.gazeY, ty, { duration: SACCADE_MS / 1000, ease });
-      });
-      nextLookAt = now + rand(7500, 15000);
+      lookAt(tx, ty, SACCADE_MS);
+      if (isCoarsePointer && mode === "idle" && Math.random() < 0.35) {
+        earFlick(tx < 0 ? "left" : "right");
+      }
+      nextLookAt = now + (isCoarsePointer ? rand(3800, 7200) : rand(6800, 13000));
     }
   };
 
@@ -251,6 +292,7 @@ export function startCompanionMind(
   io.observe(el);
 
   window.addEventListener("resize", measure, { passive: true });
+  window.addEventListener("pointerdown", onPointerDown, { passive: true });
   window.addEventListener("pointerout", onPointerLeave, { passive: true });
   document.addEventListener("visibilitychange", onVisibility);
   document.addEventListener("input", onEditorInput, { passive: true });
@@ -262,6 +304,7 @@ export function startCompanionMind(
     suspend();
     io.disconnect();
     window.removeEventListener("resize", measure);
+    window.removeEventListener("pointerdown", onPointerDown);
     window.removeEventListener("pointerout", onPointerLeave);
     document.removeEventListener("visibilitychange", onVisibility);
     document.removeEventListener("input", onEditorInput);

@@ -185,4 +185,197 @@ test.describe("Editor fluidity, Ninja cursor and smart labels", () => {
       .poll(() => page.evaluate(() => Boolean(document.activeElement?.closest(".cm-editor"))))
       .toBe(true);
   });
+
+  test("Ninja mode animates angled directional streak, Smooth glides without streak, Classic snaps, IME falls back, and mobile defaults to Ninja", async ({
+    browser,
+  }) => {
+    const desktopCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await desktopCtx.newPage();
+
+    try {
+      await page.goto("/");
+      const editor = page.locator(".cm-content");
+      await editor.waitFor();
+      await editor.click();
+
+      const caret = page.locator(".sp-cursor-caret");
+      const streak = page.locator(".sp-cursor-streak");
+      await expect(caret).toBeVisible();
+      await expect(caret).toHaveAttribute("data-motion", "ninja");
+      await expect(streak).toHaveCount(1);
+
+      // Install a lightweight observer capturing active WAAPI animations & mid-flight transforms
+      await page.evaluate(() => {
+        const w = window as unknown as {
+          __spSamples?: Array<{
+            caretAnims: number;
+            streakAnims: number;
+            streakOpacity: number;
+            streakTransform: string;
+            streakWidth: number;
+            caretTransform: string;
+          }>;
+          __spStopSampling?: () => void;
+        };
+        w.__spSamples = [];
+        let active = true;
+        const sample = () => {
+          if (!active) return;
+          const c = document.querySelector<HTMLElement>(".sp-cursor-caret");
+          const s = document.querySelector<HTMLElement>(".sp-cursor-streak");
+          if (c && s && w.__spSamples) {
+            const scs = getComputedStyle(s);
+            const ccs = getComputedStyle(c);
+            w.__spSamples.push({
+              caretAnims: c.getAnimations().length,
+              streakAnims: s.getAnimations().length,
+              streakOpacity: Number.parseFloat(scs.opacity || "0"),
+              streakTransform: scs.transform,
+              streakWidth: Number.parseFloat(scs.width || "0"),
+              caretTransform: ccs.transform,
+            });
+          }
+          requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
+        w.__spStopSampling = () => {
+          active = false;
+        };
+      });
+
+      // Type across a line + press Enter + ArrowLeft to trigger horizontal and diagonal Ninja motion
+      await page.keyboard.type("Obsidian Ninja Cursor motion check", { delay: 32 });
+      await page.keyboard.press("Enter");
+      await page.keyboard.type("Second line", { delay: 32 });
+      await page.keyboard.press("ArrowUp");
+      await page.waitForTimeout(140);
+
+      const ninjaSamples = await page.evaluate(() => {
+        const w = window as unknown as {
+          __spSamples?: Array<{
+            caretAnims: number;
+            streakAnims: number;
+            streakOpacity: number;
+            streakTransform: string;
+            streakWidth: number;
+            caretTransform: string;
+          }>;
+          __spStopSampling?: () => void;
+        };
+        w.__spStopSampling?.();
+        return w.__spSamples ?? [];
+      });
+
+      // Verify Ninja actually animated both caret AND angled directional streak mid-flight
+      expect(ninjaSamples.some((s) => s.caretAnims > 0)).toBe(true);
+      expect(ninjaSamples.some((s) => s.streakAnims > 0 && s.streakOpacity > 0.05 && s.streakWidth > 2)).toBe(true);
+      expect(
+        ninjaSamples.some((s) => s.streakTransform !== "none" && s.streakTransform.startsWith("matrix(")),
+      ).toBe(true);
+
+      // Verify streak settles cleanly to invisible (no persistent trail)
+      await expect
+        .poll(() => streak.evaluate((el) => Number.parseFloat(getComputedStyle(el).opacity || "0")))
+        .toBeLessThanOrEqual(0.01);
+
+      // Verify Appearance panel has compact live preview and Smooth disables directional streak
+      await page.getByRole("button", { name: "System" }).click();
+      await page.getByRole("button", { name: "Appearance" }).click();
+      await expect(page.locator(".cosmos-menu-panel [data-cursor-preview]")).toBeVisible();
+      await page.getByRole("button", { name: "Smooth", exact: true }).click();
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("Escape");
+      await editor.click();
+
+      await page.evaluate(() => {
+        const w = window as unknown as { __spSmooth?: { caretAnims: number; streakAnims: number }; __spStop?: () => void };
+        w.__spSmooth = { caretAnims: 0, streakAnims: 0 };
+        let active = true;
+        const tick = () => {
+          if (!active) return;
+          const c = document.querySelector<HTMLElement>(".sp-cursor-caret");
+          const s = document.querySelector<HTMLElement>(".sp-cursor-streak");
+          if (c && s && w.__spSmooth) {
+            w.__spSmooth.caretAnims = Math.max(w.__spSmooth.caretAnims, c.getAnimations().length);
+            w.__spSmooth.streakAnims = Math.max(w.__spSmooth.streakAnims, s.getAnimations().length);
+          }
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+        w.__spStop = () => {
+          active = false;
+        };
+      });
+      await page.keyboard.type("Smooth glide", { delay: 30 });
+      await page.waitForTimeout(100);
+      const smoothResult = await page.evaluate(() => {
+        const w = window as unknown as { __spSmooth?: { caretAnims: number; streakAnims: number }; __spStop?: () => void };
+        w.__spStop?.();
+        return w.__spSmooth ?? { caretAnims: 0, streakAnims: 0 };
+      });
+      expect(smoothResult.caretAnims).toBeGreaterThan(0);
+      expect(smoothResult.streakAnims).toBe(0);
+
+      // Verify Classic produces zero animations
+      await page.getByRole("button", { name: "System" }).click();
+      await page.getByRole("button", { name: "Appearance" }).click();
+      await page.getByRole("button", { name: "Classic", exact: true }).click();
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("Escape");
+      await editor.click();
+      await page.keyboard.type("Classic snap", { delay: 15 });
+      const classicAnims = await caret.evaluate((el) => el.getAnimations().length);
+      expect(classicAnims).toBe(0);
+
+      // Switch back to Ninja and verify IME composition yields to native caret and restores cleanly
+      await page.getByRole("button", { name: "System" }).click();
+      await page.getByRole("button", { name: "Appearance" }).click();
+      await page.getByRole("button", { name: "Ninja", exact: true }).click();
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("Escape");
+      await editor.click();
+      await expect(caret).toBeVisible();
+
+      await editor.evaluate((el) => {
+        el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "あ" }));
+      });
+      await expect(caret).toBeHidden();
+      await editor.evaluate((el) => {
+        el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "あ" }));
+      });
+      await page.keyboard.type("a");
+      await expect(caret).toBeVisible();
+
+      // Verify scrolling does NOT trigger stray streak animation
+      await page.keyboard.insertText(`\n${Array.from({ length: 45 }, (_, i) => `Line ${i + 1}`).join("\n")}`);
+      await page.waitForTimeout(120);
+      await page.evaluate(() => {
+        const scroller = document.querySelector<HTMLElement>(".cm-scroller");
+        if (scroller) scroller.scrollTop = 0;
+      });
+      await page.waitForTimeout(40);
+      const streakDuringScroll = await streak.evaluate((el) => el.getAnimations().length);
+      expect(streakDuringScroll).toBe(0);
+    } finally {
+      await desktopCtx.close();
+    }
+
+    // Verify new mobile installations default to Ninja too!
+    const mobileCtx = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const mobilePage = await mobileCtx.newPage();
+    try {
+      await mobilePage.goto("/");
+      await mobilePage.locator(".cm-content").waitFor();
+      await mobilePage.locator(".cm-content").tap();
+      const mobileCaret = mobilePage.locator(".sp-cursor-caret");
+      await expect(mobileCaret).toBeVisible();
+      await expect(mobileCaret).toHaveAttribute("data-motion", "ninja");
+    } finally {
+      await mobileCtx.close();
+    }
+  });
 });

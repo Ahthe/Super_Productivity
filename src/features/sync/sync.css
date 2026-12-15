@@ -183,6 +183,36 @@
   margin: 0;
 }
 
+.sp-sync-details {
+  margin-top: 2px;
+  border-top: 1px solid var(--sp-border);
+  padding-top: 6px;
+}
+
+.sp-sync-details summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--sp-text-muted);
+  list-style: none;
+  padding: 4px 2px;
+  user-select: none;
+}
+
+.sp-sync-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.sp-sync-details summary:hover {
+  color: var(--sp-text-secondary);
+}
+
+.sp-sync-details-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
 /* Dedicated Auth Dialog — desktop 396px, mobile keyboard-aware sheet */
 .sp-dialog.sp-auth-dialog {
   width: min(400px, calc(100vw - 24px));

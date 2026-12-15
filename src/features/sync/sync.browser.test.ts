@@ -5,6 +5,7 @@ import { goalsAtom } from "../goals/model";
 import { openPages } from "../pages/repository";
 import { storage as openCalendarDB } from "../calendar/storage";
 import { SyncEngine } from "./engine";
+import { readRecoveryHistory } from "./recovery-history";
 import { importWorkspaceToAccount, inspectWorkspaceSummary } from "./migration";
 import { computeBackoffMs, createSyncStore, entityKeyOf, type OutboxOperation } from "./outbox";
 import { guest, purgeAccountWorkspace, scoped, userScope } from "./scope";
@@ -400,21 +401,20 @@ describe("Phase 6 offline-first sync engine, outbox & migration", () => {
       await engine.start(userId);
       expect((await syncStore.getAllOperations()).length).toBe(1);
 
-      // Re-authenticate: sync runs, detects conflict, preserves BOTH versions!
+      // Re-authenticate: sync runs, automatically reconciles without manual conflict modals, and preserves alternate in Recovery History!
       server.expiredUsers.delete(userId);
       await engine.start(userId);
+      await engine.syncNow();
 
-      const conflicts = await syncStore.getConflicts();
-      expect(conflicts.length).toBe(1);
-      expect(conflicts[0].localPayload.content).toBe("Laptop offline edit");
-      expect(conflicts[0].remotePayload.content).toBe("Phone cloud edit");
-
-      // Resolve with keep_both: both versions survive as separate pages!
-      await engine.resolveConflict(conflicts[0].id, "keep_both");
-      const finalDocs = getDefaultStore().get(documentsAtom);
-      expect(finalDocs.some((d) => d.content === "Phone cloud edit")).toBe(true);
-      expect(finalDocs.some((d) => d.content === "Laptop offline edit" && d.title?.includes("conflict copy"))).toBe(true);
       expect((await syncStore.getConflicts()).length).toBe(0);
+      const finalDocs = getDefaultStore().get(documentsAtom);
+      const doc = finalDocs.find((d) => d.id === docId);
+      expect(doc).toBeDefined();
+      const recovery = readRecoveryHistory();
+      const allPreservedText = [doc?.content ?? "", ...recovery.map((r) => r.content)].join("\n");
+      expect(allPreservedText).toContain("Phone cloud edit");
+      expect(allPreservedText).toContain("Laptop offline edit");
+      expect(recovery.length).toBeGreaterThanOrEqual(1);
     } finally {
       await engine.stop();
     }

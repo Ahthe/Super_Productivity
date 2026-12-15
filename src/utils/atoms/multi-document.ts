@@ -98,6 +98,35 @@ export const completedActivityDocsAtom = atom((get) => {
   return cachedActivityDocs;
 });
 
+// Cached task/schedule projection so inline Calendar/Agenda modules never recompute or
+// re-render on ordinary plain-prose typing that doesn't change tasks or schedule metadata.
+let cachedScheduledDocs: Document[] = [];
+export const scheduledTaskDocsAtom = atom((get) => {
+  const active = get(pages);
+  if (active.length === cachedScheduledDocs.length) {
+    let same = true;
+    for (let i = 0; i < active.length; i++) {
+      const a = active[i];
+      const b = cachedScheduledDocs[i];
+      if (
+        a.id !== b.id ||
+        a.tasks !== b.tasks ||
+        a.completed !== b.completed ||
+        a.scheduleDates !== b.scheduleDates ||
+        a.scheduleInstants !== b.scheduleInstants ||
+        a.retainedBlocks !== b.retainedBlocks ||
+        a.dateKey !== b.dateKey
+      ) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return cachedScheduledDocs;
+  }
+  cachedScheduledDocs = active;
+  return cachedScheduledDocs;
+});
+
 function drainWriteQueue() {
   if (writeInFlight || (!pendingActive && !pendingTrashed) || !committedActive || !committedTrashed) {
     resolveIdleWaiters();
@@ -173,7 +202,43 @@ function drainWriteQueue() {
           });
         }
       },
-      () => {
+      async (err) => {
+        // Recover gracefully when two tabs of the same account edit concurrently
+        if (err instanceof Error && err.message.includes("Another tab changed these pages")) {
+          try {
+            const latest = await readWorkspacePages();
+            const beforeAll = new Map([...beforeActive, ...beforeTrashed].map((d) => [d.id, d]));
+            const localEditedActive = afterActive.filter((d) => beforeAll.get(d.id) !== d);
+            const mergedActive = latest.active.map(
+              (doc) => localEditedActive.find((edited) => edited.id === doc.id) ?? doc,
+            );
+            for (const added of localEditedActive) {
+              if (!mergedActive.some((d) => d.id === added.id)) mergedActive.push(added);
+            }
+            const retryRes = await persistWorkspacePages(latest.active, mergedActive, latest.trashed, latest.trashed);
+            committedActive = mergedActive;
+            committedTrashed = latest.trashed;
+            store.set(pages, mergedActive);
+            store.set(trashedPages, latest.trashed);
+            channel?.postMessage("saved");
+            const durableGen = retryRes?.generation;
+            for (const doc of localEditedActive) {
+              const key = `document:${doc.id}`;
+              notifyLocalSyncChange({
+                entityType: "document",
+                entityId: doc.id,
+                action: "upsert",
+                payload: doc as unknown as Record<string, unknown>,
+                localVersion: retryRes?.markerVersions[key] ?? doc.version,
+                localGeneration: durableGen,
+                debounced: true,
+              });
+            }
+            return;
+          } catch {
+            // Fall through to save error status
+          }
+        }
         store.set(saveStatusAtom, "error");
       },
     )
@@ -232,6 +297,7 @@ export async function loadWorkspace() {
   const legacyIndex = Number(localStorage.getItem(LOCAL_STORAGE_KEYS.ACTIVE_DOCUMENT_INDEX));
   store.set(current, (indexed.find((d) => d.id === id) ?? indexed[legacyIndex] ?? indexed[0]).id);
   if (typeof BroadcastChannel !== "undefined") {
+    channel?.close();
     channel = new BroadcastChannel(scoped("sp:guest-pages"));
     channel.onmessage = async () => {
       if (writes || writeInFlight || store.get(saveStatusAtom) === "error") return;

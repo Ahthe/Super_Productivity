@@ -126,4 +126,58 @@ test.describe("Batcat footer companion stability", () => {
     await expect(page.locator('footer button[aria-label="Account and sync"]')).toHaveCount(1);
     expect(errors).toEqual([]);
   });
+
+  test("shows live touch, typing, and task-completion expressions on mobile touch viewports", async ({ browser }) => {
+    const ctx = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const page = await ctx.newPage();
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+
+    try {
+      await page.goto("/");
+      await page.locator(".cm-content").waitFor();
+
+      const svg = page.locator('footer svg[data-companion="batcat"]');
+      await expect(svg).toBeVisible();
+      // Wait for live Batcat rig hydration (leaves initial static fallback)
+      await expect(svg).not.toHaveAttribute("data-mode", "static", { timeout: 5000 });
+      await expect(svg).not.toHaveAttribute("data-mode", "reduced");
+
+      // Capture resting pupil/eye transform before touch interaction
+      const initialEarPath = await svg.locator("path").first().getAttribute("d");
+      expect(initialEarPath).toBeTruthy();
+
+      // 1. Touch tap on screen triggers curious glance expression on mobile
+      await page.evaluate(() => {
+        window.dispatchEvent(
+          new PointerEvent("pointerdown", {
+            bubbles: true,
+            pointerType: "touch",
+            clientX: 300,
+            clientY: 220,
+          }),
+        );
+      });
+      await expect(svg).toHaveAttribute("data-mode", "curious", { timeout: 2000 });
+
+      // 2. Typing on mobile transitions Batcat into attentive writing pose
+      await page.locator(".cm-content").tap();
+      await page.keyboard.type("- [ ] Mobile batcat task", { delay: 12 });
+      await expect(svg).toHaveAttribute("data-mode", "attentive", { timeout: 2000 });
+
+      // 3. Completing a task triggers a subtle curious celebration reaction
+      await page.evaluate(() => {
+        window.dispatchEvent(new CustomEvent("sp-task-completed"));
+      });
+      await expect(svg).toHaveAttribute("data-mode", "curious", { timeout: 2000 });
+
+      expect(errors).toEqual([]);
+    } finally {
+      await ctx.close();
+    }
+  });
 });
