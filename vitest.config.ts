@@ -20,6 +20,19 @@ export default defineConfig({
         },
       },
       {
+        // Prebundle editor dependencies before the first browser test mounts CodeMirror.
+        optimizeDeps: {
+          include: [
+            "react-dom/client",
+            "@codemirror/autocomplete",
+            "@codemirror/lang-markdown",
+            "@codemirror/language-data",
+            "@dprint/formatter",
+            "@dprint/markdown",
+            "@lezer/highlight",
+            "use-debounce",
+          ],
+        },
         test: {
           name: "browser",
           include: ["src/**/*.browser.test.ts"],

@@ -39,7 +39,7 @@ const ROW_W = 34;
 const CSS = `
 .as-root{
   --as-coral-tile:color-mix(in oklab,var(--as-coral) 72%,#000);--as-on-coral:#f3fffa;--as-coral-ink:color-mix(in oklab,var(--as-on-coral) 84%,var(--as-coral-tile));
-  --as-deep:var(--as-navy);--as-on-deep:#eaf4f0;--as-on-deep-muted:color-mix(in oklab,#eaf4f0 70%,var(--as-navy));
+  --as-deep:var(--as-navy);--as-on-deep:#eaf4f0;--as-on-deep-muted:color-mix(in oklab,#eaf4f0 80%,var(--as-navy));
   --as-panel:color-mix(in oklab,var(--card) 93%,#cfe5db);--as-cell:color-mix(in oklab,var(--foreground) 7%,transparent);
   --as-line:color-mix(in oklab,var(--foreground) 9%,transparent);
   --as-text-coral:color-mix(in oklab,var(--as-coral) 55%,var(--foreground));
@@ -91,6 +91,9 @@ function Num({ value, className = "" }: { value: number; className?: string }) {
       duration: 0.32,
       ease: EASE,
       onUpdate: (v) => (el.textContent = String(Math.round(v))),
+      onComplete: () => {
+        el.textContent = String(value);
+      },
     });
     return () => c.stop();
   }, [value]);
@@ -360,7 +363,7 @@ export default function ArdeoStreak({
                     <div className="flex items-baseline gap-0.5">
                       <Num
                         value={displayPct}
-                        className="text-[48px] leading-none font-medium tracking-[-0.04em] sm:text-[56px]"
+                        className="as-goal-percent text-[48px] leading-none font-medium tracking-[-0.04em] sm:text-[56px]"
                       />
                       <span className="text-[18px] font-semibold text-[var(--as-on-deep-muted)]">%</span>
                     </div>

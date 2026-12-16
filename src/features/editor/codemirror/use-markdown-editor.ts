@@ -38,6 +38,7 @@ import { isPersistedEdit } from "./persisted-edit";
 import { usePaperMode } from "../../../utils/hooks/use-paper-mode";
 import { shouldAutoFocusEditorOnLoad } from "../../../utils/focus-policy";
 import { consumeEditorCheckpoint } from "../../../utils/hooks/use-pwa";
+import { saveRecoveryEntry } from "../../sync/recovery-history";
 import { reconcileDocumentText } from "../../sync/reconcile";
 
 export const remoteSyncAnnotation = Annotation.define<boolean>();
@@ -142,36 +143,64 @@ export const useMarkdownEditor = (
     if (view.scrollDOM.scrollLeft !== prevScrollLeft) view.scrollDOM.scrollLeft = prevScrollLeft;
   };
 
-  const reconcileDeferredRemote = useRef<(view: EditorView, baseText: string | null) => boolean>(() => false);
-  reconcileDeferredRemote.current = (view: EditorView, baseText: string | null): boolean => {
+  const recoveryRetry = useRef<{ base: string | null; timer: number } | null>(null);
+  const reconcileDeferredRemote = useRef<(view: EditorView, baseText: string | null) => void>(() => {});
+  reconcileDeferredRemote.current = (view, baseText) => {
     const deferred = deferredRemoteContentRef.current;
-    if (deferred === null || view.composing) return false;
-    deferredRemoteContentRef.current = null;
-
+    if (deferred === null || view.composing) return;
+    const retry = recoveryRetry.current;
+    if (retry) {
+      window.clearTimeout(retry.timer);
+      baseText = retry.base;
+    }
     const localValue = view.state.doc.toString();
-    if (deferred === localValue) {
-      recordEditorWrite(localValue);
-      return false;
+    const result = reconcileDocumentText(baseText, localValue, deferred);
+    const { merged } = result;
+    const noticeId = "editor-recovery-" + (documentId ?? "single");
+    if (result.kind === "merged_with_recovery") {
+      try {
+        // A hybrid merge can differ from BOTH originals. History deduplicates retries.
+        for (const version of [localValue, deferred]) {
+          if (version === merged || !version.trim()) continue;
+          saveRecoveryEntry({
+            documentId: documentId ?? "single",
+            title: version.split("\n", 1)[0].trim().slice(0, 80) || "Page",
+            content: version,
+            kind: "overlapping_edit",
+            summary: "Preserved overlapping edits received while typing.",
+          });
+        }
+      } catch {
+        // Retain the original common base and retry with the latest typed text.
+        if (!retry) {
+          showToast("Recovery storage unavailable. Keep this page open and free device space. Retrying…", "error", {
+            id: noticeId,
+            duration: Infinity,
+          });
+        }
+        recoveryRetry.current = {
+          base: baseText,
+          timer: window.setTimeout(() => {
+            if (viewRef.current === view) reconcileDeferredRemote.current(view, baseText);
+          }, 3000),
+        };
+        return;
+      }
+      showToast("Alternate edits saved in History → Recovery.", "info", { id: noticeId, duration: 4000 });
+    } else if (retry) {
+      showToast("Edits reconciled.", "info", { id: noticeId, duration: 3000 });
     }
 
-    // If the local buffer hasn't diverged from the base captured before composition/burst,
-    // adopt the deferred remote update directly without overwriting anything local.
-    if (baseText !== null && localValue === baseText) {
-      applyExternalContentToView.current(view, deferred);
-      return true;
-    }
-
-    // Both local typing/IME and a remote update occurred while deferred: 3-way reconcile
-    // so locally typed text is never clobbered by a stale deferred value.
-    const reconciled = reconcileDocumentText(baseText, localValue, deferred);
-    const merged = reconciled.merged;
-    if (merged !== localValue) {
-      applyExternalContentToView.current(view, merged);
-    }
+    recoveryRetry.current = null;
+    deferredRemoteContentRef.current = null;
+    if (merged !== localValue) applyExternalContentToView.current(view, merged);
+    // A final IME write may have reached the page store after the remote
+    // edit. Commit the winner even when it matches that deferred version.
+    // saveDocument already ignores writes identical to the stored page.
+    if (merged === deferred && localValue === baseText && content === merged) return;
     recordEditorWrite(merged);
     if (!documentId) setGlobalContent(merged);
     onChangeRef.current?.(merged);
-    return true;
   };
 
   const flushPendingMultiEdit = useRef<() => void>(() => {});
@@ -314,17 +343,16 @@ export const useMarkdownEditor = (
           compositionend(_event, view) {
             const composeBase = preComposeBaseRef.current;
             preComposeBaseRef.current = null;
-            // Defer reconciling until any pending large-doc burst is also flushed
-            if (pendingEditRef.current) {
-              if (pendingEditBaseRef.current === null && composeBase !== null) {
-                pendingEditBaseRef.current = composeBase;
+            // CodeMirror clears its composing flag after the DOM handler returns.
+            queueMicrotask(() => {
+              if (viewRef.current !== view || view.composing) return;
+              if (pendingEditRef.current) {
+                pendingEditBaseRef.current = composeBase ?? pendingEditBaseRef.current;
+                flushPendingMultiEdit.current();
+              } else {
+                reconcileDeferredRemote.current(view, composeBase);
               }
-              flushPendingMultiEdit.current();
-              return;
-            }
-            if (deferredRemoteContentRef.current !== null) {
-              reconcileDeferredRemote.current(view, composeBase);
-            }
+            });
           },
         }),
         EditorView.updateListener.of((update) => {
@@ -388,7 +416,12 @@ export const useMarkdownEditor = (
               pendingEditBaseRef.current = null;
             }
             if (deferredRemoteContentRef.current !== null && !update.view.composing) {
-              reconcileDeferredRemote.current(update.view, interruptedBase ?? persistedTr.startState.doc.toString());
+              // Never dispatch a merge from inside another CodeMirror update.
+              queueMicrotask(() => {
+                if (viewRef.current === update.view) {
+                  reconcileDeferredRemote.current(update.view, interruptedBase ?? persistedTr.startState.doc.toString());
+                }
+              });
               return;
             }
             const value = update.state.doc.toString();
@@ -455,6 +488,8 @@ export const useMarkdownEditor = (
     return () => {
       alive = false;
       flushPendingMultiEdit.current();
+      if (recoveryRetry.current) window.clearTimeout(recoveryRetry.current.timer);
+      recoveryRetry.current = null;
       lastWroteFromEditorRef.current = null;
       recentEditorWritesRef.current.clear();
       deferredRemoteContentRef.current = null;
@@ -511,7 +546,7 @@ export const useMarkdownEditor = (
 
     // Defer remote application during active IME composition or uncommitted large-doc burst;
     // it will reconcile cleanly once both composition and burst settle.
-    if (view.composing || pendingEditRef.current) {
+    if (view.composing || pendingEditRef.current || recoveryRetry.current) {
       deferredRemoteContentRef.current = content;
       return;
     }

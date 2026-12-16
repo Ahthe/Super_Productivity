@@ -34,8 +34,10 @@ test("dashboard switches scope, logs to the selected goal and inspects activity"
   await p.getByRole("spinbutton").fill("3500");
   await p.getByRole("button", { name: "Save entry" }).click();
   await expect(dash.getByText("3,500 of 35,000 steps")).toBeVisible();
+  await expect(dash.locator(".as-goal-percent")).toHaveText("10");
   await dash.getByText("Month", { exact: true }).click();
   await expect(dash.getByText("3,500 of 140,000 steps")).toBeVisible();
+  await expect(dash.locator(".as-goal-percent")).toHaveText("3");
   await dash.locator(".as-hc.now").focus();
   await p.keyboard.press("ArrowLeft");
   await p.keyboard.press("ArrowRight");
@@ -47,6 +49,7 @@ test("dashboard switches scope, logs to the selected goal and inspects activity"
   await expect(dash.getByRole("button", { name: "Open Running" })).toContainText("3,500");
   await p.keyboard.press("0");
   await expect(dash.getByText("1 of 7 days")).toBeVisible();
+  await expect(dash.locator(".as-goal-percent")).toHaveText("14");
   await p.keyboard.press("Escape");
   await expect(p.locator(".cm-content")).toHaveText("Keep this paper");
 });

@@ -407,3 +407,28 @@ test.describe("Editor fluidity, Ninja cursor and smart labels", () => {
     }
   });
 });
+
+test("wrapped time labels stay aligned with an indented mobile task", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto("/");
+  const editor = page.locator(".cm-content").first();
+  await editor.click();
+  await page.keyboard.insertText("    - [ ] Morning walk @6am - @7am");
+  await page.keyboard.press("Home");
+  const label = editor.locator(".sp-paper-time");
+  await expect(label).toHaveText("6:00–7:00 AM");
+  const pos = await label.evaluate((node) => {
+    const line = node.closest(".cm-line");
+    if (!line) throw new Error("Missing task line");
+    const range = document.createRange();
+    range.selectNodeContents(line);
+    const text = Array.from(range.getClientRects()).find((r) => r.width > 45);
+    if (!text) throw new Error("Missing text");
+    const rect = node.getBoundingClientRect();
+    return { offset: rect.left - line.getBoundingClientRect().left, dy: rect.top - text.top, end: rect.right };
+  });
+  expect(pos.dy).toBeGreaterThan(12);
+  expect(pos.offset).toBeGreaterThan(24);
+  expect(pos.offset).toBeLessThan(55);
+  expect(pos.end).toBeLessThanOrEqual(320);
+});

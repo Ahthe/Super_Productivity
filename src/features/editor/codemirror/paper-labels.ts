@@ -163,6 +163,19 @@ function build(view: EditorView, fences: readonly FenceRange[]) {
       const end = line.from + rawOffset + text.length;
       const labelFrom = task ? line.from + lineText.indexOf("@", rawOffset + times.title.length) : end - text.length;
       if (labelFrom >= line.from && labelFrom < end) {
+        if (task && rawOffset > 0) {
+          // Keep wrapped labels at the task's indentation without changing Markdown.
+          let columns = 0;
+          for (const char of lineText.slice(0, rawOffset)) {
+            columns += char === "\t" ? view.state.tabSize - (columns % view.state.tabSize) : 1;
+          }
+          ranges.push(
+            Decoration.line({
+              class: "sp-timed-task",
+              attributes: { style: `--sp-task-indent: min(${columns}ch, 30%)` },
+            }).range(line.from),
+          );
+        }
         add(labelFrom, end, timeLabel(times.start, times.end), "time");
       }
     }

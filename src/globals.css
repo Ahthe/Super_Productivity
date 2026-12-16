@@ -220,6 +220,12 @@
 .sp-paper-label:hover {
   background: color-mix(in srgb, var(--sp-accent) 18%, transparent);
 }
+@media (max-width: 600px) {
+  .cm-editor .cm-content .cm-line.sp-timed-task {
+    padding-inline-start: var(--sp-task-indent);
+    text-indent: calc(-1 * var(--sp-task-indent));
+  }
+}
 .sp-paper-time {
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.005em;
