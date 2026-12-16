@@ -1,4 +1,4 @@
-export type CompanionMode = "idle" | "tracking" | "curious" | "attentive" | "bored" | "drowsy";
+export type CompanionMode = "idle" | "tracking" | "curious" | "attentive" | "focused" | "bored" | "drowsy";
 
 export type Side = "left" | "right";
 
@@ -87,6 +87,16 @@ export const POLICY: Record<CompanionMode, PosePolicy> = {
     lidCy: -0.5,
     eyeRx: 8.2,
     flatTop: 0,
+    slant: 0,
+    gain: 0,
+  },
+  focused: {
+    earY: 42,
+    earSpread: 4,
+    lidRy: 8.6,
+    lidCy: 4.5,
+    eyeRx: 7.8,
+    flatTop: 0.56,
     slant: 0,
     gain: 0,
   },

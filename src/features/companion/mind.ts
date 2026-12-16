@@ -14,6 +14,7 @@ import {
   type CompanionMode,
   type Side,
 } from "./config";
+import { getFocusController } from "../focus/timer-engine";
 import { gazeFromClientPoint, rand } from "./geometry";
 import { createGestureScheduler, type BatCatRig } from "./rig";
 
@@ -34,6 +35,8 @@ export function startCompanionMind(
   let lastTypedAt = 0;
   let lastTouchAt = 0;
   let lastTaskReactionAt = 0;
+  let focusRunning = getFocusController().getSnapshot().session?.status === "running";
+  let focusCompleteUntil = 0;
   let nextBlinkAt = Date.now() + rand(2200, 4800);
   let nextLookAt = Date.now() + (isCoarsePointer ? rand(3200, 6200) : rand(6000, 12000));
   let lookIndex = -1;
@@ -124,7 +127,7 @@ export function startCompanionMind(
       lastPointerY = queuedY;
       pointerPresent = true;
 
-      if (now - lastTypedAt < TYPING_CALM_MS) return;
+      if (focusRunning || now - lastTypedAt < TYPING_CALM_MS) return;
 
       const { gx, gy, dist } = gazeFromClientPoint(lastPointerX, lastPointerY, rect, POLICY[mode].gain);
       if (dist <= R_FAR) {
@@ -176,10 +179,38 @@ export function startCompanionMind(
     const now = Date.now();
     lastTypedAt = now;
     lastActiveAt = now;
+    if (focusRunning) return;
     if (mode !== "attentive") {
       setMode("attentive");
       lookAt(-0.42, -0.42, 180);
     }
+  };
+
+  const onFocusState = (event: Event) => {
+    const status = (event as CustomEvent<{ status?: string }>).detail?.status;
+    focusRunning = status === "running";
+    if (!tabVisible || !onScreen) return;
+    if (focusRunning) {
+      setMode("focused");
+      lookAt(0, 0.14, 240);
+    } else if (mode === "focused") {
+      setMode("idle");
+      lookAt(0, 0, 180);
+    }
+  };
+
+  const onFocusCompleted = () => {
+    focusRunning = false;
+    if (!tabVisible || !onScreen) return;
+    const now = Date.now();
+    if (now - lastTaskReactionAt < TASK_REACTION_COOLDOWN_MS) return;
+    lastTaskReactionAt = now;
+    lastActiveAt = now;
+    focusCompleteUntil = now + TOUCH_GLANCE_MS;
+    setMode("curious");
+    lookAt(0, -0.25, 160);
+    earFlick();
+    blink(false);
   };
 
   // Expressive subtle acknowledgment when completing a task on both desktop & mobile
@@ -199,6 +230,24 @@ export function startCompanionMind(
     const now = Date.now();
     const isTyping = now - lastTypedAt < TYPING_CALM_MS;
     const inTouchGlance = now - lastTouchAt < TOUCH_GLANCE_MS;
+    const inFocusComplete = now < focusCompleteUntil;
+
+    // Quiet resting pose during an active focus timer — no distracting glances or tracking
+    if (focusRunning) {
+      if (mode !== "focused") {
+        setMode("focused");
+        lookAt(0, 0.14, 240);
+      }
+      if (now > nextBlinkAt && !scheduler.isBusy("blink")) {
+        blink(true);
+        nextBlinkAt = now + rand(8000, 13000);
+      }
+      return;
+    }
+
+    if (inFocusComplete) {
+      return;
+    }
 
     if (isTyping) {
       if (mode !== "attentive") {
@@ -220,7 +269,7 @@ export function startCompanionMind(
       return;
     }
 
-    if (mode === "attentive" || (isCoarsePointer && mode === "curious")) {
+    if (mode === "attentive" || mode === "focused" || (isCoarsePointer && mode === "curious")) {
       setMode("idle");
     }
 
@@ -266,6 +315,10 @@ export function startCompanionMind(
   const resume = () => {
     if (timer !== null) return;
     measure();
+    if (focusRunning && mode !== "focused") {
+      setMode("focused");
+      lookAt(0, 0.14, 240);
+    }
     if (!isCoarsePointer) {
       window.addEventListener("pointermove", onPointerMove, { passive: true });
     }
@@ -297,7 +350,13 @@ export function startCompanionMind(
   document.addEventListener("visibilitychange", onVisibility);
   document.addEventListener("input", onEditorInput, { passive: true });
   window.addEventListener("sp-task-completed", onTaskCompleted);
+  window.addEventListener("sp-focus-state", onFocusState);
+  window.addEventListener("sp-focus-completed", onFocusCompleted);
 
+  if (focusRunning && tabVisible && onScreen) {
+    setMode("focused");
+    lookAt(0, 0.14, 240);
+  }
   sync();
 
   return () => {
@@ -309,5 +368,7 @@ export function startCompanionMind(
     document.removeEventListener("visibilitychange", onVisibility);
     document.removeEventListener("input", onEditorInput);
     window.removeEventListener("sp-task-completed", onTaskCompleted);
+    window.removeEventListener("sp-focus-state", onFocusState);
+    window.removeEventListener("sp-focus-completed", onFocusCompleted);
   };
 }

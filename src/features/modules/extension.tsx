@@ -42,7 +42,7 @@ const menu = StateField.define<Menu>({
     const { main, ranges } = tr.newSelection;
     if (!main.empty || ranges.length !== 1) return null;
     const line = tr.newDoc.lineAt(main.head);
-    if (line.to !== main.head || !/^\s*\/[a-z]*$/i.test(line.text)) return null;
+    if (line.to !== main.head || !/^\s*\/([a-z]*(?:[ \t]+\d{0,3})?)?$/i.test(line.text)) return null;
     if (!current && !line.text.endsWith("/")) return null;
     return slashMatch(tr.newDoc.sliceString(0, main.head), "");
   },
@@ -57,18 +57,28 @@ const CMD_ICONS: Record<Kind, string> = {
     '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="12" height="11" rx="2"/><path d="M5 1.8v2.4M11 1.8v2.4M2 6.5h12"/></svg>',
   progress:
     '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5" opacity=".3"/><path d="M8 2.5A5.5 5.5 0 1 1 2.8 9.8"/></svg>',
+  pomodoro:
+    '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8.75" r="5.25"/><path d="M8 5.75v3l2 1.25M6.25 1.75h3.5"/></svg>',
+  rain:
+    '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 10.2h7.4a2.4 2.4 0 0 0 .3-4.78A3.6 3.6 0 0 0 4.9 4.7a2.7 2.7 0 0 0-.7 5.5ZM5.5 12.2l-.7 1.6M8.5 12.2l-.7 1.6M11.5 12.2l-.7 1.6"/></svg>',
+  ambience:
+    '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 8c1.1-2.4 2.3-2.4 3.4 0s2.3 2.4 3.4 0 2.3-2.4 3.4 0M2.5 11.5c1.1-1.6 2.3-1.6 3.4 0s2.3 1.6 3.4 0 2.3-1.6 3.4 0"/></svg>',
+  deepwork:
+    '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2.25"/></svg>',
 };
 
 function accept(view: EditorView, kind?: Kind) {
   const hit = view.state.field(menu);
   if (!hit || view.composing) return false;
   const line = view.state.doc.lineAt(hit.from);
+  const chosenKind = kind ?? hit.kinds[hit.index];
   const item: Module = {
-    kind: kind ?? hit.kinds[hit.index],
+    kind: chosenKind,
     id: crypto.randomUUID(),
     categoryId: hit.categoryId,
     goalId: hit.goalId,
     at: line.from,
+    ...(registry[chosenKind].acceptsMinutes && hit.argMinutes ? { argMinutes: hit.argMinutes } : {}),
   };
   const changes = view.state.changes({ from: hit.from, to: line.to });
   view.dispatch({
@@ -135,7 +145,18 @@ const tooltip = showTooltip.compute([menu], (state) => {
         main.append(icon, label);
 
         const detail = document.createElement("small");
-        detail.textContent = scope?.name ?? (k === "calendar" ? "Today" : k === "progress" ? "Choose goal" : "Overview");
+        detail.textContent =
+          k === "pomodoro"
+            ? (scope?.name ?? "Focus timer")
+            : k === "rain"
+              ? "Ambient rain"
+              : k === "ambience"
+                ? "Ambient sounds"
+                : k === "deepwork"
+                  ? hit.argMinutes
+                    ? `${hit.argMinutes} min preset`
+                    : (scope?.name ?? "Focus preset")
+                  : (scope?.name ?? (k === "calendar" ? "Today" : k === "progress" ? "Choose goal" : "Overview"));
 
         button.append(main, detail);
         button.onmousedown = (e) => e.preventDefault();
@@ -302,7 +323,7 @@ class Block extends WidgetType {
 }
 
 function pinned(state: EditorState) {
-  return state.field(modules).filter((m) => m.pinned);
+  return state.field(modules).filter((m) => m.pinned && !registry[m.kind].ephemeral);
 }
 
 export function inlineModules(page?: string) {

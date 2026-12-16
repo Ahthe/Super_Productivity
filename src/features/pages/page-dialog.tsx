@@ -138,6 +138,9 @@ export function PageDialog({ initial, close }: { initial: PageAction; close: () 
     const menu = ref.current?.querySelector<HTMLElement>(".sp-row-menu");
     const trigger = menu?.previousElementSibling;
     if (!menu || !(trigger instanceof HTMLButtonElement)) return;
+    // Keep the menu in the dialog's DOM for focus and event handling, but
+    // paint above scroll containers even while an ancestor is transformed.
+    menu.showPopover?.();
     const viewport = window.visualViewport;
     const position = () => {
       const anchor = trigger.getBoundingClientRect();
@@ -174,6 +177,7 @@ export function PageDialog({ initial, close }: { initial: PageAction; close: () 
     viewport?.addEventListener("resize", position);
     viewport?.addEventListener("scroll", position);
     return () => {
+      if (menu.isConnected) menu.hidePopover?.();
       list?.removeEventListener("scroll", position);
       window.removeEventListener("resize", position);
       window.removeEventListener("orientationchange", position);
@@ -582,7 +586,7 @@ export function PageDialog({ initial, close }: { initial: PageAction; close: () 
                             <DotsThreeIcon weight="bold" />
                           </button>
                           {menuOpen && (
-                            <div className="sp-row-menu" role="menu" aria-label={"Actions for " + name}>
+                            <div className="sp-row-menu" popover="manual" role="menu" aria-label={"Actions for " + name}>
                               <button
                                 type="button"
                                 role="menuitem"

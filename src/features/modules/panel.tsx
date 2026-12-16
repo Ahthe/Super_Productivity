@@ -16,6 +16,9 @@ import Ardeo from "../../components/ui/ardeo-streak";
 import { registry, type Module } from "./registry";
 import { clock, segments, type Block } from "../calendar/timeline";
 import { scheduledBlocks } from "../calendar/schedule";
+import { AmbienceCard } from "../focus/ambience-card";
+import { DeepWorkCard } from "../focus/deepwork-card";
+import { PomodoroCard } from "../focus/pomodoro-card";
 import "../dashboard/dashboard.css";
 
 function Agenda({ item, date, page }: { item: Module; date: string; page?: string }) {
@@ -162,6 +165,19 @@ export default function Panel({
     else if (choices.length) inspect("pick");
     else edit(true);
   };
+  const isEphemeral = Boolean(registry[item.kind].ephemeral);
+  const headerSubtitle =
+    item.kind === "pomodoro"
+      ? (goal?.name ?? category?.name ?? "Focus timer")
+      : item.kind === "deepwork"
+        ? (item.argMinutes ? `${item.argMinutes} min preset` : (goal?.name ?? category?.name ?? "Focus preset"))
+        : item.kind === "rain"
+          ? "Ambient audio"
+          : item.kind === "ambience"
+            ? "Ambient sounds"
+            : missing
+              ? "Unavailable"
+              : label;
   return (
     <LazyMotion features={domAnimation}>
       <section className="sp-panel">
@@ -175,10 +191,10 @@ export default function Panel({
             {item.collapsed ? <CaretRightIcon /> : <CaretDownIcon />}
           </button>
           <span>
-            {registry[item.kind].name} · {missing ? "Unavailable" : label}
-            {item.collapsed && goal && item.kind !== "calendar" ? " · " + stats.format(stats.total) : ""}
+            {registry[item.kind].name} · {headerSubtitle}
+            {item.collapsed && goal && item.kind !== "calendar" && !isEphemeral ? " · " + stats.format(stats.total) : ""}
           </span>
-          {page && (
+          {page && !isEphemeral && (
             <button
               type="button"
               aria-pressed={!!item.pinned}
@@ -188,12 +204,39 @@ export default function Panel({
               <PushPinIcon weight={item.pinned ? "fill" : "regular"} />
             </button>
           )}
-          <button type="button" aria-label="Remove module" onClick={() => update(null)}>
+          <button
+            type="button"
+            aria-label={isEphemeral ? `Close ${registry[item.kind].name}` : "Remove module"}
+            onClick={() => update(null)}
+          >
             <XIcon />
           </button>
         </header>
         {!item.collapsed &&
-          (missing ? (
+          (item.kind === "pomodoro" ? (
+            <PomodoroCard
+              context={{
+                sourcePageId: page,
+                categoryId: item.categoryId,
+                goalId: item.goalId,
+              }}
+              onDismissCard={() => update(null)}
+            />
+          ) : item.kind === "deepwork" ? (
+            <DeepWorkCard
+              initialMinutes={item.argMinutes}
+              context={{
+                sourcePageId: page,
+                categoryId: item.categoryId,
+                goalId: item.goalId,
+              }}
+              onDismissCard={() => update(null)}
+            />
+          ) : item.kind === "rain" ? (
+            <AmbienceCard presetSound="rain" />
+          ) : item.kind === "ambience" ? (
+            <AmbienceCard />
+          ) : missing ? (
             selectGoal(true)
           ) : item.kind === "calendar" ? (
             <Agenda item={item} page={page} date={pageDate} />

@@ -179,6 +179,7 @@ export function validateBackup(raw: unknown): { goals: number; snapshots: number
               (m) =>
                 typeof m.kind !== "string" ||
                 !Object.hasOwn(registry, m.kind) ||
+                Boolean(registry[m.kind as keyof typeof registry].ephemeral) ||
                 !m.pinned ||
                 !Number.isInteger(m.at) ||
                 m.at < 0 ||

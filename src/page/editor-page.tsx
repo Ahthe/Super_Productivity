@@ -39,6 +39,9 @@ import {
 
 const Calendar = lazy(() => import("../features/calendar/calendar"));
 const Dashboard = lazy(() => import("../features/dashboard/dashboard"));
+const FocusSheet = lazy(() =>
+  import("../features/focus/focus-sheet").then((m) => ({ default: m.FocusSheet })),
+);
 
 export const EditorPage = () => {
   useViewportSync();
@@ -68,9 +71,11 @@ export const EditorPage = () => {
 
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [historyModalTabIndex, setHistoryModalTabIndex] = useState(0);
+  const [focusSheetOpen, setFocusSheetOpen] = useState(false);
+  const [focusSheetMode, setFocusSheetMode] = useState<"pomodoro" | "deepwork">("pomodoro");
   const [systemMenuOpen, setSystemMenuOpen] = useState(false);
   // Track any modal being open (excluding a panel already dismissing while IDB flushes)
-  const isAnyModalOpen = historyModalOpen || (!!panel && !panelLeaving);
+  const isAnyModalOpen = historyModalOpen || focusSheetOpen || (!!panel && !panelLeaving);
   const { isCommandMenuOpen, closeCommandMenu } = useCommandK(isAnyModalOpen);
   const hasTransientOverlay = isAnyModalOpen || isCommandMenuOpen || systemMenuOpen;
   const multiEditorRef = useRef<MultiEditorRef>(null);
@@ -162,6 +167,20 @@ export const EditorPage = () => {
     setHistoryModalOpen(true);
   };
 
+  const openFocusSheet = useCallback(
+    (mode: "pomodoro" | "deepwork" = "pomodoro") => {
+      if (isTouchInteraction()) blurEditor();
+      setFocusSheetMode(mode);
+      setFocusSheetOpen(true);
+    },
+    [blurEditor],
+  );
+
+  const closeFocusSheet = useCallback(() => {
+    setFocusSheetOpen(false);
+    restoreEditorFocus("dialog-close");
+  }, [restoreEditorFocus]);
+
   const closePanel = useCallback(() => {
     setPanelLeaving(false);
     setPanel(null);
@@ -195,6 +214,10 @@ export const EditorPage = () => {
         restoreEditorFocus("dialog-close");
         return;
       }
+      if (focusSheetOpen) {
+        closeFocusSheet();
+        return;
+      }
       if (panel) {
         closePanel();
         return;
@@ -205,7 +228,7 @@ export const EditorPage = () => {
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [isCommandMenuOpen, closeCommandMenu, restoreEditorFocus, historyModalOpen, panel, closePanel, systemMenuOpen]);
+  }, [isCommandMenuOpen, closeCommandMenu, restoreEditorFocus, historyModalOpen, focusSheetOpen, closeFocusSheet, panel, closePanel, systemMenuOpen]);
 
   return (
     <LazyMotion features={domAnimation} strict>
@@ -271,6 +294,7 @@ export const EditorPage = () => {
           leftContent={
             <SystemMenu
               onPage={isPictureInPicture ? undefined : openPage}
+              onOpenFocus={isPictureInPicture ? undefined : openFocusSheet}
               onOpenHistoryModal={openHistoryModal}
               onRestoreEditorFocus={restoreEditorFocus}
               onBlurEditor={blurEditor}
@@ -330,6 +354,7 @@ export const EditorPage = () => {
         )}
         <CommandMenu
           onPage={isPictureInPicture ? undefined : openPage}
+          onOpenFocus={isPictureInPicture ? undefined : openFocusSheet}
           aria-modal="true"
           open={isCommandMenuOpen}
           onClose={handleCommandMenuClose}
@@ -352,6 +377,19 @@ export const EditorPage = () => {
           }}
           initialTabIndex={historyModalTabIndex}
         />
+        {focusSheetOpen && (
+          <Suspense fallback={null}>
+            <FocusSheet
+              close={closeFocusSheet}
+              initialMode={focusSheetMode}
+              sourcePageId={
+                editorMode === "multi"
+                  ? getDefaultStore().get(documentsAtom)[getDefaultStore().get(activeDocumentIndexAtom)]?.id
+                  : undefined
+              }
+            />
+          </Suspense>
+        )}
       </div>
     </LazyMotion>
   );

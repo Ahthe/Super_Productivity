@@ -32,7 +32,11 @@ import {
   CalendarCheckIcon,
   DownloadSimpleIcon,
   InfoIcon,
+  SpeakerSlashIcon,
+  TimerIcon,
 } from "@phosphor-icons/react";
+import { getAmbienceController, soundLabel, useAmbienceState } from "../focus/ambience-engine";
+import { computeRemainingMs, formatTimerClock, useFocusDisplayNow, useFocusState } from "../focus/timer-engine";
 import { COLOR_THEME, type ColorTheme } from "../../utils/theme-initializer";
 import {
   CheckCircleIcon,
@@ -77,6 +81,7 @@ const dividerClassName = "my-1.5 h-px bg-[var(--sp-border)]";
 
 type SystemMenuProps = {
   onPage?: OpenPage;
+  onOpenFocus?: () => void;
   onOpenHistoryModal?: (tabIndex: number) => void;
   onRestoreEditorFocus?: (reason?: "menu-close-keyboard" | "menu-control-change") => void;
   onBlurEditor?: () => void;
@@ -354,8 +359,52 @@ const CursorMotionPreview = ({
   );
 };
 
+const FocusMenuRow = ({
+  menuOpen,
+  onClick,
+  onStopAmbience,
+}: {
+  menuOpen: boolean;
+  onClick: () => void;
+  onStopAmbience: () => void;
+}) => {
+  const { session } = useFocusState();
+  const ambience = useAmbienceState();
+  const isRunning = menuOpen && session?.status === "running";
+  const now = useFocusDisplayNow(isRunning);
+  let badge: string | null = null;
+  if (session?.status === "running") {
+    badge = formatTimerClock(computeRemainingMs(session, now));
+  } else if (session?.status === "paused") {
+    badge = `Paused · ${formatTimerClock(computeRemainingMs(session, now))}`;
+  } else if (session?.status === "completed") {
+    badge = "Complete";
+  }
+
+  return (
+    <>
+      <ActionMenuRow label="Focus" onClick={onClick}>
+        {badge ? (
+          <ValueLabel>{badge}</ValueLabel>
+        ) : (
+          <TimerIcon size={16} className="shrink-0 text-[var(--sp-text-secondary)]" />
+        )}
+      </ActionMenuRow>
+      {ambience.status === "playing" && (
+        <ActionMenuRow label="Stop ambience" onClick={onStopAmbience}>
+          <span className="inline-flex items-center gap-1.5 text-[var(--sp-text-secondary)] text-[var(--sp-text-secondary-size)]">
+            <span>{soundLabel(ambience.sound)}</span>
+            <SpeakerSlashIcon size={15} className="shrink-0" />
+          </span>
+        </ActionMenuRow>
+      )}
+    </>
+  );
+};
+
 export const SystemMenu = ({
   onPage,
+  onOpenFocus,
   onOpenHistoryModal,
   onRestoreEditorFocus,
   onBlurEditor,
@@ -645,6 +694,20 @@ export const SystemMenu = ({
                           </ActionMenuRow>
                         );
                       })}
+                      {group[0] === "dashboard" && onOpenFocus && (
+                        <FocusMenuRow
+                          menuOpen={menuOpen}
+                          onClick={() => {
+                            setMenuOpen(false);
+                            if (isTouchInteraction()) onBlurEditor?.();
+                            onOpenFocus();
+                          }}
+                          onStopAmbience={() => {
+                            getAmbienceController().stop();
+                            setMenuOpen(false);
+                          }}
+                        />
+                      )}
                       <div className={dividerClassName} />
                     </div>
                   ))}

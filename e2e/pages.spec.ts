@@ -174,3 +174,32 @@ test.describe("Phase 7E mobile Trash & Undo workflow", () => {
     await expect(page.locator(".sp-paper-goal")).toHaveText("Walking");
   });
 });
+
+test("first dated page actions escape a clipped, transformed list without scrolling", async ({ page }) => {
+  await page.setViewportSize({ width: 738, height: 600 });
+  await page.addInitScript(() => {
+    localStorage.setItem("ephe:documents", JSON.stringify([
+      { id: "daily", dateKey: "2026-12-14", content: "- [x] Bismillah", lastModified: 2 },
+      { id: "regular", content: "", lastModified: 1 },
+    ]));
+  });
+  await page.goto("/");
+  await expect(page.locator(".cm-content").first()).toBeVisible();
+  await page.getByRole("button", { name: "System", exact: true }).click();
+  await page.getByRole("button", { name: /Browse pages/ }).click();
+  const list = page.locator(".sp-dialog .sp-scroll");
+  await expect(list.locator("[data-row-menu]")).toHaveCount(2);
+  // A transform can turn an overflow ancestor into the containing block for fixed children.
+  await page.addStyleTag({ content: ".sp-dialog .sp-scroll { transform: translateZ(0); }" });
+  const before = await list.evaluate((el) => [el.scrollTop, el.scrollHeight]);
+  await list.getByRole("button", { name: /More actions for .*December/ }).click();
+  const trash = page.getByRole("menuitem", { name: "Move to trash" });
+  await expect(trash).toBeInViewport({ ratio: 1 });
+  expect(await list.evaluate((el) => [el.scrollTop, el.scrollHeight])).toEqual(before);
+  const point = await trash.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return { x: r.x + r.width / 2, y: r.bottom - 4 };
+  });
+  await page.mouse.click(point.x, point.y);
+  await expect(page.getByLabel("Confirm move to trash")).toBeVisible();
+});

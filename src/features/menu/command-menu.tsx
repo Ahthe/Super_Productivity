@@ -28,7 +28,11 @@ import {
   NotebookIcon,
   GithubLogoIcon,
   CrosshairSimpleIcon,
+  SpeakerHighIcon,
+  SpeakerSlashIcon,
+  TimerIcon,
 } from "@phosphor-icons/react";
+import { getAmbienceController, soundLabel, useAmbienceState } from "../focus/ambience-engine";
 import { saveSnapshotWithToast } from "../snapshots/snapshot-storage";
 import { useFocusMode } from "../../utils/hooks/use-focus-mode";
 import { useAtom } from "jotai";
@@ -36,6 +40,7 @@ import { isMac } from "../../utils/platform";
 
 type CommandMenuProps = {
   onPage?: OpenPage;
+  onOpenFocus?: (mode?: "pomodoro" | "deepwork") => void;
   open: boolean;
   onClose?: () => void;
   editorContent?: string;
@@ -64,6 +69,7 @@ const NAVIGATION_IDS = new Set(["github-repo", "history"]);
 
 export const CommandMenu = ({
   onPage,
+  onOpenFocus,
   open,
   onClose = () => {},
   editorContent = "",
@@ -79,6 +85,7 @@ export const CommandMenu = ({
   const listRef = useRef<HTMLDivElement>(null);
   const [fontFamily, setFontFamily] = useAtom(fontFamilyAtom);
   const { focusMode, toggleFocusMode } = useFocusMode();
+  const ambience = useAmbienceState();
 
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -394,6 +401,59 @@ export const CommandMenu = ({
                       {name}
                     </Command.Item>
                   ))}
+                </Command.Group>
+              )}
+              {onOpenFocus && (
+                <Command.Group
+                  heading="Focus"
+                  className="mb-1.5 px-1 text-[11px] font-semibold tracking-wider text-[var(--sp-text-muted)] uppercase"
+                >
+                  <Command.Item
+                    value="Focus timer Pomodoro"
+                    className="my-0.5 flex min-h-10 cursor-pointer items-center gap-2.5 rounded-[var(--sp-radius-sm)] px-2.5 py-2 text-sm font-normal tracking-normal text-[var(--sp-text)] normal-case aria-selected:bg-[var(--sp-selected)]"
+                    onSelect={() => {
+                      onClose();
+                      onOpenFocus("pomodoro");
+                    }}
+                  >
+                    <TimerIcon className="size-4 text-[var(--sp-text-secondary)]" weight="regular" />
+                    Focus timer (Pomodoro)
+                  </Command.Item>
+                  <Command.Item
+                    value="Deep Work preset focus session"
+                    className="my-0.5 flex min-h-10 cursor-pointer items-center gap-2.5 rounded-[var(--sp-radius-sm)] px-2.5 py-2 text-sm font-normal tracking-normal text-[var(--sp-text)] normal-case aria-selected:bg-[var(--sp-selected)]"
+                    onSelect={() => {
+                      onClose();
+                      onOpenFocus("deepwork");
+                    }}
+                  >
+                    <CrosshairSimpleIcon className="size-4 text-[var(--sp-text-secondary)]" weight="regular" />
+                    Deep Work preset
+                  </Command.Item>
+                  <Command.Item
+                    value="Ambient sounds rain noise"
+                    className="my-0.5 flex min-h-10 cursor-pointer items-center gap-2.5 rounded-[var(--sp-radius-sm)] px-2.5 py-2 text-sm font-normal tracking-normal text-[var(--sp-text)] normal-case aria-selected:bg-[var(--sp-selected)]"
+                    onSelect={() => {
+                      onClose();
+                      onOpenFocus();
+                    }}
+                  >
+                    <SpeakerHighIcon className="size-4 text-[var(--sp-text-secondary)]" weight="regular" />
+                    Ambient sounds
+                  </Command.Item>
+                  {ambience.status === "playing" && (
+                    <Command.Item
+                      value={`Stop ambience ${soundLabel(ambience.sound)}`}
+                      className="my-0.5 flex min-h-10 cursor-pointer items-center gap-2.5 rounded-[var(--sp-radius-sm)] px-2.5 py-2 text-sm font-normal tracking-normal text-[var(--sp-text)] normal-case aria-selected:bg-[var(--sp-selected)]"
+                      onSelect={() => {
+                        getAmbienceController().stop();
+                        onClose();
+                      }}
+                    >
+                      <SpeakerSlashIcon className="size-4 text-[var(--sp-text-secondary)]" weight="regular" />
+                      Stop ambience ({soundLabel(ambience.sound)})
+                    </Command.Item>
+                  )}
                 </Command.Group>
               )}
               <Command.Group

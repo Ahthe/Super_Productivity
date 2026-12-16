@@ -291,6 +291,9 @@
 
 .sp-row-menu {
   position: fixed;
+  inset: auto;
+  margin: 0;
+  color: inherit;
   overflow-y: auto;
   z-index: 30;
   min-width: 172px;
