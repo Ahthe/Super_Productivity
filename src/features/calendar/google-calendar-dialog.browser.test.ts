@@ -47,7 +47,7 @@ describe("Phase 10A — GoogleCalendarDialog UI states (browser test)", () => {
 
     setGoogleCalendarFeatureOverrideForTests(true);
     const backend: GoogleCalendarClientBackend = {
-      loadState: vi.fn(async () => ({ ...DEFAULT_GCAL_STATE, status: "disconnected" })),
+      loadState: vi.fn(async () => ({ ...DEFAULT_GCAL_STATE, status: "disconnected" as const })),
       startOAuth: vi.fn(async () => ({ authorizationUrl: "https://accounts.google.com/test", state: "s1" })),
       updateSettings: vi.fn(async () => undefined),
       disconnect: vi.fn(async () => undefined),
@@ -65,7 +65,7 @@ describe("Phase 10A — GoogleCalendarDialog UI states (browser test)", () => {
       ...backend,
       loadState: vi.fn(async () => ({
         ...DEFAULT_GCAL_STATE,
-        status: "reconnect_required",
+        status: "reconnect_required" as const,
         lastError: "Access was revoked in Google Account.",
       })),
     };

@@ -268,7 +268,8 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
-  IF NEW.workspace_generation > OLD.workspace_generation THEN
+  IF (TG_OP = 'INSERT' AND NEW.workspace_generation > 1)
+     OR (TG_OP = 'UPDATE' AND NEW.workspace_generation > OLD.workspace_generation) THEN
     UPDATE public.google_calendar_jobs
     SET status = 'stale', last_error = 'workspace_reset', updated_at = now()
     WHERE owner_id = NEW.owner_id
@@ -300,7 +301,7 @@ $$;
 
 DROP TRIGGER IF EXISTS user_profiles_gcal_reset_cleanup ON public.user_profiles;
 CREATE TRIGGER user_profiles_gcal_reset_cleanup
-  AFTER UPDATE OF workspace_generation ON public.user_profiles
+  AFTER INSERT OR UPDATE OF workspace_generation ON public.user_profiles
   FOR EACH ROW
   EXECUTE FUNCTION public.sp_gcal_on_workspace_reset();
 

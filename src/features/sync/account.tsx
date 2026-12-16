@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { saveStatusAtom } from "../../utils/atoms/multi-document";
 import { isGoogleCalendarFeatureEnabled } from "../calendar/google-calendar";
 import { scheduledBlocks } from "../calendar/schedule";
+import { isWebPushFeatureEnabled } from "../notifications/web-push";
 import { authStateAtom, signOutAccount } from "./auth";
 import { openAuthDialog } from "./auth-dialog";
 import type { preview } from "./backup";
@@ -31,6 +32,9 @@ const ResetAccountDialog = lazy(() =>
 );
 const GoogleCalendarDialog = lazy(() =>
   import("../calendar/google-calendar-dialog").then((m) => ({ default: m.GoogleCalendarDialog })),
+);
+const NotificationsDialog = lazy(() =>
+  import("../notifications/notifications-dialog").then((m) => ({ default: m.NotificationsDialog })),
 );
 
 function count(value: number, unit: string) {
@@ -121,6 +125,7 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
   const [googleCalOpen, setGoogleCalOpen] = useState(false);
+  const [pushDialogOpen, setPushDialogOpen] = useState(false);
 
   const [migrationPreview, setMigrationPreview] = useState<WorkspacePreviewSummary | null>(null);
   const [migrationBusy, setMigrationBusy] = useState(false);
@@ -312,6 +317,11 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
                     {isGoogleCalendarFeatureEnabled() && (
                       <button type="button" onClick={() => setGoogleCalOpen(true)}>
                         Google Calendar…
+                      </button>
+                    )}
+                    {isWebPushFeatureEnabled() && (
+                      <button type="button" onClick={() => setPushDialogOpen(true)}>
+                        App notifications…
                       </button>
                     )}
                     <button
@@ -612,6 +622,15 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
         createPortal(
           <Suspense fallback={null}>
             <GoogleCalendarDialog userId={auth.user.id} close={() => setGoogleCalOpen(false)} />
+          </Suspense>,
+          document.body,
+        )}
+      {pushDialogOpen &&
+        isWebPushFeatureEnabled() &&
+        auth.user &&
+        createPortal(
+          <Suspense fallback={null}>
+            <NotificationsDialog close={() => setPushDialogOpen(false)} />
           </Suspense>,
           document.body,
         )}

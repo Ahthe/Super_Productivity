@@ -72,6 +72,7 @@ export default defineConfig({
         ],
       },
       workbox: {
+        importScripts: ["push-sw.js"],
         globPatterns: ["**/*.{js,css,html,svg,png,ico,wasm}"],
         maximumFileSizeToCacheInBytes: 3 * 1024 * 1024, // 3 MiB
         cleanupOutdatedCaches: true,

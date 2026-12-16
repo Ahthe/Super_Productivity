@@ -5,6 +5,9 @@ import { activeDocumentDateKeyAtom, activeDocumentIndexAtom, documentsAtom } fro
 import { PageDialog, SaveWarning } from "../features/pages/page-dialog";
 import { GoalsDialog, LogDialog } from "../features/goals/goals-dialog";
 import { Unfinished } from "../features/goals/unfinished";
+import { resolveVerifiedNotificationDeepLink } from "../features/notifications/push-scheduler";
+import { authStateAtom } from "../features/sync/auth";
+import { accountIdFromScope, scope } from "../features/sync/scope";
 import { SyncCoordinator } from "../features/sync/sync-coordinator";
 import { dateKey, type PageAction } from "../features/pages/navigation";
 import { lazy, Suspense } from "react";
@@ -138,6 +141,49 @@ export const EditorPage = () => {
     });
 
   const togglePictureInPicture = isPictureInPicture ? closePictureInPicture : openPictureInPicture;
+
+  // Ownership-verified notification click deep-linking (URL query or SW postMessage)
+  useEffect(() => {
+    const openVerified = (input: { ownerId?: string | null; date?: string | null; blockId?: string | null }) => {
+      const auth = getDefaultStore().get(authStateAtom);
+      const verified = resolveVerifiedNotificationDeepLink(
+        input,
+        auth.status === "signed_in" ? (auth.user?.id ?? null) : null,
+        accountIdFromScope(scope),
+      );
+      if (!verified) return;
+      setCalendarEntry({ date: verified.date, blockId: verified.blockId });
+      setPanel("calendar");
+    };
+
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      if (params.has("sp_cal_block") && params.has("sp_cal_date")) {
+        openVerified({
+          ownerId: params.get("sp_cal_owner"),
+          date: params.get("sp_cal_date"),
+          blockId: params.get("sp_cal_block"),
+        });
+        params.delete("sp_cal_owner");
+        params.delete("sp_cal_date");
+        params.delete("sp_cal_block");
+        const nextQuery = params.toString();
+        const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ""}${window.location.hash}`;
+        window.history.replaceState(null, "", nextUrl);
+      }
+    }
+
+    const onSwMessage = (ev: MessageEvent) => {
+      const msg = ev.data as { type?: string; ownerId?: string; date?: string; blockId?: string } | null;
+      if (msg?.type === "sp-open-calendar-block") {
+        openVerified(msg);
+      }
+    };
+    navigator.serviceWorker?.addEventListener?.("message", onSwMessage);
+    return () => {
+      navigator.serviceWorker?.removeEventListener?.("message", onSwMessage);
+    };
+  }, []);
 
   // Unified snapshot restore event handler
   useEffect(() => {

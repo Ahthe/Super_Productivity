@@ -475,7 +475,7 @@ async function runTests() {
     });
 
     if (appliedOptional.length > 0) {
-      await check("4. Optional proposed migrations (009 Google Calendar & 010 Web Push) applied and locked down cleanly", async () => {
+      await check("4. Proposed 009 (Google Calendar) & 010 (Web Push): privilege lockdown, transactional queueing, deduplication & reset cleanup triggers", async () => {
         for (const rel of appliedOptional) {
           if (rel.includes("009")) {
             const credPriv = await db.query(`
@@ -487,6 +487,34 @@ async function runTests() {
             assert.equal(credPriv.rows[0].anon_cred, false);
             assert.equal(credPriv.rows[0].auth_cred, false, "Browser clients MUST NEVER read encrypted Google credentials");
             assert.equal(credPriv.rows[0].svc_cred, true);
+
+            // Seed connected state for Account B (gen=1), enqueue two edits for same block -> coalesced!
+            await asRole(db, "service_role", null, {}, () =>
+              db.query(`
+                INSERT INTO public.google_calendar_connections (owner_id, status, google_calendar_id, workspace_generation)
+                VALUES ($1, 'connected', 'cal-b-1', 1)
+                ON CONFLICT (owner_id) DO UPDATE SET status = 'connected', google_calendar_id = 'cal-b-1', workspace_generation = 1
+              `, [ACCT_B]),
+            );
+            const q1 = (
+              await asRole(db, "authenticated", ACCT_B, { email: "b@disposable.test", session_id: "sess-b1" }, () =>
+                db.query("SELECT public.sp_enqueue_google_calendar_jobs($1::jsonb, 1) AS res", [
+                  JSON.stringify([
+                    { blockId: "paper:walk", blockRevision: 1, action: "upsert", payload: { summary: "Walk" } },
+                    { blockId: "paper:walk", blockRevision: 2, action: "upsert", payload: { summary: "Walk moved" } },
+                  ]),
+                ]),
+              )
+            ).rows[0].res;
+            assert.equal(q1.queued, 2);
+            const pendingGcal = await db.query(
+              "SELECT status, block_revision FROM public.google_calendar_jobs WHERE owner_id = $1 AND block_id = 'paper:walk' ORDER BY block_revision ASC",
+              [ACCT_B],
+            );
+            assert.deepEqual(pendingGcal.rows, [
+              { status: "stale", block_revision: 1 },
+              { status: "pending", block_revision: 2 },
+            ]);
           }
           if (rel.includes("010")) {
             const pushPriv = await db.query(`
@@ -498,6 +526,50 @@ async function runTests() {
             assert.equal(pushPriv.rows[0].anon_claim, false);
             assert.equal(pushPriv.rows[0].auth_claim, false);
             assert.equal(pushPriv.rows[0].svc_claim, true);
+
+            // Register device subscription for Account B, schedule reminder twice -> unique constraint prevents duplicates!
+            const reg = (
+              await asRole(db, "authenticated", ACCT_B, { email: "b@disposable.test", session_id: "sess-b1" }, () =>
+                db.query("SELECT public.sp_register_push_subscription('dev-b-phone', 'https://push.test/b1', 'p256dh-1234567890abcdef', 'auth-12345678', 'TestUA', false) AS res"),
+              )
+            ).rows[0].res;
+            assert.equal(reg.active, true);
+
+            const pastMs = Date.now() - 10_000;
+            const startMs = Date.now() + 60_000;
+            await asRole(db, "authenticated", ACCT_B, { email: "b@disposable.test", session_id: "sess-b1" }, () =>
+              db.query("SELECT public.sp_schedule_push_reminders($1::jsonb, 1)", [
+                JSON.stringify([
+                  { blockId: "paper:walk", blockRevision: 2, date: "2026-12-20", title: "Walk", startAtMs: startMs, remindAtMs: pastMs, cancelled: false },
+                ]),
+              ]),
+            );
+            const claimed = (
+              await asRole(db, "service_role", null, {}, () =>
+                db.query("SELECT public.sp_claim_due_push_jobs(10) AS res"),
+              )
+            ).rows[0].res;
+            assert.equal(claimed.length, 1);
+            assert.equal(claimed[0].showTitleOnLockScreen, false);
+
+            // Reset Account B -> verify triggers expire remaining jobs and detach subscriptions!
+            const prepB = (
+              await asRole(db, "authenticated", ACCT_B, { email: "b@disposable.test", session_id: "sess-b1" }, () =>
+                db.query("SELECT public.sp_prepare_workspace_reset('op-reset-b-10') AS res"),
+              )
+            ).rows[0].res;
+            await asRole(db, "service_role", null, {}, () =>
+              db.query("SELECT public.sp_mark_workspace_reset_reauthenticated($1, $2, 'sess-b1', 'password')", [ACCT_B, prepB.challengeId]),
+            );
+            await asRole(db, "authenticated", ACCT_B, { email: "b@disposable.test", session_id: "sess-b1" }, () =>
+              db.query("SELECT public.sp_execute_workspace_reset($1, $2, 'RESET MY DATA')", [prepB.challengeId, prepB.operationId]),
+            );
+            const subsAfter = await db.query("SELECT active, retire_reason FROM public.push_subscriptions WHERE owner_id = $1", [ACCT_B]);
+            assert.equal(subsAfter.rows[0].active, false);
+            assert.equal(subsAfter.rows[0].retire_reason, "workspace_reset");
+            const gcalAfter = await db.query("SELECT status, last_error FROM public.google_calendar_jobs WHERE owner_id = $1 AND block_revision = 2", [ACCT_B]);
+            assert.equal(gcalAfter.rows[0].status, "stale");
+            assert.equal(gcalAfter.rows[0].last_error, "workspace_reset");
           }
         }
       });

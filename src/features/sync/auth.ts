@@ -1,6 +1,7 @@
 import type { Session, User } from "@supabase/supabase-js";
 import { atom, getDefaultStore } from "jotai";
 import { stopFocusRuntimeForSignOut } from "../focus/timer-engine";
+import { detachDevicePushSubscription } from "../notifications/web-push";
 import { accountIdFromScope, guest, purgeAccountWorkspace, scope, switchWorkspace } from "./scope";
 import { getSupabaseClient, isGoogleOAuthConfigured, isSupabaseConfigured } from "./supabase";
 
@@ -338,8 +339,9 @@ export async function signOutAccount(options?: {
   const currentState = store.get(authStateAtom);
   const activeAccountId = currentState.user?.id ?? accountIdFromScope(scope);
 
-  // Immediately halt active focus timer and ambient audio before leaving workspace.
+  // Immediately halt active focus timer, ambient audio, and detach device push subscription before leaving workspace.
   stopFocusRuntimeForSignOut();
+  await detachDevicePushSubscription("sign_out");
 
   await options?.onBeforeSignOut?.();
 
