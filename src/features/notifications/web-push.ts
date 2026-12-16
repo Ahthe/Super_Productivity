@@ -1,5 +1,34 @@
-import { getOrCreateDeviceId } from "../sync/engine";
+import { getOrCreateDeviceId, getSyncEngine } from "../sync/engine";
 import { getSupabaseClient } from "../sync/supabase";
+
+async function extractFunctionError(error: { message?: string; context?: Response } | null, fallback: string): Promise<string> {
+  if (!error) return fallback;
+  try {
+    if (error.context && typeof error.context.clone === "function") {
+      const payload = (await error.context.clone().json()) as { error?: string };
+      if (typeof payload?.error === "string" && payload.error.trim()) {
+        return payload.error.trim();
+      }
+    }
+  } catch {
+    // Fall back to standard message
+  }
+  return error.message || fallback;
+}
+
+async function waitForServiceWorkerReady(timeoutMs = 8000): Promise<ServiceWorkerRegistration> {
+  const existing = await navigator.serviceWorker.getRegistration();
+  if (existing?.active) return existing;
+  return await Promise.race([
+    navigator.serviceWorker.ready,
+    new Promise<never>((_, reject) => {
+      window.setTimeout(
+        () => reject(new Error("Background service worker is still starting up. Reload once and try again.")),
+        timeoutMs,
+      );
+    }),
+  ]);
+}
 
 export type PushEnvironmentCapability =
   | { supported: true; reason: "ready" }
@@ -166,13 +195,21 @@ export function createSupabaseWebPushBackend(): WebPushClientBackend {
       }
 
       // Reuse the existing single Vite PWA Service Worker registration
-      const reg = await navigator.serviceWorker.ready;
-      const existing = await reg.pushManager.getSubscription();
+      const reg = await waitForServiceWorkerReady();
+      const expectedKey = urlBase64ToUint8Array(vapidPublicKey);
+      let existing = await reg.pushManager.getSubscription();
+      if (existing?.options?.applicationServerKey) {
+        const currentKey = arrayBufferToBase64Url(existing.options.applicationServerKey);
+        if (currentKey && currentKey !== vapidPublicKey) {
+          await existing.unsubscribe().catch(() => undefined);
+          existing = null;
+        }
+      }
       const sub =
         existing ??
         (await reg.pushManager.subscribe({
           userVisibleOnly: true,
-          applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
+          applicationServerKey: expectedKey,
         }));
 
       const p256dh = arrayBufferToBase64Url(sub.getKey("p256dh"));
@@ -188,6 +225,7 @@ export function createSupabaseWebPushBackend(): WebPushClientBackend {
       if (error) {
         throw new Error(error.message);
       }
+      void getSyncEngine().syncNow().catch(() => undefined);
 
       return {
         capability,
@@ -238,7 +276,11 @@ export function createSupabaseWebPushBackend(): WebPushClientBackend {
       const { error } = await client.functions.invoke("web-push-dispatch", {
         body: { action: "send_test", endpoint },
       });
-      if (error) throw new Error(error.message);
+      if (error) {
+        throw new Error(
+          await extractFunctionError(error as { message?: string; context?: Response }, "Could not send test notification."),
+        );
+      }
     },
   };
 }

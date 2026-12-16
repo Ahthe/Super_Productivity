@@ -585,6 +585,7 @@ export const SystemMenu = ({
     const handlePointerDownOutside = (event: PointerEvent) => {
       const target = event.target as HTMLElement | null;
       if (target?.closest(".sp-companion-btn")) return;
+      if (target?.closest('dialog[open], [role="dialog"]')) return;
       if (menuRef.current && !menuRef.current.contains(target)) {
         setMenuOpen(false);
         setShowInstallHelp(false);

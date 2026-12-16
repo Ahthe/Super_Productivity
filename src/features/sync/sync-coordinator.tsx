@@ -1,12 +1,37 @@
 import { EyeIcon, EyeSlashIcon, XIcon } from "@phosphor-icons/react";
 import { useAtomValue } from "jotai";
-import { useEffect, useId, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import { setFocusIntent } from "../../utils/focus-policy";
+import { isGoogleCalendarFeatureEnabled } from "../calendar/google-calendar";
+import { isWebPushFeatureEnabled } from "../notifications/web-push";
 import { authStateAtom, completePasswordRecovery, initAuth, MIN_PASSWORD_LENGTH } from "./auth";
 import { AuthDialog, type AuthDialogMode, type OpenAuthDialogDetail } from "./auth-dialog";
 import { getSyncEngine } from "./engine";
 import { openCloudWorkspaceForAccount } from "./migration";
+import { isAccountResetFeatureEnabled } from "./reset";
 import { accountIdFromScope, getAccountWorkspaceMeta, guest, scope } from "./scope";
+
+const ResetAccountDialog = lazy(() =>
+  import("./reset-dialog").then((m) => ({ default: m.ResetAccountDialog })),
+);
+const GoogleCalendarDialog = lazy(() =>
+  import("../calendar/google-calendar-dialog").then((m) => ({ default: m.GoogleCalendarDialog })),
+);
+const NotificationsDialog = lazy(() =>
+  import("../notifications/notifications-dialog").then((m) => ({ default: m.NotificationsDialog })),
+);
+
+export function openGoogleCalendarDialog(): void {
+  window.dispatchEvent(new CustomEvent("sp-open-google-calendar"));
+}
+
+export function openNotificationsDialog(): void {
+  window.dispatchEvent(new CustomEvent("sp-open-notifications"));
+}
+
+export function openResetAccountDialog(): void {
+  window.dispatchEvent(new CustomEvent("sp-open-reset-account"));
+}
 
 function RecoveryDialog() {
   const ref = useRef<HTMLDialogElement>(null);
@@ -121,6 +146,9 @@ function RecoveryDialog() {
 export function SyncCoordinator() {
   const auth = useAtomValue(authStateAtom);
   const [authDialog, setAuthDialog] = useState<{ mode: AuthDialogMode; heading?: string } | null>(null);
+  const [googleCalOpen, setGoogleCalOpen] = useState(false);
+  const [pushDialogOpen, setPushDialogOpen] = useState(false);
+  const [resetDialogOpen, setResetDialogOpen] = useState(false);
 
   useEffect(() => {
     void initAuth();
@@ -134,9 +162,18 @@ export function SyncCoordinator() {
         heading: detail?.heading,
       });
     };
+    const onOpenGoogleCal = () => setGoogleCalOpen(true);
+    const onOpenPush = () => setPushDialogOpen(true);
+    const onOpenReset = () => setResetDialogOpen(true);
     window.addEventListener("sp-open-auth", onOpenAuth);
+    window.addEventListener("sp-open-google-calendar", onOpenGoogleCal);
+    window.addEventListener("sp-open-notifications", onOpenPush);
+    window.addEventListener("sp-open-reset-account", onOpenReset);
     return () => {
       window.removeEventListener("sp-open-auth", onOpenAuth);
+      window.removeEventListener("sp-open-google-calendar", onOpenGoogleCal);
+      window.removeEventListener("sp-open-notifications", onOpenPush);
+      window.removeEventListener("sp-open-reset-account", onOpenReset);
     };
   }, []);
 
@@ -179,6 +216,25 @@ export function SyncCoordinator() {
           initialHeading={authDialog.heading}
           close={() => setAuthDialog(null)}
         />
+      )}
+      {resetDialogOpen && isAccountResetFeatureEnabled() && auth.user && (
+        <Suspense fallback={null}>
+          <ResetAccountDialog
+            userId={auth.user.id}
+            email={auth.user.email ?? auth.user.id}
+            close={() => setResetDialogOpen(false)}
+          />
+        </Suspense>
+      )}
+      {googleCalOpen && isGoogleCalendarFeatureEnabled() && auth.user && (
+        <Suspense fallback={null}>
+          <GoogleCalendarDialog userId={auth.user.id} close={() => setGoogleCalOpen(false)} />
+        </Suspense>
+      )}
+      {pushDialogOpen && isWebPushFeatureEnabled() && auth.user && (
+        <Suspense fallback={null}>
+          <NotificationsDialog close={() => setPushDialogOpen(false)} />
+        </Suspense>
       )}
     </>
   );

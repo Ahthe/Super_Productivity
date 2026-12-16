@@ -1,5 +1,21 @@
+import { getSyncEngine } from "../sync/engine";
 import { getSupabaseClient } from "../sync/supabase";
 import type { DefaultReminderSetting } from "./canonical-schedule";
+
+async function extractFunctionError(error: { message?: string; context?: Response } | null, fallback: string): Promise<string> {
+  if (!error) return fallback;
+  try {
+    if (error.context && typeof error.context.clone === "function") {
+      const payload = (await error.context.clone().json()) as { error?: string };
+      if (typeof payload?.error === "string" && payload.error.trim()) {
+        return payload.error.trim();
+      }
+    }
+  } catch {
+    // Fall back to standard message
+  }
+  return error.message || fallback;
+}
 
 export type AlertChannel = "google" | "push" | "both";
 
@@ -96,7 +112,12 @@ export function createSupabaseGoogleCalendarBackend(): GoogleCalendarClientBacke
         },
       });
       if (error || !data?.authorizationUrl) {
-        throw new Error(error?.message ?? "Could not start Google Calendar connection.");
+        throw new Error(
+          await extractFunctionError(
+            error as { message?: string; context?: Response } | null,
+            "Could not start Google Calendar connection.",
+          ),
+        );
       }
       return data as { authorizationUrl: string; state: string };
     },
@@ -109,6 +130,7 @@ export function createSupabaseGoogleCalendarBackend(): GoogleCalendarClientBacke
         p_keep_events_on_disconnect: keepEventsOnDisconnect,
       });
       if (error) throw new Error(error.message);
+      void getSyncEngine().syncNow().catch(() => undefined);
     },
 
     async disconnect({ keepExportedEvents }) {
@@ -118,7 +140,14 @@ export function createSupabaseGoogleCalendarBackend(): GoogleCalendarClientBacke
           keepExportedEvents,
         },
       });
-      if (error) throw new Error(error.message);
+      if (error) {
+        throw new Error(
+          await extractFunctionError(
+            error as { message?: string; context?: Response } | null,
+            "Could not disconnect Google Calendar.",
+          ),
+        );
+      }
     },
   };
 }

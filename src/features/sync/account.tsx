@@ -1,6 +1,5 @@
 import { useAtomValue } from "jotai";
-import { lazy, Suspense, useEffect, useState } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useState } from "react";
 import { saveStatusAtom } from "../../utils/atoms/multi-document";
 import { isGoogleCalendarFeatureEnabled } from "../calendar/google-calendar";
 import { scheduledBlocks } from "../calendar/schedule";
@@ -25,17 +24,12 @@ import {
   switchWorkspace,
   userScope,
 } from "./scope";
+import {
+  openGoogleCalendarDialog,
+  openNotificationsDialog,
+  openResetAccountDialog,
+} from "./sync-coordinator";
 import "./sync.css";
-
-const ResetAccountDialog = lazy(() =>
-  import("./reset-dialog").then((m) => ({ default: m.ResetAccountDialog })),
-);
-const GoogleCalendarDialog = lazy(() =>
-  import("../calendar/google-calendar-dialog").then((m) => ({ default: m.GoogleCalendarDialog })),
-);
-const NotificationsDialog = lazy(() =>
-  import("../notifications/notifications-dialog").then((m) => ({ default: m.NotificationsDialog })),
-);
 
 function count(value: number, unit: string) {
   return `${value} ${unit}${value === 1 ? "" : "s"}`;
@@ -123,9 +117,6 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState("");
   const [confirmSignOut, setConfirmSignOut] = useState(false);
-  const [resetDialogOpen, setResetDialogOpen] = useState(false);
-  const [googleCalOpen, setGoogleCalOpen] = useState(false);
-  const [pushDialogOpen, setPushDialogOpen] = useState(false);
 
   const [migrationPreview, setMigrationPreview] = useState<WorkspacePreviewSummary | null>(null);
   const [migrationBusy, setMigrationBusy] = useState(false);
@@ -315,12 +306,24 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
                 ) : (
                   <>
                     {isGoogleCalendarFeatureEnabled() && (
-                      <button type="button" onClick={() => setGoogleCalOpen(true)}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onCloseMenu?.();
+                          openGoogleCalendarDialog();
+                        }}
+                      >
                         Google Calendar…
                       </button>
                     )}
                     {isWebPushFeatureEnabled() && (
-                      <button type="button" onClick={() => setPushDialogOpen(true)}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onCloseMenu?.();
+                          openNotificationsDialog();
+                        }}
+                      >
                         App notifications…
                       </button>
                     )}
@@ -425,7 +428,10 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
                       type="button"
                       className="sp-reset-trigger"
                       disabled={authBusy}
-                      onClick={() => setResetDialogOpen(true)}
+                      onClick={() => {
+                        onCloseMenu?.();
+                        openResetAccountDialog();
+                      }}
                     >
                       Reset account data…
                     </button>
@@ -603,37 +609,6 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
           {error}
         </p>
       )}
-      {resetDialogOpen &&
-        isAccountResetFeatureEnabled() &&
-        auth.user &&
-        createPortal(
-          <Suspense fallback={null}>
-            <ResetAccountDialog
-              userId={auth.user.id}
-              email={auth.user.email ?? auth.user.id}
-              close={() => setResetDialogOpen(false)}
-            />
-          </Suspense>,
-          document.body,
-        )}
-      {googleCalOpen &&
-        isGoogleCalendarFeatureEnabled() &&
-        auth.user &&
-        createPortal(
-          <Suspense fallback={null}>
-            <GoogleCalendarDialog userId={auth.user.id} close={() => setGoogleCalOpen(false)} />
-          </Suspense>,
-          document.body,
-        )}
-      {pushDialogOpen &&
-        isWebPushFeatureEnabled() &&
-        auth.user &&
-        createPortal(
-          <Suspense fallback={null}>
-            <NotificationsDialog close={() => setPushDialogOpen(false)} />
-          </Suspense>,
-          document.body,
-        )}
     </div>
   );
 }
