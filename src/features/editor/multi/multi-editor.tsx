@@ -1,4 +1,4 @@
-import { useAtom } from "jotai";
+import { getDefaultStore, useAtom } from "jotai";
 import { activeDocumentIndexAtom, documentsAtom } from "../../../utils/atoms/multi-document";
 import { CodeMirrorEditor } from "../codemirror/codemirror-editor";
 import { useRef, useEffect, useImperativeHandle, useCallback } from "react";
@@ -41,9 +41,10 @@ export const MultiDocumentEditor = ({
 
   const navigateToDocument = useCallback(
     (index: number) => {
-      if (index >= 0 && index < documents.length) setActiveIndex(index);
+      const count = getDefaultStore().get(documentsAtom).length;
+      if (index >= 0 && index < count) setActiveIndex(index);
     },
-    [documents.length, setActiveIndex],
+    [setActiveIndex],
   );
 
   useImperativeHandle(
@@ -52,14 +53,20 @@ export const MultiDocumentEditor = ({
       get view() {
         return editorRef.current?.view ?? null;
       },
-      getCurrentContent: () => editorRef.current?.getCurrentContent() ?? activeDoc?.content ?? "",
+      getCurrentContent: () => {
+        if (editorRef.current) return editorRef.current.getCurrentContent();
+        const store = getDefaultStore();
+        const docs = store.get(documentsAtom);
+        const idx = store.get(activeDocumentIndexAtom);
+        return (docs[idx] ?? docs[0])?.content ?? "";
+      },
       setContent: (content: string) => {
         saveDocument(content);
         editorRef.current?.setContent(content);
       },
       navigateToDocument,
     }),
-    [navigateToDocument, documents, activeIndex, saveDocument],
+    [navigateToDocument, saveDocument],
   );
 
   useEffect(() => {

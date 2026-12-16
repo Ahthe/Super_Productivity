@@ -78,10 +78,11 @@
 
 .sp-row-menu button {
   width: 100%;
-  min-height: 36px;
+  flex: none;
+  min-height: 40px;
   justify-content: flex-start;
   padding: 6px 10px;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 450;
   border-radius: var(--sp-radius-xs);
 }
@@ -111,7 +112,7 @@
   cursor: default;
 }
 
-.sp-row button:first-child {
+.sp-row > button:first-child {
   min-width: 0;
   flex: 1;
   justify-content: flex-start;
@@ -120,12 +121,16 @@
   gap: 11px;
 }
 
-.sp-row button:not(:first-child) {
+.sp-row > button:not(:first-child) {
   color: var(--sp-text-secondary);
 }
 
 .sp-row-menu button.sp-menu-danger {
   color: var(--sp-danger);
+  margin-top: 2px;
+  border-top: 1px solid var(--sp-border);
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
 }
 
 .sp-dialog button:hover:not(:disabled) {
@@ -247,11 +252,17 @@
   display: block;
 }
 
+.sp-row > button:first-child span {
+  font-size: var(--sp-text-page-title, 15px);
+  font-weight: 500;
+  line-height: 1.35;
+}
+
 .sp-row small {
   color: var(--sp-text-secondary);
-  font-size: 12px;
+  font-size: var(--sp-text-secondary-size, 13px);
   max-width: 100%;
-  margin-top: 1px;
+  margin-top: 2px;
 }
 
 .sp-dialog .sp-options {
@@ -279,9 +290,8 @@
 }
 
 .sp-row-menu {
-  position: absolute;
-  right: 4px;
-  top: calc(100% + 4px);
+  position: fixed;
+  overflow-y: auto;
   z-index: 30;
   min-width: 172px;
   padding: 4px;
@@ -385,7 +395,7 @@
 
 .sp-trash-info strong {
   display: block;
-  font-size: 13.5px;
+  font-size: var(--sp-text-page-title, 15px);
   font-weight: 550;
   color: var(--sp-text);
   overflow: hidden;
@@ -395,7 +405,7 @@
 
 .sp-trash-info small {
   display: block;
-  font-size: 12px;
+  font-size: var(--sp-text-secondary-size, 13px);
   color: var(--sp-text-secondary);
   margin-top: 2px;
   overflow: hidden;
@@ -445,5 +455,12 @@
       transform: translateY(4px);
       opacity: 0;
     }
+  }
+}
+
+@media (pointer: coarse), (max-width: 520px) {
+  .sp-row-menu button {
+    min-height: 44px;
+    font-size: 15px;
   }
 }

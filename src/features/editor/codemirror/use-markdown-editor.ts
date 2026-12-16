@@ -27,6 +27,7 @@ import { urlClickPlugin, urlHoverTooltip } from "./url-click";
 import { useDebouncedCallback } from "use-debounce";
 import { editorContentAtom } from "../../../utils/atoms/editor";
 import { currentFontValueAtom } from "../../../utils/hooks/use-font";
+import { useTextSize } from "../../../utils/hooks/use-text-size";
 import { cursorColorAtom, resolveCursorColor } from "../../../utils/hooks/use-cursor-color";
 import { useCursorMotion } from "../../../utils/hooks/use-cursor-motion";
 import { createCursorLayer } from "./cursor-layer";
@@ -37,6 +38,7 @@ import { isPersistedEdit } from "./persisted-edit";
 import { usePaperMode } from "../../../utils/hooks/use-paper-mode";
 import { shouldAutoFocusEditorOnLoad } from "../../../utils/focus-policy";
 import { consumeEditorCheckpoint } from "../../../utils/hooks/use-pwa";
+import { reconcileDocumentText } from "../../sync/reconcile";
 
 export const remoteSyncAnnotation = Annotation.define<boolean>();
 
@@ -68,6 +70,7 @@ export const useMarkdownEditor = (
   const { isDarkMode } = useTheme();
   const { isWideMode } = useEditorWidth();
   const currentFontValue = useAtomValue(currentFontValueAtom);
+  const { metrics: textSizeMetrics } = useTextSize();
   const cursorColor = resolveCursorColor(useAtomValue(cursorColorAtom));
   const { effectiveCursorMotion } = useCursorMotion();
   const { paperMode } = usePaperMode();
@@ -78,6 +81,8 @@ export const useMarkdownEditor = (
     currentFontValue,
     cursorColor,
     paperMode,
+    textSizeMetrics.fontSizePx,
+    textSizeMetrics.lineHeightPx,
   );
   const { isMobile } = useMobileDetector();
 
@@ -88,14 +93,28 @@ export const useMarkdownEditor = (
   const focusModeCompartment = useRef(new Compartment()).current;
   const cursorMotionCompartment = useRef(new Compartment()).current;
 
-  // Tracks the last value the editor itself pushed into `content`. When the
-  // sync effect below sees `content` equal this ref, it knows the value is its
-  // own debounced echo (possibly already stale because the user kept typing)
-  // and must not roll the editor back.
+  // Tracks the last value the editor itself pushed into `content` plus any
+  // recent in-flight echoes during rapid typing bursts so interleaved renders
+  // never roll back locally typed characters.
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
   const lastWroteFromEditorRef = useRef<string | null>(null);
+  const recentEditorWritesRef = useRef<Set<string>>(new Set());
   const deferredRemoteContentRef = useRef<string | null>(null);
+  const preComposeBaseRef = useRef<string | null>(null);
+  const pendingEditBaseRef = useRef<string | null>(null);
   const pendingFlushRef = useRef<number | null>(null);
   const pendingEditRef = useRef<{ view: EditorView } | null>(null);
+
+  const recordEditorWrite = (value: string) => {
+    lastWroteFromEditorRef.current = value;
+    const recent = recentEditorWritesRef.current;
+    recent.add(value);
+    if (recent.size > 64) {
+      const oldest = recent.values().next().value;
+      if (oldest !== undefined) recent.delete(oldest);
+    }
+  };
 
   const applyExternalContentToView = useRef<(view: EditorView, nextContent: string) => void>(() => {});
   applyExternalContentToView.current = (view: EditorView, nextContent: string) => {
@@ -113,6 +132,7 @@ export const useMarkdownEditor = (
     const prevScrollTop = view.scrollDOM.scrollTop;
     const prevScrollLeft = view.scrollDOM.scrollLeft;
     lastWroteFromEditorRef.current = null;
+    recentEditorWritesRef.current.clear();
     view.dispatch({
       changes: { from, to, insert: nextContent.slice(from, end) },
       annotations: [remoteSyncAnnotation.of(true), Transaction.addToHistory.of(false)],
@@ -120,6 +140,38 @@ export const useMarkdownEditor = (
     // Preserve viewport scroll cleanly so background sync never jumps the user's reading position
     if (view.scrollDOM.scrollTop !== prevScrollTop) view.scrollDOM.scrollTop = prevScrollTop;
     if (view.scrollDOM.scrollLeft !== prevScrollLeft) view.scrollDOM.scrollLeft = prevScrollLeft;
+  };
+
+  const reconcileDeferredRemote = useRef<(view: EditorView, baseText: string | null) => boolean>(() => false);
+  reconcileDeferredRemote.current = (view: EditorView, baseText: string | null): boolean => {
+    const deferred = deferredRemoteContentRef.current;
+    if (deferred === null || view.composing) return false;
+    deferredRemoteContentRef.current = null;
+
+    const localValue = view.state.doc.toString();
+    if (deferred === localValue) {
+      recordEditorWrite(localValue);
+      return false;
+    }
+
+    // If the local buffer hasn't diverged from the base captured before composition/burst,
+    // adopt the deferred remote update directly without overwriting anything local.
+    if (baseText !== null && localValue === baseText) {
+      applyExternalContentToView.current(view, deferred);
+      return true;
+    }
+
+    // Both local typing/IME and a remote update occurred while deferred: 3-way reconcile
+    // so locally typed text is never clobbered by a stale deferred value.
+    const reconciled = reconcileDocumentText(baseText, localValue, deferred);
+    const merged = reconciled.merged;
+    if (merged !== localValue) {
+      applyExternalContentToView.current(view, merged);
+    }
+    recordEditorWrite(merged);
+    if (!documentId) setGlobalContent(merged);
+    onChangeRef.current?.(merged);
+    return true;
   };
 
   const flushPendingMultiEdit = useRef<() => void>(() => {});
@@ -131,21 +183,34 @@ export const useMarkdownEditor = (
     const pending = pendingEditRef.current;
     if (!pending) return;
     pendingEditRef.current = null;
+    const baseText = pendingEditBaseRef.current;
+    pendingEditBaseRef.current = null;
+
+    // If a remote update arrived during the large-doc burst and composition is settled,
+    // reconcile both cleanly instead of dropping either edit.
+    if (deferredRemoteContentRef.current !== null && !pending.view.composing) {
+      reconcileDeferredRemote.current(pending.view, baseText);
+      return;
+    }
+
     const value = pending.view.state.doc.toString();
-    lastWroteFromEditorRef.current = value;
-    onChange?.(value);
+    recordEditorWrite(value);
+    onChangeRef.current?.(value);
   };
 
   const debouncedSetContent = useDebouncedCallback((newContent: string) => {
-    lastWroteFromEditorRef.current = newContent;
+    recordEditorWrite(newContent);
     // Only update if content actually changed to prevent unnecessary updates
     if (!documentId) setGlobalContent(newContent);
     // Call onChange callback if provided (for multi-editor)
-    onChange?.(newContent);
+    onChangeRef.current?.(newContent);
   }, 300);
 
   useEffect(() => {
-    const flushNow = () => flushPendingMultiEdit.current();
+    const flushNow = () => {
+      flushPendingMultiEdit.current();
+      debouncedSetContent.flush();
+    };
     const onVisibility = () => {
       if (document.visibilityState === "hidden") flushNow();
     };
@@ -153,7 +218,6 @@ export const useMarkdownEditor = (
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       flushNow();
-      debouncedSetContent.cancel();
       window.removeEventListener("pagehide", flushNow);
       document.removeEventListener("visibilitychange", onVisibility);
     };
@@ -170,9 +234,9 @@ export const useMarkdownEditor = (
       const formattedText = await formatEditorView(view, formatterRef.current);
       if (formattedText !== null) {
         // Persist formatted content to state/storage and notify listeners
-        lastWroteFromEditorRef.current = formattedText;
+        recordEditorWrite(formattedText);
         if (!documentId) setGlobalContent(formattedText);
-        onChange?.(formattedText);
+        onChangeRef.current?.(formattedText);
       }
       return true;
     } catch (error) {
@@ -242,11 +306,24 @@ export const useMarkdownEditor = (
           blur() {
             flushPendingMultiEdit.current();
           },
+          compositionstart(_event, view) {
+            if (preComposeBaseRef.current === null) {
+              preComposeBaseRef.current = pendingEditBaseRef.current ?? view.state.doc.toString();
+            }
+          },
           compositionend(_event, view) {
-            const deferred = deferredRemoteContentRef.current;
-            if (deferred !== null) {
-              deferredRemoteContentRef.current = null;
-              applyExternalContentToView.current(view, deferred);
+            const composeBase = preComposeBaseRef.current;
+            preComposeBaseRef.current = null;
+            // Defer reconciling until any pending large-doc burst is also flushed
+            if (pendingEditRef.current) {
+              if (pendingEditBaseRef.current === null && composeBase !== null) {
+                pendingEditBaseRef.current = composeBase;
+              }
+              flushPendingMultiEdit.current();
+              return;
+            }
+            if (deferredRemoteContentRef.current !== null) {
+              reconcileDeferredRemote.current(view, composeBase);
             }
           },
         }),
@@ -259,7 +336,7 @@ export const useMarkdownEditor = (
           // Skip programmatic changes (restore, external sync); save anything the user did, undo included
           const persistedTr = update.transactions.find(isPersistedEdit);
           if (!persistedTr) return;
-          if (documentId && onChange) {
+          if (documentId && onChangeRef.current) {
             // For large documents (> 6 KB) during ordinary single-line typing or backspace bursts,
             // coalesce full doc.toString() + React/IDB commit for 110ms so key-to-paint stays smooth
             // on both desktop and mobile. Structural, checkbox, label, undo, paste, blur, and
@@ -294,20 +371,29 @@ export const useMarkdownEditor = (
             }
 
             if (isLargePlainBurst) {
+              if (!pendingEditRef.current) {
+                pendingEditBaseRef.current = persistedTr.startState.doc.toString();
+              }
               pendingEditRef.current = { view: update.view };
               if (pendingFlushRef.current !== null) window.clearTimeout(pendingFlushRef.current);
               pendingFlushRef.current = window.setTimeout(() => flushPendingMultiEdit.current(), 110);
               return;
             }
 
+            const interruptedBase = pendingEditBaseRef.current;
             if (pendingFlushRef.current !== null) {
               window.clearTimeout(pendingFlushRef.current);
               pendingFlushRef.current = null;
               pendingEditRef.current = null;
+              pendingEditBaseRef.current = null;
+            }
+            if (deferredRemoteContentRef.current !== null && !update.view.composing) {
+              reconcileDeferredRemote.current(update.view, interruptedBase ?? persistedTr.startState.doc.toString());
+              return;
             }
             const value = update.state.doc.toString();
-            lastWroteFromEditorRef.current = value;
-            onChange(value, persistedTr);
+            recordEditorWrite(value);
+            onChangeRef.current(value, persistedTr);
           } else {
             debouncedSetContent(update.state.doc.toString());
           }
@@ -370,6 +456,10 @@ export const useMarkdownEditor = (
       alive = false;
       flushPendingMultiEdit.current();
       lastWroteFromEditorRef.current = null;
+      recentEditorWritesRef.current.clear();
+      deferredRemoteContentRef.current = null;
+      preComposeBaseRef.current = null;
+      pendingEditBaseRef.current = null;
       viewRef.current?.destroy();
       viewRef.current = null;
     };
@@ -408,15 +498,26 @@ export const useMarkdownEditor = (
     const view = viewRef.current;
     if (!view) return;
 
-    // Fast O(1) guard: if `content` is our own write echoing back, skip.
+    // Fast O(1) guard: if `content` is our own latest write echoing back, clear pending echoes and skip.
     if (content === lastWroteFromEditorRef.current) {
+      recentEditorWritesRef.current.clear();
+      return;
+    }
+
+    // If `content` is an earlier echo from a rapid typing burst, never roll the editor backward.
+    if (recentEditorWritesRef.current.has(content)) {
       return;
     }
 
     // Defer remote application during active IME composition or uncommitted large-doc burst;
-    // it will apply immediately as soon as composition/burst settles.
+    // it will reconcile cleanly once both composition and burst settle.
     if (view.composing || pendingEditRef.current) {
       deferredRemoteContentRef.current = content;
+      return;
+    }
+
+    if (content === view.state.doc.toString()) {
+      deferredRemoteContentRef.current = null;
       return;
     }
 

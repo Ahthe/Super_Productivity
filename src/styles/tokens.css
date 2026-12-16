@@ -89,10 +89,31 @@
   --sp-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --sp-ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
 
+  /* Shared typography & interactive target tokens */
+  --sp-text-menu: 14px;
+  --sp-text-page-title: 15px;
+  --sp-text-action: 14px;
+  --sp-text-secondary-size: 13px;
+  --sp-text-dashboard-label: 13.5px;
+  --sp-text-footer: 13px;
+  --sp-target-min: 40px;
+  --sp-disabled-opacity: 0.45;
+
   /* Dynamic viewport defaults (refined at runtime only when visualViewport diverges) */
   --sp-app-height: 100dvh;
   --sp-viewport-top: 0px;
   --sp-footer-clearance: 56px;
+}
+
+@media (pointer: coarse), (max-width: 640px) {
+  :root {
+    --sp-text-menu: 16px;
+    --sp-text-page-title: 16px;
+    --sp-text-action: 15px;
+    --sp-text-secondary-size: 14px;
+    --sp-text-footer: 14px;
+    --sp-target-min: 44px;
+  }
 }
 
 .dark {

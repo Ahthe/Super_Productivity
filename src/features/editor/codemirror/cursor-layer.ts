@@ -1,5 +1,5 @@
-import { type Extension } from "@codemirror/state";
-import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
+import type { Extension } from "@codemirror/state";
+import { type EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import type { CursorMotion } from "../../../utils/hooks/use-cursor-motion";
 import { remoteSyncAnnotation } from "./use-markdown-editor";
 
@@ -328,6 +328,7 @@ export function createCursorLayer(motion: CursorMotion): Extension {
                   transform: `translate3d(${prevVisual.x.toFixed(2)}px, ${prevVisual.y.toFixed(2)}px, 0)`,
                   opacity: 0,
                   offset: 0,
+                  easing: "cubic-bezier(0.34, 1.26, 0.84, 1)",
                 },
                 {
                   opacity: 1,
@@ -350,16 +351,17 @@ export function createCursorLayer(motion: CursorMotion): Extension {
               ],
               {
                 duration,
-                easing: "cubic-bezier(0.34, 1.26, 0.84, 1)",
+                easing: "linear",
               },
             );
 
             // Yield resting 2px caret opacity during the 75ms Ninja flight so only the
-            // crisp 8px Ninja block + streak is visible (zero double cursor), then settle at 100%.
+            // crisp 8px Ninja block + streak is visible (zero double cursor), dissolving
+            // seamlessly back into the resting caret during the final 0.85 -> 1.0 overlap.
             this.caretAnim = this.caretEl.animate(
               [
                 { opacity: 0, offset: 0 },
-                { opacity: 0, offset: 0.78 },
+                { opacity: 0, offset: 0.85 },
                 { opacity: 1, offset: 1 },
               ],
               {

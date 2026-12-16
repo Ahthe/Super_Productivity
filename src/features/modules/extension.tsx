@@ -151,10 +151,12 @@ const tooltip = showTooltip.compute([menu], (state) => {
         mount() {
           window.visualViewport?.addEventListener("resize", onViewportChange);
           window.visualViewport?.addEventListener("scroll", onViewportChange);
+          window.addEventListener("orientationchange", onViewportChange);
         },
         destroy() {
           window.visualViewport?.removeEventListener("resize", onViewportChange);
           window.visualViewport?.removeEventListener("scroll", onViewportChange);
+          window.removeEventListener("orientationchange", onViewportChange);
         },
         positioned(space) {
           const rect = dom.getBoundingClientRect();

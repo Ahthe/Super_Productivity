@@ -7,6 +7,7 @@ import type { MarkdownFormatter, FormatterConfig } from "./markdown-formatter";
  */
 export class DprintMarkdownFormatter implements MarkdownFormatter {
   private static instance: DprintMarkdownFormatter | null = null;
+  private static initPromise: Promise<DprintMarkdownFormatter> | null = null;
   private formatter: {
     formatText(params: { filePath: string; fileText: string }): string;
     setConfig(globalConfig: GlobalConfiguration, specificConfig?: Record<string, unknown>): void;
@@ -26,11 +27,24 @@ export class DprintMarkdownFormatter implements MarkdownFormatter {
    * Get or create the singleton instance with provided config
    */
   public static async getInstance(config: FormatterConfig = {}): Promise<DprintMarkdownFormatter> {
-    if (!DprintMarkdownFormatter.instance) {
-      DprintMarkdownFormatter.instance = new DprintMarkdownFormatter(config);
-      await DprintMarkdownFormatter.instance.initialize();
+    if (DprintMarkdownFormatter.instance?.isInitialized) {
+      return DprintMarkdownFormatter.instance;
     }
-    return DprintMarkdownFormatter.instance;
+    if (!DprintMarkdownFormatter.initPromise) {
+      const candidate = new DprintMarkdownFormatter(config);
+      DprintMarkdownFormatter.initPromise = candidate
+        .initialize()
+        .then(() => {
+          DprintMarkdownFormatter.instance = candidate;
+          return candidate;
+        })
+        .catch((error) => {
+          DprintMarkdownFormatter.instance = null;
+          DprintMarkdownFormatter.initPromise = null;
+          throw error;
+        });
+    }
+    return DprintMarkdownFormatter.initPromise;
   }
 
   /**
@@ -80,7 +94,9 @@ export class DprintMarkdownFormatter implements MarkdownFormatter {
 
       this.isInitialized = true;
     } catch (error) {
-      console.error("Failed to initialize dprint markdown formatter:", error);
+      if (typeof navigator === "undefined" || navigator.onLine !== false) {
+        console.error("Failed to initialize dprint markdown formatter:", error);
+      }
       throw error;
     }
   }

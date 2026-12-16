@@ -1,5 +1,5 @@
-import { useAtom } from "jotai";
-import { activeDocumentIndexAtom, documentsAtom } from "../../../utils/atoms/multi-document";
+import { useAtomValue } from "jotai";
+import { activeDocumentIndexAtom, documentCountAtom } from "../../../utils/atoms/multi-document";
 import { useState, useEffect, useRef } from "react";
 import { CaretLeftIcon, CaretRightIcon } from "@phosphor-icons/react";
 import { useMultiDocument } from "./multi-context";
@@ -39,14 +39,14 @@ const NavigationCard = ({ direction, isVisible, onClick }: NavigationCardProps) 
 };
 
 export const DocumentNavigation = () => {
-  const [activeIndex] = useAtom(activeDocumentIndexAtom);
-  const [documents] = useAtom(documentsAtom);
+  const activeIndex = useAtomValue(activeDocumentIndexAtom);
+  const documentCount = useAtomValue(documentCountAtom);
   const [showLeftCard, setShowLeftCard] = useState(false);
   const [showRightCard, setShowRightCard] = useState(false);
   const eventBoundaryRef = useRef<HTMLSpanElement>(null);
 
   const canGoLeft = activeIndex > 0;
-  const canGoRight = activeIndex < documents.length - 1;
+  const canGoRight = activeIndex < documentCount - 1;
 
   const { navigateToDocument } = useMultiDocument();
 

@@ -45,7 +45,7 @@ function resolveRawStatus(
   if (syncState.status === "paused") {
     return { dot: "paused", label: "Sign in to continue syncing" };
   }
-  if (syncState.consecutiveErrors >= 3) {
+  if (syncState.consecutiveErrors >= 3 || (syncState.consecutiveErrors > 0 && /storage|quota/i.test(syncState.lastError ?? ""))) {
     return { dot: "conflict", label: "Changes saved locally. Sync needs attention." };
   }
   if (!syncState.lastSyncedAt && syncState.status === "syncing") {
@@ -53,6 +53,10 @@ function resolveRawStatus(
   }
   if (syncState.pendingCount > 0 || saveStatus === "saving" || syncState.status === "syncing") {
     return { dot: "syncing", label: "Saving…" };
+  }
+  // Never display "Synced" while the last sync attempt failed!
+  if (syncState.consecutiveErrors > 0) {
+    return { dot: "offline", label: "Saved on this device" };
   }
   if (syncState.lastSyncedAt) {
     return { dot: "saved", label: "Synced" };

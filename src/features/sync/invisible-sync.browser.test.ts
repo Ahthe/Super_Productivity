@@ -1,5 +1,5 @@
 import { getDefaultStore } from "jotai";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { documentsAtom, type Document } from "../../utils/atoms/multi-document";
 import { openPages, persistWorkspacePages } from "../pages/repository";
 import { SyncEngine } from "./engine";
@@ -354,7 +354,7 @@ describe("Phase 6.6B & 6.6C — Invisible sync scheduler, automatic reconciliati
     expect(await syncStore.getConflicts()).toHaveLength(0);
   });
 
-  it("TEST 05 & TEST 18: overlapping edits converge deterministically without conflict markers and save alternate in Recovery History", async () => {
+  it.each([false, true])("overlap preserves edits when recovery storage fails = %s", async (storageFull) => {
     const { ownerId, workspaceId } = alloc();
     const server = new MultiDeviceServer();
     const syncStore = createSyncStore(workspaceId);
@@ -388,6 +388,35 @@ describe("Phase 6.6B & 6.6C — Invisible sync scheduler, automatic reconciliati
     // Laptop changes Paris -> Tokyo locally (based on rev 1)
     const laptopDoc = makeDoc({ id: "doc-overlap", title: "Travel", content: "- Plan trip to Tokyo" });
     await persistWorkspacePages([baseDoc], [laptopDoc], [], [], { workspaceId });
+
+    if (storageFull) {
+      const original = Storage.prototype.setItem;
+      const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+        if (key.includes("sp:recovery-history")) throw new DOMException("Full", "QuotaExceededError");
+        original.call(this, key, value);
+      });
+      try {
+        await eng.syncNow();
+        expect(readRecoveryHistory(workspaceId)).toHaveLength(0);
+        expect((await syncStore.getAllOperations()).some((op) => op.payload.content === laptopDoc.content)).toBe(true);
+        expect(await syncStore.getDocumentBases()).toMatchObject({ "doc-overlap": baseDoc.content });
+      } finally {
+        spy.mockRestore();
+      }
+      // Once device storage recovers, subsequent sync cycles reconcile cleanly,
+      // durably record the alternate in Recovery History, and clear the pending outbox.
+      await eng.syncNow();
+      await eng.syncNow();
+      const recoveredAfterQuota = readRecoveryHistory(workspaceId);
+      expect(recoveredAfterQuota.length).toBeGreaterThanOrEqual(1);
+      expect(recoveredAfterQuota[0].kind).toBe("overlapping_edit");
+      const finalCloudText = String(server.entities.get("document:doc-overlap")?.payload.content ?? "");
+      expect(new Set([finalCloudText, recoveredAfterQuota[0].content])).toEqual(
+        new Set(["- Plan trip to Tokyo", "- Plan trip to Kyoto"]),
+      );
+      expect(await syncStore.getAllOperations()).toHaveLength(0);
+      return;
+    }
 
     await eng.syncNow();
     await eng.syncNow();
@@ -501,5 +530,169 @@ describe("Phase 6.6B & 6.6C — Invisible sync scheduler, automatic reconciliati
     await eng.syncNow();
     await eng.syncNow();
     expect(server.bootstrapCalls).toBe(1);
+  });
+
+  it("Phase 7B edge cases #5 & #7: editing while earlier push is in-flight advances baseRevision cleanly without rollback", async () => {
+    const { ownerId, workspaceId } = alloc();
+    const server = new MultiDeviceServer();
+    const syncStore = createSyncStore(workspaceId);
+    await seedOrder(workspaceId);
+
+    const v1 = makeDoc({ id: "doc-inflight", title: "Draft", content: "Version 1" });
+    await persistWorkspacePages([], [v1], [], [], { workspaceId });
+
+    let releasePush: (() => void) | null = null;
+    const baseTransport = server.transport();
+    let holdNextPush = false;
+    const delayedTransport = {
+      ...baseTransport,
+      async pushBatch(deviceId: string, operations: Parameters<typeof baseTransport.pushBatch>[1]) {
+        if (holdNextPush) {
+          holdNextPush = false;
+          await new Promise<void>((resolve) => {
+            releasePush = resolve;
+          });
+        }
+        return baseTransport.pushBatch(deviceId, operations);
+      },
+    };
+
+    const eng = new SyncEngine({ syncStore, transport: delayedTransport, deviceId: "dev-laptop", workspaceId });
+    engines.push(eng);
+    await eng.start(ownerId);
+    expect(server.entities.get("document:doc-inflight")?.revision).toBe(1);
+
+    // Queue v2 via real handleLocalChange and start pushing it while holding the network response
+    const v2 = makeDoc({ id: "doc-inflight", title: "Draft", content: "Version 2" });
+    const res2 = await persistWorkspacePages([v1], [v2], [], [], { workspaceId });
+    await eng.handleLocalChange({
+      entityType: "document",
+      entityId: "doc-inflight",
+      action: "upsert",
+      payload: v2 as unknown as Record<string, unknown>,
+      localVersion: res2?.markerVersions["document:doc-inflight"] ?? v2.version,
+      localGeneration: res2?.generation,
+      debounced: true,
+    });
+    holdNextPush = true;
+    const inflightCycle = eng.syncNow();
+    // Wait until pushBatch is paused in-flight
+    await vi.waitFor(() => expect(releasePush).not.toBeNull());
+
+    // While v2 is in-flight, user edits locally to v3 via real handleLocalChange (seeing rev 1 while v2 is in-flight)
+    const v3 = makeDoc({ id: "doc-inflight", title: "Draft", content: "Version 3 newer local" });
+    const res3 = await persistWorkspacePages([v2], [v3], [], [], { workspaceId });
+    await eng.handleLocalChange({
+      entityType: "document",
+      entityId: "doc-inflight",
+      action: "upsert",
+      payload: v3 as unknown as Record<string, unknown>,
+      localVersion: res3?.markerVersions["document:doc-inflight"] ?? v3.version,
+      localGeneration: res3?.generation,
+      debounced: true,
+    });
+
+    // Release v2 ack -> server commits rev 2, follow-up v3 advances to baseRevision 2 and pushes cleanly to rev 3!
+    const release = releasePush as (() => void) | null;
+    if (release) release();
+    await inflightCycle;
+    await eng.syncNow();
+
+    expect(server.entities.get("document:doc-inflight")?.revision).toBe(3);
+    expect(server.entities.get("document:doc-inflight")?.payload.content).toBe("Version 3 newer local");
+    expect(await syncStore.getAllOperations()).toHaveLength(0);
+    expect(await syncStore.getDocumentBases()).toMatchObject({ "doc-inflight": "Version 3 newer local" });
+  });
+
+  it("Phase 7B edge case #6 (delete conflict quota): delete conflict retries cleanly after recovery storage frees up", async () => {
+    const { ownerId, workspaceId } = alloc();
+    const server = new MultiDeviceServer();
+    const syncStore = createSyncStore(workspaceId);
+    await seedOrder(workspaceId);
+
+    const baseDoc = makeDoc({ id: "doc-del-quota", title: "Important", content: "Original text" });
+    await persistWorkspacePages([], [baseDoc], [], [], { workspaceId });
+    const eng = new SyncEngine({ syncStore, transport: server.transport(), deviceId: "dev-laptop", workspaceId });
+    engines.push(eng);
+    await eng.start(ownerId);
+
+    // Phone deletes page on server (rev 2)
+    await server.transport().pushBatch("dev-phone", [
+      {
+        operationId: "phone-del-quota",
+        ownerId,
+        deviceId: "dev-phone",
+        entityType: "document",
+        entityId: "doc-del-quota",
+        entityKey: "document:doc-del-quota",
+        action: "delete",
+        baseRevision: 1,
+        payload: { id: "doc-del-quota" },
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        attempts: 0,
+        nextRetryAt: 0,
+      },
+    ]);
+
+    // Laptop edits the page locally before pulling the delete
+    const edited = makeDoc({ id: "doc-del-quota", title: "Important", content: "Unsaved critical draft" });
+    await persistWorkspacePages([baseDoc], [edited], [], [], { workspaceId });
+
+    const original = Storage.prototype.setItem;
+    const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+      if (key.includes("sp:recovery-history")) throw new DOMException("Full", "QuotaExceededError");
+      original.call(this, key, value);
+    });
+    try {
+      await eng.syncNow();
+      expect(readRecoveryHistory(workspaceId)).toHaveLength(0);
+      // Tombstone must NOT have been prematurely written before recovery history succeeded
+      expect((await syncStore.getTombstones())["document:doc-del-quota"]).toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
+
+    // Once storage frees up, retry succeeds: recovery saved + tombstone honored
+    await eng.syncNow();
+    const recovered = readRecoveryHistory(workspaceId);
+    expect(recovered.some((r) => r.documentId === "doc-del-quota" && r.content === "Unsaved critical draft")).toBe(true);
+    expect((await syncStore.getTombstones())["document:doc-del-quota"]).toBe(2);
+  });
+
+  it("Phase 7B edge case #9: Realtime disconnect while online schedules automatic resubscription", async () => {
+    const { ownerId, workspaceId } = alloc();
+    const server = new MultiDeviceServer();
+    const syncStore = createSyncStore(workspaceId);
+    await seedOrder(workspaceId);
+
+    let subscribeCount = 0;
+    let triggerStatus: ((status: "SUBSCRIBED" | "CHANNEL_ERROR" | "TIMED_OUT" | "CLOSED") => void) | null = null;
+    const baseTransport = server.transport();
+    const rtTransport = {
+      ...baseTransport,
+      subscribe(
+        _owner: string,
+        _onChange: (deviceId?: string) => void,
+        onStatus?: (status: "SUBSCRIBED" | "CHANNEL_ERROR" | "TIMED_OUT" | "CLOSED") => void,
+      ) {
+        subscribeCount++;
+        triggerStatus = onStatus ?? null;
+        return () => {
+          triggerStatus = null;
+        };
+      },
+    };
+
+    const eng = new SyncEngine({ syncStore, transport: rtTransport, deviceId: "dev-rt", workspaceId });
+    engines.push(eng);
+    await eng.start(ownerId);
+    expect(subscribeCount).toBe(1);
+
+    // Simulate Realtime dropping while browser remains online
+    const emit = triggerStatus as ((status: "SUBSCRIBED" | "CHANNEL_ERROR" | "TIMED_OUT" | "CLOSED") => void) | null;
+    emit?.("CHANNEL_ERROR");
+    // Reconnect timer fires at ~2s backoff and automatically resubscribes
+    await vi.waitFor(() => expect(subscribeCount).toBeGreaterThanOrEqual(2), { timeout: 5000 });
   });
 });

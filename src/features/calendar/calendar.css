@@ -34,7 +34,7 @@
   margin: auto;
   height: 100%;
   max-width: 1420px;
-  padding: 0 clamp(12px, 3vw, 48px);
+  padding: env(safe-area-inset-top, 0px) clamp(12px, 3vw, 48px) 0;
 }
 .cal-shell > header,
 .cal-footer,
@@ -46,7 +46,7 @@
   gap: 6px;
 }
 .cal-shell > header {
-  padding: 20px 0;
+  padding: 16px 0;
   flex-wrap: wrap;
 }
 .cal-shell > header h1 {
@@ -542,7 +542,7 @@
 }
 @media (max-width: 720px) {
   .cal-shell {
-    padding: env(safe-area-inset-top) 9px 0;
+    padding: env(safe-area-inset-top, 0px) 9px 0;
   }
   .cal-shell > header {
     gap: 4px 1px;
@@ -760,7 +760,7 @@
 @media (max-width: 390px) {
   .cal-shell .sp-dialog {
     padding: 12px;
-    max-height: calc(100dvh - 26px);
+    max-height: calc(var(--sp-app-height, 100dvh) - 26px);
   }
   .cal-form .sp-actions button {
     font-size: 13px;

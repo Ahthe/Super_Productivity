@@ -80,12 +80,18 @@ export const CommandMenu = ({
   const [fontFamily, setFontFamily] = useAtom(fontFamilyAtom);
   const { focusMode, toggleFocusMode } = useFocusMode();
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!open) {
-      // Clear input when menu closes
-      setInputValue("");
-      return;
+      // Clear input only when closed and non-empty; never depend on unstable callbacks
+      setInputValue((prev) => (prev === "" ? prev : ""));
     }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
     // Focus the input after the menu mounts. Replaces the autoFocus attribute,
     // which trips jsx-a11y/no-autofocus.
     const raf = requestAnimationFrame(() => inputRef.current?.focus());
@@ -93,7 +99,7 @@ export const CommandMenu = ({
       if (e.key === "Escape" || (e.key === "k" && (isMac() ? e.metaKey : e.ctrlKey))) {
         e.preventDefault();
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
     document.addEventListener("keydown", handleKeyDown, true); // Use capture phase
@@ -101,7 +107,7 @@ export const CommandMenu = ({
       cancelAnimationFrame(raf);
       document.removeEventListener("keydown", handleKeyDown, true);
     };
-  }, [open, onClose]);
+  }, [open]);
 
   const cyclePaperModeThenClose = () => {
     cyclePaperMode();
@@ -363,7 +369,7 @@ export const CommandMenu = ({
 
             <Command.List
               ref={listRef}
-              className="max-h-[min(58dvh,380px)] overflow-y-auto overscroll-contain p-2"
+              className="max-h-[min(calc(var(--sp-app-height,100dvh)*0.56),380px)] overflow-y-auto overscroll-contain p-2"
             >
               <Command.Empty className="py-6 text-center text-sm text-[var(--sp-text-secondary)]">
                 No results found.

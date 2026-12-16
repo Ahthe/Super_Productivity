@@ -11,6 +11,7 @@ export const LOCAL_STORAGE_KEYS = {
   TASK_AUTO_FLUSH_MODE: "ephe:task-auto-flush-mode",
   FOCUS_MODE: "ephe:focus-mode",
   FONT_FAMILY: "ephe:font-family",
+  TEXT_SIZE: "ephe:text-size",
   CURSOR_COLOR: "ephe:cursor-color",
   CURSOR_POSITION: "ephe:cursor-position",
   DOCUMENTS: scoped("ephe:documents"),

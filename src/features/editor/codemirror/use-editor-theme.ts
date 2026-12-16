@@ -15,6 +15,8 @@ export const useEditorTheme = (
   fontFamily: string,
   cursorColor: CursorColor,
   paperMode: PaperMode,
+  fontSizePx: number = EDITOR_LAYOUT.fontSizePx,
+  lineHeightPx: number = EDITOR_LAYOUT.lineHeightPx,
 ) => {
   return useMemo(() => {
     const COLORS = isDarkMode ? EPHE_COLORS.dark : EPHE_COLORS.light;
@@ -60,9 +62,9 @@ export const useEditorTheme = (
       },
       ".cm-content": {
         fontFamily: fontFamily,
-        fontSize: `${EDITOR_LAYOUT.fontSizePx}px`,
+        fontSize: `${fontSizePx}px`,
         padding: `${EDITOR_LAYOUT.paddingYPx}px ${EDITOR_LAYOUT.paddingXPx}px calc(${EDITOR_LAYOUT.paddingYPx}px + var(--sp-footer-clearance, 56px))`,
-        lineHeight: `${EDITOR_LAYOUT.lineHeightPx}px`,
+        lineHeight: `${lineHeightPx}px`,
         maxWidth: isWideMode ? "100%" : `${EDITOR_LAYOUT.maxWidthPx}px`,
         margin: "0 auto",
         caretColor: isDarkMode ? CURSOR.valueDark : CURSOR.valueLight,
@@ -130,7 +132,7 @@ export const useEditorTheme = (
       ".cm-scroller": {
         position: "relative",
         fontFamily: fontFamily,
-        ...paperBackgroundStyle(paperMode, isDarkMode, isWideMode),
+        ...paperBackgroundStyle(paperMode, isDarkMode, isWideMode, lineHeightPx),
         fontFeatureSettings: fontFamily.includes("Mynerve")
           ? '"calt" off, "salt" off, "liga" off, "dlig" off, "clig" off'
           : "normal",
@@ -152,7 +154,7 @@ export const useEditorTheme = (
       editorTheme: EditorView.theme(theme),
       editorHighlightStyle: syntaxHighlighting(epheHighlightStyle, { fallback: true }),
     };
-  }, [isDarkMode, isWideMode, fontFamily, cursorColor, paperMode]);
+  }, [isDarkMode, isWideMode, fontFamily, cursorColor, paperMode, fontSizePx, lineHeightPx]);
 };
 
 /**

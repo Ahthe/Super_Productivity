@@ -65,7 +65,7 @@ function diffLineHunks(baseLines: string[], targetLines: string[]): EditHunk[] {
       } else {
         const down = dp[nextOff + j];
         const right = dp[rowOff + j + 1];
-        dp[rowOff + j] = down >= right ? down : right;
+        dp[rowOff + j] = Math.max(down, right);
       }
     }
   }

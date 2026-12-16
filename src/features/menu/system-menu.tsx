@@ -7,6 +7,7 @@ import { useEditorWidth, type EditorWidth } from "../../utils/hooks/use-editor-w
 import { useCharCount } from "../../utils/hooks/use-char-count";
 import { useWordCount } from "../../utils/hooks/use-word-count";
 import { fontFamilyAtom, currentFontDisplayValueAtom, nextFontFamily } from "../../utils/hooks/use-font";
+import { TEXT_SIZE_OPTIONS, useTextSize, type TextSize } from "../../utils/hooks/use-text-size";
 import {
   CURSOR_COLORS,
   CURSOR_COLOR_OPTIONS,
@@ -60,10 +61,10 @@ import {
 const cx = (...classes: Array<string | false | null | undefined>) => classes.filter(Boolean).join(" ");
 
 const panelClassName =
-  "cosmos-menu-panel absolute bottom-full left-0 z-30 mb-2 w-[276px] max-w-[calc(100vw-1rem)] select-none overflow-hidden p-1.5 text-[13px] focus:outline-none";
+  "cosmos-menu-panel absolute bottom-full left-0 z-30 mb-2 w-[292px] max-w-[calc(100vw-1rem)] select-none overflow-hidden p-1.5 text-[var(--sp-text-menu)] focus:outline-none";
 
 const rowBaseClassName =
-  "flex min-h-11 w-full items-center justify-between gap-3 rounded-[var(--sp-radius-sm)] px-2.5 text-left transition-[background-color,transform,color] duration-150 ease-out";
+  "flex min-h-11 w-full items-center justify-between gap-3 rounded-[var(--sp-radius-sm)] px-2.5 py-0.5 text-left transition-[background-color,transform,color] duration-150 ease-out";
 
 const actionRowClassName = cx(
   rowBaseClassName,
@@ -134,7 +135,7 @@ const useSnapshotCount = (menuOpen: boolean) => {
 };
 
 const ValueLabel = ({ children }: { children: ReactNode }) => (
-  <span className="max-w-32 min-w-0 truncate text-[12px] font-medium text-[var(--sp-text-secondary)] tabular-nums">
+  <span className="max-w-36 min-w-0 truncate font-medium text-[var(--sp-text-secondary)] text-[var(--sp-text-secondary-size)] tabular-nums">
     {children}
   </span>
 );
@@ -188,7 +189,7 @@ const SegmentedControl = <T extends string>({
   variant?: "icon" | "text";
 }) => (
   <span
-    className="inline-flex h-8 shrink-0 items-center gap-0.5 rounded-[var(--sp-radius-sm)] bg-[var(--sp-hover)] p-0.5 text-[var(--sp-text-secondary)]"
+    className="inline-flex min-h-8 shrink-0 items-center gap-0.5 rounded-[var(--sp-radius-sm)] bg-[var(--sp-hover)] p-0.5 text-[var(--sp-text-secondary)]"
     title={ariaLabel}
   >
     {options.map((option) => {
@@ -230,7 +231,7 @@ const CursorColorControl = ({
   onChange: (value: CursorColor) => void;
 }) => (
   <span
-    className="inline-flex h-8 shrink-0 items-center gap-0.5 rounded-[var(--sp-radius-sm)] bg-[var(--sp-hover)] p-0.5"
+    className="inline-flex min-h-8 shrink-0 items-center gap-0.5 rounded-[var(--sp-radius-sm)] bg-[var(--sp-hover)] p-0.5"
     title="Cursor color"
   >
     {CURSOR_COLOR_OPTIONS.map((option) => {
@@ -447,6 +448,7 @@ export const SystemMenu = ({
   const { paperMode, setPaperMode } = usePaperMode();
   const [fontFamily, setFontFamily] = useAtom(fontFamilyAtom);
   const currentFontDisplayValue = useAtomValue(currentFontDisplayValueAtom);
+  const { textSize, setTextSize } = useTextSize();
   const { editorMode, setSingleMode, setMultiMode } = useEditorMode();
   const { editorWidth, setNormalWidth, setWideWidth } = useEditorWidth();
   const { cursorColor, setCursorColor } = useCursorColor();
@@ -564,7 +566,10 @@ export const SystemMenu = ({
           ref={panel}
           className={panelClassName}
           aria-label="System controls"
-          style={{ maxHeight: "calc(var(--sp-app-height, 100dvh) - 72px)", overflowY: "auto" }}
+          style={{
+            maxHeight: "calc(var(--sp-app-height, 100dvh) - 72px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px))",
+            overflowY: "auto",
+          }}
           onKeyDown={(e) => {
             if (
               e.target instanceof HTMLInputElement ||
@@ -772,6 +777,18 @@ export const SystemMenu = ({
                 >
                   <ValueLabel>{currentFontDisplayValue}</ValueLabel>
                 </ActionMenuRow>
+                <StaticMenuRow label="Text size">
+                  <SegmentedControl<TextSize>
+                    ariaLabel="Text size"
+                    value={textSize}
+                    options={TEXT_SIZE_OPTIONS}
+                    onChange={(next) => {
+                      setTextSize(next);
+                      restoreEditorFocusAfterControl();
+                    }}
+                    variant="text"
+                  />
+                </StaticMenuRow>
                 <StaticMenuRow label="Cursor">
                   <CursorColorControl
                     value={cursorColor}

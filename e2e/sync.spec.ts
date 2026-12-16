@@ -1,6 +1,7 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+import { RuntimeGuard } from "./runtime-guard";
 
 type StoredEntity = {
   revision: number;
@@ -382,7 +383,10 @@ function createMockSupabaseServer() {
   };
 }
 
+let activeSyncGuard: RuntimeGuard | null = null;
+
 async function configureSupabaseContext(context: BrowserContext, url: string) {
+  activeSyncGuard?.attachContext(context);
   await context.addInitScript((serverUrl) => {
     (window as unknown as { __SP_DEV_SUPABASE__?: unknown }).__SP_DEV_SUPABASE__ = {
       url: serverUrl,
@@ -427,6 +431,25 @@ async function signInViaDialog(page: Page, email: string, password: string) {
 }
 
 test.describe("Phase 6.6 Invisible Synchronization & Account Simplicity", () => {
+  test.beforeEach(({ page }) => {
+    activeSyncGuard = new RuntimeGuard({
+      allow: [
+        // The local HTTP mock speaks GoTrue + PostgREST RPCs without WebSocket Realtime;
+        // negative tests also intentionally induce 503/401/offline responses.
+        (e) =>
+          e.source === "console.error" &&
+          (/Failed to load resource: the server responded with a status of (401|503)/i.test(e.message) ||
+            /Failed to load resource: net::ERR_INTERNET_DISCONNECTED/i.test(e.message) ||
+            /WebSocket connection to .*\/realtime\/v1\/websocket/i.test(e.message)),
+      ],
+    });
+    activeSyncGuard.attachPage(page);
+  });
+
+  test.afterEach(() => {
+    activeSyncGuard?.assertClean("sync.spec.ts");
+    activeSyncGuard = null;
+  });
   test("missing Supabase env keeps guest mode and clean homepage working", async ({ page }) => {
     await page.addInitScript(() => {
       (window as unknown as { __SP_DEV_SUPABASE__?: unknown }).__SP_DEV_SUPABASE__ = null;

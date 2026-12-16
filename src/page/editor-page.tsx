@@ -1,7 +1,7 @@
 import "../globals.css";
 import { PictureInPictureIcon } from "@phosphor-icons/react";
-import { useAtom } from "jotai";
-import { activeDocumentIndexAtom, documentsAtom } from "../utils/atoms/multi-document";
+import { getDefaultStore, useAtomValue, useSetAtom } from "jotai";
+import { activeDocumentDateKeyAtom, activeDocumentIndexAtom, documentsAtom } from "../utils/atoms/multi-document";
 import { PageDialog, SaveWarning } from "../features/pages/page-dialog";
 import { GoalsDialog, LogDialog } from "../features/goals/goals-dialog";
 import { Unfinished } from "../features/goals/unfinished";
@@ -49,8 +49,9 @@ export const EditorPage = () => {
   }, []);
 
   const { editorMode, setMultiMode } = useEditorMode();
-  const [docs, setDocs] = useAtom(documentsAtom);
-  const [index, setIndex] = useAtom(activeDocumentIndexAtom);
+  const activeDateKey = useAtomValue(activeDocumentDateKeyAtom);
+  const setDocs = useSetAtom(documentsAtom);
+  const setIndex = useSetAtom(activeDocumentIndexAtom);
   const [panel, setPanel] = useState<PageAction | null>(null);
   const [panelLeaving, setPanelLeaving] = useState(false);
   const [calendarEntry, setCalendarEntry] = useState<import("../features/calendar/timeline").CalendarEntry>();
@@ -80,7 +81,7 @@ export const EditorPage = () => {
     surface.className = "z-0 h-full min-h-0 w-full flex-1";
     return surface;
   });
-  const [editorContent] = useAtom(editorContentAtom);
+  const editorContent = useAtomValue(editorContentAtom);
   const { isMobile } = useMobileDetector();
 
   useLayoutEffect(() => {
@@ -117,6 +118,7 @@ export const EditorPage = () => {
       return;
     }
     setPanel(null);
+    const docs = getDefaultStore().get(documentsAtom);
     const found = docs.findIndex((doc) => doc.dateKey === today);
     if (found === -1)
       setDocs((prev) => [...prev, { id: crypto.randomUUID(), dateKey: today, content: "", lastModified: Date.now() }]);
@@ -149,10 +151,10 @@ export const EditorPage = () => {
     };
   }, [editorMode]);
 
-  const handleCommandMenuClose = () => {
+  const handleCommandMenuClose = useCallback(() => {
     closeCommandMenu();
     restoreEditorFocus("command-menu-close");
-  };
+  }, [closeCommandMenu, restoreEditorFocus]);
 
   const openHistoryModal = (tabIndex: number) => {
     if (isTouchInteraction()) blurEditor();
@@ -204,8 +206,6 @@ export const EditorPage = () => {
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, [isCommandMenuOpen, closeCommandMenu, restoreEditorFocus, historyModalOpen, panel, closePanel, systemMenuOpen]);
-
-  const activeDoc = docs[index] ?? docs[0];
 
   return (
     <LazyMotion features={domAnimation} strict>
@@ -293,7 +293,7 @@ export const EditorPage = () => {
           rightContent={
             <>
               <HoursDisplay
-                dateKey={editorMode === "multi" ? activeDoc?.dateKey : undefined}
+                dateKey={editorMode === "multi" ? activeDateKey : undefined}
                 onOpen={isPictureInPicture ? undefined : () => openPage("calendar")}
               />
               <BatcatButton
@@ -319,7 +319,7 @@ export const EditorPage = () => {
           <Suspense fallback={null}>
             <Calendar
               entry={calendarEntry}
-              initial={calendarEntry?.date || (editorMode === "multi" && activeDoc?.dateKey) || dateKey(new Date())}
+              initial={calendarEntry?.date || (editorMode === "multi" && activeDateKey) || dateKey(new Date())}
               openPaper={(key) => openPage("today", key)}
               onLeaving={() => setPanelLeaving(true)}
               close={closePanel}

@@ -146,7 +146,7 @@ function drainWriteQueue() {
   pendingTrashed = null;
   writeInFlight = true;
   writes++;
-  store.set(saveStatusAtom, "saving");
+  if (store.get(saveStatusAtom) !== "saving") store.set(saveStatusAtom, "saving");
 
   void persistWorkspacePages(beforeActive, afterActive, beforeTrashed, afterTrashed)
     .then(
@@ -259,12 +259,20 @@ function drainWriteQueue() {
 function commitWorkspaceChange(nextActive: Document[], nextTrashed: Document[]) {
   const beforeActive = store.get(pages);
   const beforeTrashed = store.get(trashedPages);
-  const known = new Set([...beforeActive, ...beforeTrashed]);
-  const stampedActive = nextActive.map((doc) => (known.has(doc) ? doc : { ...doc, version: crypto.randomUUID() }));
-  const stampedTrashed = nextTrashed.map((doc) => (known.has(doc) ? doc : { ...doc, version: crypto.randomUUID() }));
+  const activeChanged = nextActive !== beforeActive;
+  const trashedChanged = nextTrashed !== beforeTrashed;
+  if (!activeChanged && !trashedChanged) return;
 
-  store.set(pages, stampedActive);
-  store.set(trashedPages, stampedTrashed);
+  const known = new Set([...beforeActive, ...beforeTrashed]);
+  const stampedActive = activeChanged
+    ? nextActive.map((doc) => (known.has(doc) ? doc : { ...doc, version: crypto.randomUUID() }))
+    : beforeActive;
+  const stampedTrashed = trashedChanged
+    ? nextTrashed.map((doc) => (known.has(doc) ? doc : { ...doc, version: crypto.randomUUID() }))
+    : beforeTrashed;
+
+  if (activeChanged) store.set(pages, stampedActive);
+  if (trashedChanged) store.set(trashedPages, stampedTrashed);
   generation++;
 
   if (store.get(saveStatusAtom) === "error") return;
@@ -272,7 +280,7 @@ function commitWorkspaceChange(nextActive: Document[], nextTrashed: Document[]) 
   if (!committedTrashed) committedTrashed = beforeTrashed;
   pendingActive = stampedActive;
   pendingTrashed = stampedTrashed;
-  store.set(saveStatusAtom, "saving");
+  if (store.get(saveStatusAtom) !== "saving") store.set(saveStatusAtom, "saving");
   drainWriteQueue();
 }
 
@@ -579,7 +587,9 @@ export async function applyRemoteDocuments(
     committedActive = persisted.active;
     committedTrashed = persisted.trashed;
     store.set(pages, persisted.active);
-    store.set(trashedPages, persisted.trashed);
+    if (persisted.trashed.length > 0 || beforeTrashed.length > 0) {
+      store.set(trashedPages, persisted.trashed);
+    }
 
     const activeId = store.get(current);
     if (!persisted.active.some((d) => d.id === activeId)) {
@@ -607,3 +617,13 @@ export const activeDocumentIndexAtom = atom(
     }
   },
 );
+
+/** Narrow primitive projection so EditorPage/HoursDisplay never re-render on plain typing. */
+export const activeDocumentDateKeyAtom = atom((get) => {
+  const list = get(pages);
+  const idx = get(activeDocumentIndexAtom);
+  return (list[idx] ?? list[0])?.dateKey;
+});
+
+/** Narrow primitive projection so DocumentNavigation never re-renders on plain typing. */
+export const documentCountAtom = atom((get) => get(pages).length);

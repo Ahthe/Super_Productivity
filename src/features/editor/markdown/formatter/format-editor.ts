@@ -7,15 +7,25 @@ export const useMarkdownFormatter = () => {
   const ref = useRef<DprintMarkdownFormatter | null>(null);
   useEffect(() => {
     let alive = true;
-    (async () => {
-      const fmt = await DprintMarkdownFormatter.getInstance();
-      if (alive) {
-        ref.current = fmt;
-      }
-    })();
+    const load = () => {
+      if (ref.current) return;
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+      void DprintMarkdownFormatter.getInstance()
+        .then((fmt) => {
+          if (alive) {
+            ref.current = fmt;
+          }
+        })
+        .catch(() => {
+          // Non-fatal while offline or if WASM asset is unavailable; retried on reconnect
+        });
+    };
+    load();
+    window.addEventListener("online", load);
     return () => {
       alive = false;
       ref.current = null;
+      window.removeEventListener("online", load);
     };
   }, []);
   return ref;

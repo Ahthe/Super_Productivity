@@ -43,13 +43,14 @@ export function readRecoveryHistory(workspaceScope = scope): RecoveryEntry[] {
   }
 }
 
-export function writeRecoveryHistory(entries: RecoveryEntry[], workspaceScope = scope): void {
-  if (typeof localStorage === "undefined") return;
+export function writeRecoveryHistory(entries: RecoveryEntry[], workspaceScope = scope): boolean {
+  if (typeof localStorage === "undefined") return false;
   try {
     const trimmed = entries.slice(0, MAX_RECOVERY_ENTRIES);
     localStorage.setItem(scoped(RECOVERY_HISTORY_KEY, workspaceScope), JSON.stringify(trimmed));
+    return true;
   } catch {
-    // Best-effort storage write
+    return false;
   }
 }
 
@@ -79,7 +80,9 @@ export function saveRecoveryEntry(
     savedAt: new Date().toISOString(),
   };
   const next = [entry, ...existing].slice(0, MAX_RECOVERY_ENTRIES);
-  writeRecoveryHistory(next, workspaceScope);
+  if (!writeRecoveryHistory(next, workspaceScope)) {
+    throw new Error("Could not save recovery history. Check available device storage.");
+  }
   if (workspaceScope === scope) {
     getDefaultStore().set(baseRecoveryAtom, next);
   }
@@ -88,14 +91,14 @@ export function saveRecoveryEntry(
 
 export function deleteRecoveryEntry(id: string, workspaceScope = scope): void {
   const next = readRecoveryHistory(workspaceScope).filter((e) => e.id !== id);
-  writeRecoveryHistory(next, workspaceScope);
+  if (!writeRecoveryHistory(next, workspaceScope)) return;
   if (workspaceScope === scope) {
     getDefaultStore().set(baseRecoveryAtom, next);
   }
 }
 
 export function clearRecoveryHistory(workspaceScope = scope): void {
-  writeRecoveryHistory([], workspaceScope);
+  if (!writeRecoveryHistory([], workspaceScope)) return;
   if (workspaceScope === scope) {
     getDefaultStore().set(baseRecoveryAtom, []);
   }

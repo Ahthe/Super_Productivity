@@ -282,6 +282,8 @@ export class SyncEngine {
   private pushDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private pushMaxWaitTimer: ReturnType<typeof setTimeout> | null = null;
   private realtimeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private realtimeReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private realtimeReconnectAttempts = 0;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private realtimeConnected = false;
@@ -327,7 +329,7 @@ export class SyncEngine {
       status = "conflict";
     } else if (!isOnline()) {
       status = "offline";
-    } else if (this.syncing) {
+    } else if (this.syncing || this.rerunRequested) {
       status = "syncing";
     } else {
       status = "saved";
@@ -579,6 +581,10 @@ export class SyncEngine {
 
   private subscribeRealtime(ownerId: string, gen: number): void {
     if (!this.transport) return;
+    if (this.realtimeReconnectTimer) {
+      clearTimeout(this.realtimeReconnectTimer);
+      this.realtimeReconnectTimer = null;
+    }
     this.unsubscribeRealtime?.();
     this.realtimeConnected = false;
 
@@ -601,12 +607,29 @@ export class SyncEngine {
         if (status === "SUBSCRIBED") {
           const wasDisconnected = !this.realtimeConnected;
           this.realtimeConnected = true;
+          this.realtimeReconnectAttempts = 0;
+          if (this.realtimeReconnectTimer) {
+            clearTimeout(this.realtimeReconnectTimer);
+            this.realtimeReconnectTimer = null;
+          }
           this.lastActivityAt = Date.now();
           if (wasDisconnected && this.started && !this.paused && isOnline()) {
             void this.syncNow();
           }
         } else {
           this.realtimeConnected = false;
+          // If Realtime drops while browser remains online, schedule bounded backoff reconnect
+          // while adaptive foreground polling continues to deliver changes uninterrupted.
+          if (this.started && !this.paused && isOnline() && !this.realtimeReconnectTimer) {
+            const delay = Math.min(30_000, 2000 * 2 ** Math.min(this.realtimeReconnectAttempts, 4));
+            this.realtimeReconnectAttempts++;
+            this.realtimeReconnectTimer = setTimeout(() => {
+              this.realtimeReconnectTimer = null;
+              if (gen === this.sessionGeneration && this.started && !this.paused && isOnline() && !this.realtimeConnected && this.ownerId) {
+                this.subscribeRealtime(this.ownerId, gen);
+              }
+            }, delay);
+          }
         }
         void this.refreshState();
       },
@@ -697,8 +720,10 @@ export class SyncEngine {
       const wakeAndSync = () => {
         if (gen !== this.sessionGeneration || !this.started || this.paused) return;
         this.lastActivityAt = Date.now();
+        this.authRefreshAttempted = false;
         if (isOnline()) {
           if (!this.realtimeConnected && this.ownerId) {
+            this.realtimeReconnectAttempts = 0;
             this.subscribeRealtime(this.ownerId, gen);
           }
           void this.syncNow();
@@ -950,6 +975,11 @@ export class SyncEngine {
       clearTimeout(this.realtimeDebounceTimer);
       this.realtimeDebounceTimer = null;
     }
+    if (this.realtimeReconnectTimer) {
+      clearTimeout(this.realtimeReconnectTimer);
+      this.realtimeReconnectTimer = null;
+    }
+    this.realtimeReconnectAttempts = 0;
     if (this.retryTimer) {
       clearTimeout(this.retryTimer);
       this.retryTimer = null;
@@ -1178,6 +1208,21 @@ export class SyncEngine {
 
     const textResult = reconcileDocumentText(baseText, localDoc.content, remoteDoc.content);
 
+    // Preserve the alternate before clearing pending edits or advancing the revision.
+    if (textResult.kind === "merged_with_recovery" && textResult.alternate.trim()) {
+      saveRecoveryEntry(
+        {
+          documentId: targetId,
+          title: localDoc.title || remoteDoc.title || localDoc.dateKey || remoteDoc.dateKey || "Page",
+          content: textResult.alternate,
+          kind: kind === "date_collision" ? "date_collision" : "overlapping_edit",
+          summary: "Preserved alternate version from overlapping edits during automatic sync.",
+        },
+        this.workspaceId,
+      );
+      this.notifyRecoveryOnce("Overlapping edits were reconciled automatically — alternate saved in History → Recovery.");
+    }
+
     await this.syncStore.removeOperationsForEntity(key);
     if (targetKey !== key) await this.syncStore.removeOperationsForEntity(targetKey);
     await acknowledgeDirtySyncMarkers([{ key }, ...(targetKey !== key ? [{ key: targetKey }] : [])], this.workspaceId);
@@ -1246,20 +1291,6 @@ export class SyncEngine {
 
     // Case 2 (local), Case 4 (merged_clean), or Case 5 (merged_with_recovery)
     const mergedDoc = mergeDocumentRecords(localDoc, remoteDoc, textResult.merged);
-    if (textResult.kind === "merged_with_recovery") {
-      saveRecoveryEntry(
-        {
-          documentId: mergedDoc.id,
-          title: mergedDoc.title || mergedDoc.dateKey || "Page",
-          content: textResult.alternate,
-          kind: kind === "date_collision" ? "date_collision" : "overlapping_edit",
-          summary: "Preserved alternate version from overlapping edits during automatic sync.",
-        },
-        this.workspaceId,
-      );
-      this.notifyRecoveryOnce("Overlapping edits were reconciled automatically — alternate saved in History → Recovery.");
-    }
-
     await runWithoutSyncEcho(async () => {
       await applyRemoteDocuments(
         (docs, trashed) => {
@@ -1682,12 +1713,11 @@ export class SyncEngine {
       };
 
       if (change.action === "delete") {
-        await this.syncStore.setTombstone(key, change.revision);
-        tombstones[key] = change.revision;
-        revisions[key] = change.revision;
         if (hasPending && change.entityType === "document") {
           const pendingOps = await this.syncStore.getPendingForEntity(key);
           const localPayload = await resolveLocalDocPayload(pendingOps);
+          // Preserve local edits into Recovery History BEFORE recording tombstone/revision
+          // so storage quota errors leave the delete retryable without losing local text.
           await this.reconcileConflictingDocument({
             entityId: change.entityId,
             localPayload,
@@ -1695,8 +1725,14 @@ export class SyncEngine {
             remoteRevision: change.revision,
             kind: "delete_conflict",
           });
+          tombstones[key] = change.revision;
+          revisions[key] = change.revision;
+          delete docBases[change.entityId];
           continue;
         }
+        await this.syncStore.setTombstone(key, change.revision);
+        tombstones[key] = change.revision;
+        revisions[key] = change.revision;
         if (change.entityType === "document") {
           await this.syncStore.deleteDocumentBase(change.entityId);
           delete docBases[change.entityId];

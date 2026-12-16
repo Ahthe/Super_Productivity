@@ -151,16 +151,31 @@ export function createSyncStore(workspaceId = scope): SyncStore {
       const db = await getDb();
       const entityKey = entityKeyOf(input.entityType, input.entityId);
       const now = Date.now();
-      const tx = db.transaction("outbox", "readwrite");
-      const store = tx.store;
+      const tx = db.transaction(["outbox", "meta"], "readwrite");
+      const store = tx.objectStore("outbox");
+      const metaStore = tx.objectStore("meta");
+
+      // Resolve baseRevision atomically against the latest committed revision if no op for this
+      // entity is currently inFlight — prevents an interleaved push ack from leaving a stale base.
+      const existingForEntity = (await store.index("by_entity").getAll(entityKey)).sort(
+        (a, b) => a.createdAt - b.createdAt,
+      );
+      const hasInFlightForEntity = existingForEntity.some((op) => op.inFlight);
+      let resolvedBaseRevision = input.baseRevision;
+      if (!hasInFlightForEntity) {
+        const revRec = await metaStore.get("revisions");
+        const latestRev = revRec?.key === "revisions" ? revRec.map[entityKey] : undefined;
+        if (typeof latestRev === "number" && (resolvedBaseRevision === null || latestRev > resolvedBaseRevision)) {
+          resolvedBaseRevision = latestRev;
+        }
+      }
 
       // Coalesce unsent non-in-flight operations for the same entity and same baseRevision.
       // Never touch an in-flight operation; instead coalesce into any queued follow-up op
       // or append a fresh follow-up op behind the in-flight operation.
       if (input.coalesce !== false && !input.operationId) {
-        const existing = (await store.index("by_entity").getAll(entityKey)).sort((a, b) => a.createdAt - b.createdAt);
-        const coalescable = existing.find(
-          (op) => !op.inFlight && op.baseRevision === input.baseRevision && op.ownerId === input.ownerId,
+        const coalescable = existingForEntity.find(
+          (op) => !op.inFlight && op.baseRevision === resolvedBaseRevision && op.ownerId === input.ownerId,
         );
         if (coalescable) {
           // Never allow a delayed older async mutation to overwrite a newer queued mutation!
@@ -213,7 +228,7 @@ export function createSyncStore(workspaceId = scope): SyncStore {
         entityId: input.entityId,
         entityKey,
         action: input.action,
-        baseRevision: input.baseRevision,
+        baseRevision: resolvedBaseRevision,
         payload: input.payload,
         localVersion: input.localVersion,
         localGeneration: input.localGeneration,

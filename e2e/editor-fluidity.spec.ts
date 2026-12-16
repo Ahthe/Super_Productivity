@@ -1,6 +1,17 @@
 import { expect, test } from "@playwright/test";
+import { RuntimeGuard } from "./runtime-guard";
 
 test.describe("Editor fluidity, Ninja cursor and smart labels", () => {
+  let guard: RuntimeGuard;
+
+  test.beforeEach(({ page }) => {
+    guard = new RuntimeGuard();
+    guard.attachPage(page);
+  });
+
+  test.afterEach(() => {
+    guard.assertClean("editor-fluidity");
+  });
   test("rapid typing loses zero characters, caret stays aligned, and selection hides single caret", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/");
@@ -100,6 +111,13 @@ test.describe("Editor fluidity, Ninja cursor and smart labels", () => {
     // Undo cleanly reverts recent edit without breaking document state
     await page.keyboard.press("Control+Z");
     await expect(editor).toBeVisible();
+
+    // Additional rapid zero-delay burst (>100 cumulative keystrokes) must produce zero React/CodeMirror errors
+    await page.keyboard.press("Control+End");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("- [ ] Evening reflection with zero dropped characters 1234567890 @7pm - @8pm");
+    await page.keyboard.press("Enter");
+    await expect(page.locator(".sp-paper-time").last()).toHaveText("7:00–8:00 PM");
   });
 
   test("wrapped text and multiline navigation keep caret aligned", async ({ page }) => {
@@ -190,6 +208,7 @@ test.describe("Editor fluidity, Ninja cursor and smart labels", () => {
     browser,
   }) => {
     const desktopCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    guard.attachContext(desktopCtx);
     const page = await desktopCtx.newPage();
 
     try {
@@ -374,6 +393,7 @@ test.describe("Editor fluidity, Ninja cursor and smart labels", () => {
       hasTouch: true,
       isMobile: true,
     });
+    guard.attachContext(mobileCtx);
     const mobilePage = await mobileCtx.newPage();
     try {
       await mobilePage.goto("/");

@@ -38,10 +38,15 @@ export const HoursDisplay = ({ dateKey, onOpen }: { dateKey?: string; onOpen?: (
         setShowTooltip(false);
       }
     };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setShowTooltip(false);
+    };
 
     document.addEventListener("mousedown", handleClickOutside);
+    document.addEventListener("keydown", handleKeyDown);
     return () => {
       document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleKeyDown);
     };
   }, []);
 
@@ -76,8 +81,8 @@ export const HoursDisplay = ({ dateKey, onOpen }: { dateKey?: string; onOpen?: (
             : "pointer-events-none translate-y-2 scale-95 opacity-0"
         }`}
         style={{
-          maxWidth: "360px",
-          maxHeight: "520px",
+          maxWidth: "min(360px, calc(100vw - 24px))",
+          maxHeight: "min(520px, calc(var(--sp-app-height, 100dvh) - 80px))",
           overflow: "hidden",
         }}
         onMouseLeave={() => setShowTooltip(false)}

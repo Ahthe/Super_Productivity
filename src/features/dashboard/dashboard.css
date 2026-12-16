@@ -9,7 +9,7 @@
   margin: 0;
   width: 100%;
   max-width: none;
-  height: 100dvh;
+  height: var(--sp-app-height, 100dvh);
   max-height: none;
   overflow: auto;
   font:
@@ -134,7 +134,7 @@
 .dash-selection small {
   margin-left: auto;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(--sp-text-dashboard-label, 13.5px);
 }
 .dashboard .as-root {
   overflow-wrap: anywhere;
@@ -174,7 +174,7 @@
 }
 @media (max-width: 560px) {
   .dashboard main {
-    padding: 12px 9px 36px;
+    padding: calc(12px + env(safe-area-inset-top, 0px)) 10px calc(36px + env(safe-area-inset-bottom, 0px));
   }
   .dashboard nav {
     margin: 8px 0 16px;
@@ -200,10 +200,10 @@
     gap: 12px;
   }
   .dashboard .as-root dt {
-    font-size: 11px;
+    font-size: 12px;
   }
   .dashboard .as-root dd {
-    font-size: 14px;
+    font-size: 15px;
   }
   .dash-selection small {
     margin-left: 4px;

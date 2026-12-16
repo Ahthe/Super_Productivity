@@ -14,7 +14,7 @@
 }
 
 .sp-sync-email {
-  font-size: 12.5px;
+  font-size: var(--sp-text-action, 14px);
   font-weight: 500;
   color: var(--sp-text);
   overflow: hidden;
@@ -26,10 +26,10 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1;
-  padding: 4px 8px;
+  padding: 5px 9px;
   border-radius: 999px;
   background: var(--sp-hover);
   color: var(--sp-text-secondary);
@@ -83,7 +83,7 @@
 }
 
 .sp-sync-meta {
-  font-size: 12px;
+  font-size: var(--sp-text-secondary-size, 13px);
   color: var(--sp-text-secondary);
   line-height: 1.45;
   margin: 0;
@@ -191,10 +191,10 @@
 
 .sp-sync-details summary {
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--sp-text-secondary-size, 13px);
   color: var(--sp-text-muted);
   list-style: none;
-  padding: 4px 2px;
+  padding: 6px 2px;
   user-select: none;
 }
 

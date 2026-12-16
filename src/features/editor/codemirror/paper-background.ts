@@ -9,11 +9,11 @@ import type { PaperMode } from "../../../utils/hooks/use-paper-mode";
  * line.
  */
 export const EDITOR_LAYOUT = {
-  fontSizePx: 16,
+  fontSizePx: 17,
   // A length rather than a ratio, applied to every line including headings, so
   // a line box is always exactly one row of paper. A ratio would make headings
   // taller than a row and push every line after them off the ruling.
-  lineHeightPx: 26,
+  lineHeightPx: 28,
   paddingXPx: 20,
   paddingYPx: 60,
   maxWidthPx: 680,
@@ -27,24 +27,26 @@ type Pattern = {
   image: (color: string) => string;
 };
 
-const PATTERNS: Record<Exclude<PaperMode, "normal">, Pattern> = {
-  graph: {
-    // Half a line box: a ruling on every line boundary plus one through the
-    // middle, which keeps the fine squares graph paper is supposed to have.
-    cellPx: EDITOR_LAYOUT.lineHeightPx / 2,
-    // Gradients start their ruling at the tile's edge.
-    inkOffsetPx: 0,
-    color: { light: "rgba(210, 210, 210, 0.3)", dark: "rgba(80, 80, 80, 0.3)" },
-    image: (color) =>
-      `linear-gradient(${color} 1px, transparent 1px), linear-gradient(to right, ${color} 1px, transparent 1px)`,
-  },
-  dots: {
-    cellPx: EDITOR_LAYOUT.lineHeightPx,
+const getPattern = (mode: Exclude<PaperMode, "normal">, lineHeightPx: number): Pattern => {
+  if (mode === "graph") {
+    return {
+      // Half a line box: a ruling on every line boundary plus one through the
+      // middle, which keeps the fine squares graph paper is supposed to have.
+      cellPx: lineHeightPx / 2,
+      // Gradients start their ruling at the tile's edge.
+      inkOffsetPx: 0,
+      color: { light: "rgba(210, 210, 210, 0.3)", dark: "rgba(80, 80, 80, 0.3)" },
+      image: (color) =>
+        `linear-gradient(${color} 1px, transparent 1px), linear-gradient(to right, ${color} 1px, transparent 1px)`,
+    };
+  }
+  return {
+    cellPx: lineHeightPx,
     // A radial gradient centres its dot in the tile.
-    inkOffsetPx: EDITOR_LAYOUT.lineHeightPx / 2,
+    inkOffsetPx: lineHeightPx / 2,
     color: { light: "rgba(210, 210, 210, 0.5)", dark: "rgba(80, 80, 80, 0.5)" },
     image: (color) => `radial-gradient(${color} 1px, transparent 1px)`,
-  },
+  };
 };
 
 /**
@@ -73,10 +75,11 @@ export const paperBackgroundStyle = (
   paperMode: PaperMode,
   isDarkMode: boolean,
   isWideMode: boolean,
+  lineHeightPx: number = EDITOR_LAYOUT.lineHeightPx,
 ): Record<string, string> => {
   if (paperMode === "normal") return {};
 
-  const pattern = PATTERNS[paperMode];
+  const pattern = getPattern(paperMode, lineHeightPx);
   return {
     backgroundImage: pattern.image(isDarkMode ? pattern.color.dark : pattern.color.light),
     backgroundSize: `${pattern.cellPx}px ${pattern.cellPx}px`,

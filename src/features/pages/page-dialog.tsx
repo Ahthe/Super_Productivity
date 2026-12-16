@@ -1,5 +1,5 @@
-import { useAtom, useAtomValue } from "jotai";
-import { useEffect, useRef, useState } from "react";
+import { getDefaultStore, useAtom, useAtomValue } from "jotai";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   CalendarBlankIcon,
@@ -32,7 +32,6 @@ import "./pages.css";
 
 export function SaveWarning() {
   const state = useAtomValue(saveStatusAtom);
-  const docs = useAtomValue(documentsAtom);
   useEffect(() => {
     if (state === "saved") return;
     const warn = (event: BeforeUnloadEvent) => {
@@ -44,6 +43,7 @@ export function SaveWarning() {
   }, [state]);
   if (state !== "error") return null;
   const download = () => {
+    const docs = getDefaultStore().get(documentsAtom);
     const link = document.createElement("a");
     link.href = URL.createObjectURL(
       new Blob([JSON.stringify({ version: 1, pages: docs })], { type: "application/json" }),
@@ -129,9 +129,58 @@ export function PageDialog({ initial, close }: { initial: PageAction; close: () 
   useEffect(() => {
     const dialog = ref.current;
     dialog?.showModal();
-    if (initial === "browse") dialog?.querySelector("input")?.focus();
+    if (initial === "browse" && matchMedia("(pointer: fine)").matches) dialog?.querySelector("input")?.focus();
     return () => dialog?.close();
   }, [initial]);
+
+  useLayoutEffect(() => {
+    if (!openMenuId) return;
+    const menu = ref.current?.querySelector<HTMLElement>(".sp-row-menu");
+    const trigger = menu?.previousElementSibling;
+    if (!menu || !(trigger instanceof HTMLButtonElement)) return;
+    const viewport = window.visualViewport;
+    const position = () => {
+      const anchor = trigger.getBoundingClientRect();
+      const top = viewport?.offsetTop ?? 0;
+      const left = viewport?.offsetLeft ?? 0;
+      const vh = viewport?.height ?? innerHeight;
+      const vw = viewport?.width ?? innerWidth;
+      const bottom = top + vh - 8;
+      const right = left + vw - 8;
+      const availableH = Math.max(0, bottom - top - 8);
+      menu.style.maxHeight = availableH + "px";
+      const constrainedMobile = vh < 260 && vw < 520;
+      if (constrainedMobile) {
+        menu.dataset.sheet = "true";
+        menu.style.top = "auto";
+        menu.style.bottom = "calc(8px + env(safe-area-inset-bottom, 0px))";
+        menu.style.left = left + 8 + "px";
+        menu.style.right = "8px";
+      } else {
+        delete menu.dataset.sheet;
+        menu.style.bottom = "auto";
+        menu.style.right = "auto";
+        const y = anchor.bottom + 4 + menu.offsetHeight <= bottom ? anchor.bottom + 4 : anchor.top - 4 - menu.offsetHeight;
+        menu.style.top = Math.max(top + 8, Math.min(y, bottom - menu.offsetHeight)) + "px";
+        menu.style.left = Math.max(left + 8, Math.min(anchor.right, right) - menu.offsetWidth) + "px";
+      }
+    };
+    position();
+    menu.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
+    const list = trigger.closest(".sp-scroll");
+    list?.addEventListener("scroll", position);
+    window.addEventListener("resize", position);
+    window.addEventListener("orientationchange", position);
+    viewport?.addEventListener("resize", position);
+    viewport?.addEventListener("scroll", position);
+    return () => {
+      list?.removeEventListener("scroll", position);
+      window.removeEventListener("resize", position);
+      window.removeEventListener("orientationchange", position);
+      viewport?.removeEventListener("resize", position);
+      viewport?.removeEventListener("scroll", position);
+    };
+  }, [openMenuId]);
 
   useEffect(() => {
     if (!openMenuId) return;
@@ -269,6 +318,7 @@ export function PageDialog({ initial, close }: { initial: PageAction; close: () 
   const handleCancel = (e: React.SyntheticEvent<HTMLDialogElement>) => {
     if (openMenuId) {
       e.preventDefault();
+      ref.current?.querySelector<HTMLButtonElement>('[data-row-menu] [aria-expanded="true"]')?.focus();
       setOpenMenuId(null);
       return;
     }
