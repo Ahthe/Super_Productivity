@@ -1,6 +1,9 @@
 // Adapted from Analog Interface's week-view/utils.ts. See docs/ANALOG-LICENSE.
 import { dateKey } from "../pages/navigation";
 
+export const REMINDER_OPTIONS = [0, 5, 10, 15, 30] as const;
+export type ReminderMinutes = (typeof REMINDER_OPTIONS)[number];
+
 export type Block = {
   id: string;
   taskId?: string;
@@ -11,6 +14,8 @@ export type Block = {
   startAt?: number;
   endAt?: number;
   zone?: string;
+  /** undefined = inherit account default; null = explicit Off; 0/5/10/15/30 = minutes before start */
+  reminderMinutes?: number | null;
 };
 export type CalendarEntry = {
   date: string;

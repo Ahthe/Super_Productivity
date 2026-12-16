@@ -161,6 +161,32 @@ export function BlockForm({
         </label>
         {occurrence("Start", "startAt", times.starts, draft.start)}
         {occurrence("End", "endAt", times.ends, draft.end)}
+        <label className="sp-field">
+          Reminder
+          <select
+            aria-label="Reminder"
+            value={
+              draft.reminderMinutes === undefined
+                ? "default"
+                : draft.reminderMinutes === null
+                  ? "off"
+                  : String(draft.reminderMinutes)
+            }
+            onChange={(e) => {
+              const v = e.target.value;
+              const reminderMinutes = v === "default" ? undefined : v === "off" ? null : Number(v);
+              change({ ...draft, reminderMinutes });
+            }}
+          >
+            <option value="default">Default</option>
+            <option value="off">Off</option>
+            <option value="0">At start</option>
+            <option value="5">5 min before</option>
+            <option value="10">10 min before</option>
+            <option value="15">15 min before</option>
+            <option value="30">30 min before</option>
+          </select>
+        </label>
         {draft.end <= draft.start ? (
           <p>Choose a different end time.</p>
         ) : (

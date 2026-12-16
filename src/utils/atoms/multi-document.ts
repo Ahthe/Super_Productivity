@@ -16,7 +16,10 @@ import { LOCAL_STORAGE_KEYS } from "../constants";
 
 export type Document = {
   retainedBlocks?: Record<string, import("../../features/calendar/timeline").Block>;
-  scheduleInstants?: Record<string, { startAt?: number; endAt?: number; zone?: string }>;
+  scheduleInstants?: Record<
+    string,
+    { startAt?: number; endAt?: number; zone?: string; reminderMinutes?: number | null }
+  >;
   scheduleDates?: Record<string, string>;
   modules?: import("../../features/modules/registry").Module[];
   tasks?: import("../../features/goals/tasks").Task[];

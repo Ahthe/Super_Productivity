@@ -232,8 +232,14 @@ export default function Calendar({
             updated.scheduleDates = { ...updated.scheduleDates, [taskId]: next.date };
           else if (updated.scheduleDates) delete updated.scheduleDates[taskId];
           updated.scheduleInstants = { ...updated.scheduleInstants };
-          if (next) updated.scheduleInstants[taskId] = { startAt: next.startAt, endAt: next.endAt, zone: next.zone };
-          else delete updated.scheduleInstants[taskId];
+          if (next) {
+            updated.scheduleInstants[taskId] = {
+              startAt: next.startAt,
+              endAt: next.endAt,
+              zone: next.zone,
+              ...(next.reminderMinutes !== undefined ? { reminderMinutes: next.reminderMinutes } : {}),
+            };
+          } else delete updated.scheduleInstants[taskId];
           return updated;
         }),
       );

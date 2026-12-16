@@ -2,6 +2,7 @@ import { useAtomValue } from "jotai";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { saveStatusAtom } from "../../utils/atoms/multi-document";
+import { isGoogleCalendarFeatureEnabled } from "../calendar/google-calendar";
 import { scheduledBlocks } from "../calendar/schedule";
 import { authStateAtom, signOutAccount } from "./auth";
 import { openAuthDialog } from "./auth-dialog";
@@ -27,6 +28,9 @@ import "./sync.css";
 
 const ResetAccountDialog = lazy(() =>
   import("./reset-dialog").then((m) => ({ default: m.ResetAccountDialog })),
+);
+const GoogleCalendarDialog = lazy(() =>
+  import("../calendar/google-calendar-dialog").then((m) => ({ default: m.GoogleCalendarDialog })),
 );
 
 function count(value: number, unit: string) {
@@ -116,6 +120,7 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
   const [authError, setAuthError] = useState("");
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
+  const [googleCalOpen, setGoogleCalOpen] = useState(false);
 
   const [migrationPreview, setMigrationPreview] = useState<WorkspacePreviewSummary | null>(null);
   const [migrationBusy, setMigrationBusy] = useState(false);
@@ -304,6 +309,11 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
                   </div>
                 ) : (
                   <>
+                    {isGoogleCalendarFeatureEnabled() && (
+                      <button type="button" onClick={() => setGoogleCalOpen(true)}>
+                        Google Calendar…
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={busy}
@@ -593,6 +603,15 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
               email={auth.user.email ?? auth.user.id}
               close={() => setResetDialogOpen(false)}
             />
+          </Suspense>,
+          document.body,
+        )}
+      {googleCalOpen &&
+        isGoogleCalendarFeatureEnabled() &&
+        auth.user &&
+        createPortal(
+          <Suspense fallback={null}>
+            <GoogleCalendarDialog userId={auth.user.id} close={() => setGoogleCalOpen(false)} />
           </Suspense>,
           document.body,
         )}
