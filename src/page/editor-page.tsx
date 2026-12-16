@@ -86,7 +86,6 @@ export const EditorPage = () => {
     surface.className = "z-0 h-full min-h-0 w-full flex-1";
     return surface;
   });
-  const editorContent = useAtomValue(editorContentAtom);
   const { isMobile } = useMobileDetector();
 
   useLayoutEffect(() => {
@@ -359,9 +358,11 @@ export const EditorPage = () => {
           open={isCommandMenuOpen}
           onClose={handleCommandMenuClose}
           editorContent={
-            editorMode === "multi"
-              ? (multiEditorRef.current?.getCurrentContent() ?? "")
-              : (singleEditorRef.current?.getCurrentContent() ?? editorContent)
+            isCommandMenuOpen
+              ? editorMode === "multi"
+                ? (multiEditorRef.current?.getCurrentContent() ?? "")
+                : (singleEditorRef.current?.getCurrentContent() ?? getDefaultStore().get(editorContentAtom))
+              : ""
           }
           editorView={
             editorMode === "multi" ? (multiEditorRef.current?.view ?? null) : (singleEditorRef.current?.view ?? null)

@@ -557,3 +557,45 @@
     min-height: 44px;
   }
 }
+
+/* Phase 9B — Isolated account reset controls (disabled in production by default) */
+.system-storage .sp-reset-trigger {
+  color: var(--sp-danger);
+}
+
+.sp-reset-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sp-reset-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 10px 12px;
+  border-radius: var(--sp-radius-sm, 8px);
+  border: 1px solid var(--sp-border);
+  background: var(--sp-surface);
+  font-size: 13px;
+  color: var(--sp-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.sp-reset-blockers {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: var(--sp-danger);
+}
+
+.sp-dialog .sp-reset-destructive {
+  color: var(--sp-danger);
+  border: 1px solid var(--sp-danger-soft);
+  background: transparent;
+  padding: 0 14px;
+}
+
+.sp-dialog .sp-reset-destructive:hover:not(:disabled) {
+  background: var(--sp-danger-soft);
+}

@@ -67,19 +67,19 @@ export function PomodoroCard({ context, inSheet = false, onDismissCard }: Pomodo
     () => resolveDurationGoalContext(goalsData, activeContext),
     [goalsData, activeContext],
   );
-  const [chosenGoalId, setChosenGoalId] = useState<string>(() => resolution.preselectedGoalId);
+  // Deep Work has an explicit "No goal linked" choice, even for a single eligible goal.
+  const suggestedGoal = session?.deepWork ? (session.goalId ?? "") : resolution.preselectedGoalId;
+  const [chosenGoalId, setChosenGoalId] = useState<string>(suggestedGoal);
   const lastSessionIdRef = useRef<string | null>(session?.id ?? null);
 
   useEffect(() => {
     const sid = session?.id ?? null;
     if (sid !== lastSessionIdRef.current) {
       lastSessionIdRef.current = sid;
-      setChosenGoalId(resolution.preselectedGoalId);
+      setChosenGoalId(suggestedGoal);
       setLogError("");
-    } else if (!chosenGoalId && resolution.preselectedGoalId && !resolution.ambiguous) {
-      setChosenGoalId(resolution.preselectedGoalId);
     }
-  }, [session?.id, resolution.preselectedGoalId, resolution.ambiguous, chosenGoalId]);
+  }, [session?.id, suggestedGoal]);
 
   // Sync preferred duration when idle and prefs change externally
   useEffect(() => {
@@ -153,7 +153,7 @@ export function PomodoroCard({ context, inSheet = false, onDismissCard }: Pomodo
 
   const cardClass = inSheet ? "sp-focus-card sp-focus-in-sheet" : "sp-focus-card";
   const isCustomActive = customText.trim().length > 0;
-  const linkedGoal = goalsData.goals.find((g) => g.id === (session?.goalId ?? resolution.preselectedGoalId));
+  const linkedGoal = goalsData.goals.find((g) => g.id === (session?.goalId ?? suggestedGoal));
 
   // Running or Paused View
   if (session && (session.status === "running" || session.status === "paused")) {

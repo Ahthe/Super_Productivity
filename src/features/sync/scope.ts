@@ -94,6 +94,7 @@ const SCOPED_LOCAL_KEYS = [
   "sp:guest:started",
   "sp:guest:goals",
   "sp:guest:historical-activity",
+  "sp:category-colors",
   "sp:recovery-history",
   "sp:focus:session",
   "sp:focus:prefs",

@@ -191,6 +191,7 @@ export class FocusTimerController {
   private completionTimeout: ReturnType<typeof setTimeout> | null = null;
   private channel: BroadcastChannel | null = null;
   private attached = false;
+  private memoryOnly = false;
   private readonly playChimeFn: () => void;
 
   constructor(options?: {
@@ -199,6 +200,7 @@ export class FocusTimerController {
     tabId?: string;
     playChime?: () => void;
     attachWindow?: boolean;
+    deferInitialCheck?: boolean;
   }) {
     this.clock = options?.clock ?? (() => Date.now());
     this.tabId = options?.tabId ?? (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `tab-${Math.random().toString(36).slice(2)}`);
@@ -216,7 +218,8 @@ export class FocusTimerController {
     if (options?.attachWindow !== false && typeof window !== "undefined") {
       this.attach();
     }
-    this.reconcile(false);
+    if (options?.deferInitialCheck) queueMicrotask(() => this.reconcile(false));
+    else this.reconcile(false);
   }
 
   private attach(): void {
@@ -233,7 +236,8 @@ export class FocusTimerController {
         this.channel.onmessage = (event: MessageEvent<BroadcastPayload>) => {
           const payload = event.data;
           if (payload?.type !== "sync" || payload.sender === this.tabId) return;
-          this.applyIncoming(payload.session, payload.prefs);
+          // A delayed message may refer to an already dismissed or replaced session.
+          this.syncFromStorage();
         };
       } catch {
         this.channel = null;
@@ -257,11 +261,14 @@ export class FocusTimerController {
 
   private handleStorage = (event: StorageEvent): void => {
     if (event.key === this.storageKey || event.key === this.prefsKey) {
-      const nextSession = this.readSessionFromStorage();
-      const nextPrefs = this.readPrefsFromStorage();
-      this.applyIncoming(nextSession, nextPrefs);
+      this.syncFromStorage();
     }
   };
+
+  private syncFromStorage(): void {
+    if (this.memoryOnly || typeof localStorage === "undefined") return;
+    this.applyIncoming(this.readSessionFromStorage(), this.readPrefsFromStorage());
+  }
 
   private handleVisibility = (): void => {
     if (typeof document !== "undefined" && !document.hidden) {
@@ -299,7 +306,7 @@ export class FocusTimerController {
       const parsed = JSON.parse(raw);
       return isValidSession(parsed) ? parsed : null;
     } catch {
-      return null;
+      return this.snapshot?.session ?? null;
     }
   }
 
@@ -323,8 +330,9 @@ export class FocusTimerController {
       } else {
         localStorage.removeItem(this.storageKey);
       }
+      this.memoryOnly = false;
     } catch {
-      // Ignore storage quota errors; in-memory state still remains functional.
+      this.memoryOnly = true;
     }
   }
 
@@ -425,16 +433,23 @@ export class FocusTimerController {
 
   now = (): number => this.clock();
 
+  private commitPrefs(nextPrefs: FocusPrefs): void {
+    this.snapshot = { ...this.snapshot, prefs: nextPrefs };
+    this.writePrefsToStorage(nextPrefs);
+    this.broadcast();
+    this.notify();
+  }
+
   setPreferredDuration(minutes: number): boolean {
     if (!isValidDurationMinutes(minutes)) return false;
     const nextPrefs: FocusPrefs = { ...this.snapshot.prefs, lastDurationMinutes: minutes };
-    this.commit(this.snapshot.session, nextPrefs);
+    this.commitPrefs(nextPrefs);
     return true;
   }
 
   setChimeEnabled(enabled: boolean): void {
     const nextPrefs: FocusPrefs = { ...this.snapshot.prefs, chimeEnabled: enabled };
-    this.commit(this.snapshot.session, nextPrefs);
+    this.commitPrefs(nextPrefs);
   }
 
   /**
@@ -448,6 +463,7 @@ export class FocusTimerController {
     deepWork?: DeepWorkAppliedState,
   ): FocusSession | null {
     if (!isValidDurationMinutes(minutes)) return null;
+    this.syncFromStorage();
     const current = this.snapshot.session;
     if (current && (current.status === "running" || current.status === "paused")) {
       return current;
@@ -523,6 +539,7 @@ export class FocusTimerController {
     if (!current || (current.status !== "running" && current.status !== "paused")) return current;
     const now = this.clock();
     const elapsed = computeElapsedMs(current, now);
+    if (elapsed >= current.plannedMs) return this.completeNatural(current, now, true);
     const completed: FocusSession = {
       ...current,
       version: current.version + 1,
@@ -587,10 +604,7 @@ export class FocusTimerController {
    * (including after background throttling, tab sleep, or reload).
    */
   reconcile(allowSideEffects = true): FocusSession | null {
-    const stored = this.readSessionFromStorage();
-    if (stored && (!this.snapshot.session || stored.version > this.snapshot.session.version || stored.id !== this.snapshot.session.id)) {
-      this.snapshot = { ...this.snapshot, session: stored };
-    }
+    this.syncFromStorage();
     const current = this.snapshot.session;
     if (current?.status !== "running") {
       this.clearCompletionSchedule();
@@ -608,7 +622,7 @@ export class FocusTimerController {
   private completeNatural(current: FocusSession, now: number, allowSideEffects: boolean): FocusSession {
     // Re-read storage right before transitioning so two tabs finishing together
     // don't both fire completion side effects.
-    const latest = this.readSessionFromStorage();
+    const latest = this.memoryOnly ? null : this.readSessionFromStorage();
     if (latest && latest.id === current.id && latest.status === "completed") {
       this.snapshot = { ...this.snapshot, session: latest };
       this.clearCompletionSchedule();
@@ -677,7 +691,7 @@ let singleton: FocusTimerController | null = null;
 
 export function getFocusController(): FocusTimerController {
   if (!singleton) {
-    singleton = new FocusTimerController();
+    singleton = new FocusTimerController({ deferInitialCheck: true });
   }
   return singleton;
 }

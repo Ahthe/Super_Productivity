@@ -172,3 +172,46 @@
     font-size: 16px;
   }
 }
+
+.goals .category-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.goals .category-label h3 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.goals .category-label button,
+.goals .category-colors button {
+  min-width: 44px;
+  min-height: 44px;
+}
+.goals .category-label button span,
+.goals .category-colors button span {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+}
+.goals .category-colors {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  padding-block: 4px;
+}
+.goals .category-colors button span {
+  width: 26px;
+  height: 26px;
+  color: #0d1117;
+}
+.goals .category-colors button[aria-pressed="true"] span {
+  outline: 1px solid var(--sp-text);
+  outline-offset: 3px;
+}
+@media (max-width: 440px) {
+  .goals .category-colors {
+    grid-template-columns: repeat(4, 1fr);
+  }
+}

@@ -121,6 +121,7 @@ describe("Phase 8D — Deep Work presets & slash argument parsing", () => {
 
     const { session, audioWarning } = await beginDeepWorkSession({
       config: { durationMinutes: 90, ambience: "rain", enableFocusMode: true },
+      context: { goalId: "old-context" },
       scopeId: "dw-restore",
       focus,
       ambience,
@@ -129,6 +130,7 @@ describe("Phase 8D — Deep Work presets & slash argument parsing", () => {
 
     expect(audioWarning).toBeNull();
     expect(session?.plannedMinutes).toBe(90);
+    expect(session?.goalId).toBeUndefined();
     expect(store.get(focusModeAtom)).toBe("on");
     expect(ambience.getSnapshot().status).toBe("playing");
     expect(readDeepWorkConfig("dw-restore").durationMinutes).toBe(90);

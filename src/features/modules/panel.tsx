@@ -1,3 +1,4 @@
+import { categoryColorsAtom, palette, resolveCategoryColor } from "../goals/category-colors";
 import { CategoryGoals } from "../dashboard/category-goals";
 import { targetFor } from "../goals/targets";
 import { useState, useEffect, useMemo } from "react";
@@ -113,6 +114,7 @@ export default function Panel({
   update: (patch: Partial<Module> | null) => void;
 }) {
   const data = useAtomValue(goalsAtom);
+  const colors = useAtomValue(categoryColorsAtom);
   const activityDocs = useAtomValue(completedActivityDocsAtom);
   const historical = useAtomValue(historicalActivityAtom);
   const prompt = useSetAtom(promptAtom);
@@ -278,6 +280,14 @@ export default function Panel({
               ) : (
                 <div className="dashboard sp-inline" data-heat={item.kind === "heatmap"}>
                   <Ardeo
+                    coral={
+                      palette[
+                        resolveCategoryColor(
+                          category ?? data.categories.find((c) => c.id === goal?.categoryId),
+                          colors,
+                        )
+                      ]
+                    }
                     heatOnly={item.kind === "heatmap"}
                     scope={category?.name ?? label}
                     categoryPanel={category && !goal && item.kind === "dashboard" ? (

@@ -245,8 +245,10 @@ export class AmbienceController {
 
       if (this.ctx.state !== "running") {
         await this.ctx.resume();
+        if (reqId !== this.playRequestSeq || !this.ctx) return false;
       }
       if ((this.ctx.state as string) !== "running") {
+        this.stopCurrentSource(false);
         this.setState({
           status: "stopped",
           error: "Playback was blocked. Tap Play to start audio.",
@@ -257,6 +259,7 @@ export class AmbienceController {
       let buffer = this.bufferCache.get(targetSound);
       if (!buffer) {
         buffer = await this.loadBuffer(this.ctx, targetSound);
+        if (reqId !== this.playRequestSeq || !this.ctx) return false;
         this.bufferCache.set(targetSound, buffer);
       }
 
@@ -283,6 +286,7 @@ export class AmbienceController {
       return true;
     } catch {
       if (reqId === this.playRequestSeq) {
+        this.stopCurrentSource(false);
         this.setState({
           status: "stopped",
           error: "Could not start audio. Tap Play to try again.",

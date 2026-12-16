@@ -194,4 +194,19 @@ describe("Phase 8B — Ambient sounds controller", () => {
     expect(clampVolume(0.354)).toBe(0.35);
     expect(clampVolume(Number.NaN)).toBe(0.45);
   });
+
+  it("stops the previous loop when a replacement track fails", async () => {
+    const fake = createFakeAudioContext();
+    const ctrl = new AmbienceController({
+      createContext: () => fake.ctx,
+      loadBuffer: async (_, sound) => {
+        if (sound === "forest") throw new Error("load failed");
+        return {} as AudioBuffer;
+      },
+    });
+    await ctrl.play("rain");
+    expect(await ctrl.play("forest")).toBe(false);
+    expect(ctrl.getSnapshot().status).toBe("stopped");
+    expect(fake.sources[0].stop).toHaveBeenCalled();
+  });
 });

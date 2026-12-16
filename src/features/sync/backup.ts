@@ -5,6 +5,7 @@ import { openPages } from "../pages/repository";
 import { storage } from "../calendar/storage";
 import type { Block } from "../calendar/timeline";
 import { HISTORICAL_ACTIVITY_KEY, isValidHistoricalRecord } from "../goals/historical-activity";
+import { validCategoryColor } from "../goals/category-colors";
 import type { Goals } from "../goals/model";
 import { scope, scoped, copies } from "./scope";
 import { registry } from "../modules/registry";
@@ -163,6 +164,7 @@ export function validateBackup(raw: unknown): { goals: number; snapshots: number
 
   if (
     [...goals.goals, ...goals.categories].some((g) => typeof g.name !== "string" || typeof g.alias !== "string") ||
+    goals.categories.some((c) => c.color !== undefined && validCategoryColor(c.color) === undefined) ||
     goals.entries.some((e) => typeof e.date !== "string" || !Number.isFinite(e.amount)) ||
     (allPages as Document[]).some(
       (p) =>

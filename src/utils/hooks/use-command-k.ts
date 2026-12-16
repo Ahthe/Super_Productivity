@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useLayoutEffect, useCallback } from "react";
 import { isMac } from "../platform";
 
 export const useCommandK = (isModalOpen?: boolean) => {
@@ -14,7 +14,7 @@ export const useCommandK = (isModalOpen?: boolean) => {
     setIsCommandMenuOpen(false);
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "k" && (isMac() ? event.metaKey : event.ctrlKey)) {
         event.preventDefault();

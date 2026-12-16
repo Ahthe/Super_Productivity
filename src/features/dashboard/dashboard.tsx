@@ -1,3 +1,4 @@
+import { categoryColorsAtom, palette, resolveCategoryColor } from "../goals/category-colors";
 import { CategoryGoals } from "./category-goals";
 import { targetFor } from "../goals/targets";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -14,6 +15,7 @@ import ArdeoStreak from "../../components/ui/ardeo-streak";
 import "./dashboard.css";
 
 export default function Dashboard({ close }: { close: () => void }) {
+  const colors = useAtomValue(categoryColorsAtom);
   const root = useRef<HTMLDialogElement>(null);
   const [data, setData] = useAtom(goalsAtom);
   const docs = useAtomValue(completedActivityDocsAtom);
@@ -146,6 +148,15 @@ export default function Dashboard({ close }: { close: () => void }) {
           {tabs.map((t, i) => (
             <button type="button" key={t.id} aria-pressed={active.id === t.id} onClick={() => change(t.id)}>
               {i > 0 && i < 10 && <kbd>{i}</kbd>}
+              {t.id && (
+                <span
+                  aria-hidden="true"
+                  className="size-2 shrink-0 rounded-full"
+                  style={{
+                    backgroundColor: palette[resolveCategoryColor(data.categories.find((c) => c.id === t.id), colors)],
+                  }}
+                />
+              )}
               {t.name}
             </button>
           ))}
@@ -175,6 +186,7 @@ export default function Dashboard({ close }: { close: () => void }) {
           </div>
         )}
         <ArdeoStreak
+          coral={palette[resolveCategoryColor(data.categories.find((c) => c.id === active.id), colors)]}
           stats={stats}
           theme={isDarkMode ? "dark" : "light"}
           scope={active.id ? active.name : "All activity"}

@@ -16,6 +16,12 @@ import { LOCAL_STORAGE_KEYS } from "../../utils/constants";
 import { storage as openCalendarDB } from "../calendar/storage";
 import type { Block } from "../calendar/timeline";
 import type { CompletedTask } from "../editor/tasks/task-storage";
+import {
+  categoryColorsAtom,
+  reconcileRemoteCategoryColor,
+  validCategoryColor,
+  type CategoryColor,
+} from "../goals/category-colors";
 import { goalsAtom, type Category, type Entry, type Goal, type Goals } from "../goals/model";
 import { reconcile } from "../goals/tasks";
 import type { Snapshot } from "../snapshots/snapshot-storage";
@@ -1517,14 +1523,33 @@ export class SyncEngine {
       }
 
       // 2. Goals (categories, goals, entries)
+      const categoriesToImportColor: Category[] = [];
       if (data.goalCategories.length || data.goals.length || data.goalEntries.length) {
         const localGoals = store.get(goalsAtom);
+        const localColors = store.get(categoryColorsAtom);
+        const nextColors: Record<string, CategoryColor> = { ...localColors };
         const categoriesMap = new Map<string, Category>(localGoals.categories.map((c) => [c.id, c]));
         for (const raw of data.goalCategories) {
           const cat = stripRevision(raw) as unknown as Category;
           if (!pendingKeys.has(entityKeyOf("goal_category", cat.id))) {
-            categoriesMap.set(cat.id, cat);
+            const hasColorField = Object.hasOwn(raw, "color");
+            const rec = reconcileRemoteCategoryColor(
+              { color: raw.color, hasColorField },
+              localColors[cat.id],
+            );
+            const normalized: Category = rec.color
+              ? { id: cat.id, name: cat.name, alias: cat.alias, color: rec.color }
+              : { id: cat.id, name: cat.name, alias: cat.alias };
+            categoriesMap.set(cat.id, normalized);
+            if (normalized.color) nextColors[cat.id] = normalized.color;
+            else delete nextColors[cat.id];
+            if (rec.shouldImportLocal) {
+              categoriesToImportColor.push(normalized);
+            }
           }
+        }
+        if (JSON.stringify(nextColors) !== JSON.stringify(localColors)) {
+          store.set(categoryColorsAtom, nextColors);
         }
         const goalsMap = new Map<string, Goal>(localGoals.goals.map((g) => [g.id, g]));
         for (const raw of data.goals) {
@@ -1547,6 +1572,19 @@ export class SyncEngine {
         };
         this.previousGoals = merged;
         store.set(goalsAtom, merged);
+      }
+      // Import local-only category color choices to server ONLY when server has no color yet
+      if (categoriesToImportColor.length > 0) {
+        queueMicrotask(() => {
+          for (const cat of categoriesToImportColor) {
+            void this.handleLocalChange({
+              entityType: "goal_category",
+              entityId: cat.id,
+              action: "upsert",
+              payload: cat as unknown as Record<string, unknown>,
+            });
+          }
+        });
       }
 
       // 3. Documents & order (never overwrite dirty local documents!)
@@ -1895,7 +1933,12 @@ export class SyncEngine {
             break;
           }
           case "goal_category": {
-            const cat = stripRevision(payload) as unknown as Category;
+            const rawCat = stripRevision(payload) as unknown as Category;
+            const validColor = validCategoryColor(rawCat.color);
+            const cat: Category =
+              validColor && validColor !== "Jade"
+                ? { id: rawCat.id, name: rawCat.name, alias: rawCat.alias, color: validColor }
+                : { id: rawCat.id, name: rawCat.name, alias: rawCat.alias };
             const current = store.get(goalsAtom);
             const next: Goals = {
               ...current,
@@ -1905,6 +1948,13 @@ export class SyncEngine {
             };
             this.previousGoals = next;
             store.set(goalsAtom, next);
+            const curColors = store.get(categoryColorsAtom);
+            const nextColors = { ...curColors };
+            if (cat.color) nextColors[cat.id] = cat.color;
+            else delete nextColors[cat.id];
+            if (JSON.stringify(nextColors) !== JSON.stringify(curColors)) {
+              store.set(categoryColorsAtom, nextColors);
+            }
             break;
           }
           case "goal": {
@@ -1976,6 +2026,12 @@ export class SyncEngine {
           const next = { ...current, categories: current.categories.filter((c) => c.id !== entityId) };
           this.previousGoals = next;
           store.set(goalsAtom, next);
+          const curColors = store.get(categoryColorsAtom);
+          if (Object.hasOwn(curColors, entityId)) {
+            const nextColors = { ...curColors };
+            delete nextColors[entityId];
+            store.set(categoryColorsAtom, nextColors);
+          }
           break;
         }
         case "goal": {

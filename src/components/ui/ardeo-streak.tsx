@@ -126,6 +126,7 @@ export default function ArdeoStreak({
   manage,
   inspect,
   canLog,
+  coral = "#1fae86",
   heatOnly = false,
   categoryPanel,
 }: {
@@ -136,6 +137,7 @@ export default function ArdeoStreak({
   manage: () => void;
   inspect: (key: string) => void;
   canLog: boolean;
+  coral?: string;
   heatOnly?: boolean;
   categoryPanel?: React.ReactNode;
 }) {
@@ -199,8 +201,7 @@ export default function ArdeoStreak({
   const totalMin = cells.reduce((n, d) => n + d.value, 0);
   const active = cells.filter(hit).length;
   const count = (v: number) => (goal ? format(v) : fmt(v) + (v === 1 ? " day" : " days"));
-  const coral = "#1fae86",
-    navy = "#0e1f24";
+  const navy = "#0e1f24";
   /* a month label over the first column that starts in that month */
   const monthCols: { col: number; text: string }[] = [];
   for (let c = 0; !calendar && c < cols; c++) {

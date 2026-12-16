@@ -74,6 +74,8 @@ export function saveDeepWorkConfig(config: DeepWorkPresetConfig, scopeId?: strin
 
 let internalFocusModeMutation = false;
 let deepWorkLifecycleWired = false;
+// Audio belongs to the tab that started playback, unlike the shared timer.
+const audioOwners = new WeakMap<AmbienceController, string>();
 
 /**
  * Restores Focus Mode and stops ambience when a Deep Work session ends or cancels,
@@ -100,9 +102,13 @@ export function restoreDeepWorkEffects(
     }
   }
 
-  if (dw.startedAmbience && !dw.ambienceOverridden) {
-    ambience.stop({ internal: true });
-  }
+  stopOwnedAudio(session, ambience);
+}
+
+function stopOwnedAudio(session: FocusSession, ambience: AmbienceController) {
+  if (audioOwners.get(ambience) !== session.id) return;
+  audioOwners.delete(ambience);
+  if (!session.deepWork?.ambienceOverridden) ambience.stop({ internal: true });
 }
 
 export function ensureDeepWorkLifecycleHooks(deps?: {
@@ -130,7 +136,17 @@ export function ensureDeepWorkLifecycleHooks(deps?: {
     }
   });
 
+  let previous = focus.getSnapshot().session;
+  const unsubSession = focus.subscribe(() => {
+    const next = focus.getSnapshot().session;
+    if (previous && (next?.id !== previous.id || next.status === "completed")) {
+      stopOwnedAudio(previous, ambience);
+    }
+    previous = next;
+  });
+
   const unsubAmbience = ambience.onUserOverride(() => {
+    audioOwners.delete(ambience);
     const active = focus.getSnapshot().session;
     if (
       active &&
@@ -150,6 +166,8 @@ export function ensureDeepWorkLifecycleHooks(deps?: {
       restoreDeepWorkEffects(session, { store, ambience });
     },
     onBeforeStopForSignOut: () => {
+      const active = focus.getSnapshot().session;
+      if (active && active.status !== "completed") restoreDeepWorkEffects(active, { store, ambience });
       if (typeof localStorage !== "undefined") {
         try {
           localStorage.removeItem(configKey());
@@ -161,13 +179,14 @@ export function ensureDeepWorkLifecycleHooks(deps?: {
   });
 
   return () => {
+    unsubSession();
     unsubFocusMode();
     unsubAmbience();
     unsubLifecycle();
   };
 }
 
-function ensureSingletonHooks(): void {
+export function ensureSingletonHooks(): void {
   if (deepWorkLifecycleWired) return;
   deepWorkLifecycleWired = true;
   ensureDeepWorkLifecycleHooks();
@@ -204,7 +223,7 @@ export async function beginDeepWorkSession(options: {
   }
 
   // If a session is already running or paused, never reset or overwrite it.
-  const existing = focus.getSnapshot().session;
+  const existing = focus.reconcile();
   if (existing && (existing.status === "running" || existing.status === "paused")) {
     return { session: existing, audioWarning: null };
   }
@@ -223,18 +242,8 @@ export async function beginDeepWorkSession(options: {
     }
   }
 
-  let startedAmbience = false;
-  let audioWarning: string | null = null;
-  const ambienceAlreadyPlaying = ambience.getSnapshot().status === "playing";
-  if (config.ambience !== "off" && !ambienceAlreadyPlaying) {
-    const ok = await ambience.play(config.ambience, { internal: true });
-    if (ok) {
-      startedAmbience = true;
-    } else {
-      audioWarning = ambience.getSnapshot().error ?? "Could not start ambient audio. Timer is running silently.";
-    }
-  }
-
+  const audioStatus = ambience.getSnapshot().status;
+  const startedAmbience = config.ambience !== "off" && audioStatus !== "playing" && audioStatus !== "loading";
   const deepWorkState: DeepWorkAppliedState = {
     appliedFocusMode,
     priorFocusMode,
@@ -244,9 +253,19 @@ export async function beginDeepWorkSession(options: {
 
   const mergedContext: FocusSessionContext = {
     ...options.context,
-    ...(config.goalId ? { goalId: config.goalId } : {}),
+    goalId: config.goalId,
   };
 
   const session = focus.start(config.durationMinutes, mergedContext, deepWorkState);
-  return { session, audioWarning };
+  if (!session || !startedAmbience || config.ambience === "off") return { session, audioWarning: null };
+
+  // Claim the timer before awaiting audio so Cancel or sign-out can stop a pending load.
+  audioOwners.set(ambience, session.id);
+  const ok = await ambience.play(config.ambience, { internal: true });
+  let audioWarning: string | null = null;
+  if (!ok && audioOwners.get(ambience) === session.id) {
+    audioOwners.delete(ambience);
+    audioWarning = ambience.getSnapshot().error ?? "Could not start ambient audio. Timer is running silently.";
+  }
+  return { session: focus.getSnapshot().session, audioWarning };
 }

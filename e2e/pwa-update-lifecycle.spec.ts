@@ -167,10 +167,13 @@ test.describe("Phase 6.5.1D — Real two-build production PWA update lifecycle",
       await page1.keyboard.type(" — still typing safely");
       const page2 = await context.newPage();
       await page2.goto(baseUrl, { waitUntil: "networkidle" });
-      await page2.evaluate(async () => {
-        const reg = await navigator.serviceWorker.getRegistration();
-        reg?.waiting?.postMessage({ type: "SKIP_WAITING" });
-      });
+      const update = page2.getByRole("button", { name: "Update", exact: true });
+      await expect(update).toHaveCount(1);
+      await Promise.all([page2.waitForEvent("load"), update.click()]);
+      await expect(page2.locator('meta[name="sp-build-rev"]')).toHaveAttribute("content", "v2");
+      await page2.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+      await expect.poll(() => page2.evaluate(async () => Boolean((await navigator.serviceWorker.getRegistration())?.waiting))).toBe(false);
+      await expect(update).toHaveCount(0);
 
       // Wait for controllerchange to propagate to page1
       await page1.waitForTimeout(400);

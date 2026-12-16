@@ -8,6 +8,7 @@ import { EditorPage } from "./page/editor-page";
 import { LandingPage } from "./page/landing-page";
 import { ToastContainer } from "./utils/components/toast";
 import { scope, guest, switchWorkspace } from "./features/sync/scope";
+import { ensureSingletonHooks } from "./features/focus/deepwork";
 import { loadWorkspace } from "./utils/atoms/multi-document";
 
 const root = document.getElementById("root");
@@ -17,6 +18,7 @@ if (!root) {
 
 const app = ReactDOM.createRoot(root);
 loadWorkspace()
+  .then(ensureSingletonHooks)
   .then(() =>
     app.render(
       <React.StrictMode>

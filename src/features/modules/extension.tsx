@@ -1,5 +1,5 @@
 import { Prec, StateEffect, StateField, Transaction, type EditorState } from "@codemirror/state";
-import { Decoration, EditorView, WidgetType, keymap, showTooltip, tooltips, type TooltipView } from "@codemirror/view";
+import { Decoration, EditorView, WidgetType, keymap, showTooltip, tooltips, type Tooltip, type TooltipView } from "@codemirror/view";
 import { invertedEffects, isolateHistory, undo } from "@codemirror/commands";
 import { getDefaultStore } from "jotai";
 import { createRoot } from "react-dom/client";
@@ -115,9 +115,7 @@ const safeTooltipConfig = tooltips({
   },
 });
 
-const tooltip = showTooltip.compute([menu], (state) => {
-  const hit = state.field(menu);
-  if (!hit) return null;
+function createSlashTooltip(hit: NonNullable<Menu>): Tooltip {
   return {
     pos: hit.from,
     clip: false,
@@ -165,10 +163,22 @@ const tooltip = showTooltip.compute([menu], (state) => {
       });
 
       const onViewportChange = () => view.requestMeasure();
+      let revealSelection = true;
+      const revealActiveOption = () => {
+        if (!revealSelection) return;
+        const active = dom.querySelector<HTMLElement>('[aria-selected="true"]');
+        if (!active || !dom.clientHeight) return;
+        revealSelection = false;
+        const mr = dom.getBoundingClientRect();
+        const ar = active.getBoundingClientRect();
+        const pad = 5;
+        if (ar.top < mr.top + pad) dom.scrollTop += ar.top - (mr.top + pad);
+        else if (ar.bottom > mr.bottom - pad) dom.scrollTop += ar.bottom - (mr.bottom - pad);
+      };
 
       return {
         dom,
-        resize: false,
+        resize: true,
         mount() {
           window.visualViewport?.addEventListener("resize", onViewportChange);
           window.visualViewport?.addEventListener("scroll", onViewportChange);
@@ -180,6 +190,7 @@ const tooltip = showTooltip.compute([menu], (state) => {
           window.removeEventListener("orientationchange", onViewportChange);
         },
         positioned(space) {
+          revealActiveOption();
           const rect = dom.getBoundingClientRect();
           const minTop = space.top;
           const maxTop = Math.max(minTop, space.bottom - rect.height);
@@ -198,13 +209,38 @@ const tooltip = showTooltip.compute([menu], (state) => {
           const next = update.state.field(menu);
           if (!next) return;
           const buttons = dom.querySelectorAll<HTMLButtonElement>('button[role="option"]');
+          revealSelection = true;
           buttons.forEach((btn, i) => {
             btn.setAttribute("aria-selected", String(next.index === i));
           });
+          revealActiveOption();
         },
       };
     },
   };
+}
+
+const tooltip = StateField.define<Tooltip | null>({
+  create: () => null,
+  update(prev, tr) {
+    const hit = tr.state.field(menu);
+    if (!hit) return null;
+    const prevHit = tr.startState.field(menu);
+    if (
+      prev &&
+      prevHit &&
+      prevHit.from === hit.from &&
+      prevHit.argMinutes === hit.argMinutes &&
+      prevHit.categoryId === hit.categoryId &&
+      prevHit.goalId === hit.goalId &&
+      prevHit.kinds.length === hit.kinds.length &&
+      prevHit.kinds.every((k, i) => k === hit.kinds[i])
+    ) {
+      return prev;
+    }
+    return createSlashTooltip(hit);
+  },
+  provide: (field) => showTooltip.from(field),
 });
 
 const bindings = Prec.highest(

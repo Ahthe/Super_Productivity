@@ -127,3 +127,31 @@ test("Gym keeps category history for one or six goals and filters the log choose
   await expect(sheet).not.toContainText("Books");
   expect(await dash.evaluate(e => e.scrollWidth <= e.clientWidth)).toBe(true);
 });
+
+test("mobile category colors persist independently and leave Overview jade", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 710 });
+  const open = async () => {
+    await page.goto("/");
+    await page.getByRole("button", { name: "System", exact: true }).click();
+    await page.locator(".cosmos-menu-panel").getByText("Dashboard").click();
+  };
+  await open();
+  const dash = page.locator(".dashboard");
+  const card = dash.locator(".as-root");
+  const goals = page.getByRole("dialog", { name: "Goals", exact: true });
+  await dash.getByRole("button", { name: "Goals", exact: true }).click();
+  await goals.getByRole("button", { name: "New category" }).click();
+  await page.getByPlaceholder("Gym", { exact: true }).fill("Gym");
+  await page.getByRole("button", { name: "Ocean", exact: true }).click();
+  await page.getByRole("button", { name: "Save category" }).click();
+  await goals.getByRole("button", { name: /Change color for Gym, Ocean/ }).click();
+  await goals.getByRole("button", { name: "Iris", exact: true }).click();
+  expect(await goals.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await goals.getByRole("button", { name: "Close", exact: true }).click();
+  await dash.getByRole("navigation").getByText("Gym").click();
+  await expect(card).toHaveCSS("--as-coral", "#9780ec");
+  await open();
+  await expect(card).toHaveCSS("--as-coral", "#1fae86");
+  await dash.getByRole("navigation").getByText("Gym").click();
+  await expect(card).toHaveCSS("--as-coral", "#9780ec");
+});

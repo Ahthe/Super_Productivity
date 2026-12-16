@@ -278,4 +278,28 @@ describe("Phase 8A — Pomodoro timer engine", () => {
     guestCtrl.destroy();
     acctCtrl.destroy();
   });
+
+  it("does not revive a cancelled session when a sleeping tab resumes or changes preferences", () => {
+    let now = 100000;
+    const options = { clock: () => now, scopeId: "sleep", attachWindow: false };
+    const owner = new FocusTimerController(options);
+    owner.start(1);
+    const sleeper = new FocusTimerController(options);
+    owner.cancel();
+    sleeper.setChimeEnabled(true);
+    now += 120000;
+    expect(sleeper.reconcile()).toBeNull();
+    expect(owner.reconcile()).toBeNull();
+    owner.destroy();
+    sleeper.destroy();
+  });
+
+  it("credits an overdue finish to the scheduled end before midnight", () => {
+    let now = new Date(2026, 11, 15, 23, 58).getTime();
+    const ctrl = new FocusTimerController({ clock: () => now, scopeId: "late", attachWindow: false });
+    ctrl.start(1);
+    now += 180000;
+    expect(ctrl.finishEarly()?.completedDateKey).toBe("2026-12-15");
+    ctrl.destroy();
+  });
 });

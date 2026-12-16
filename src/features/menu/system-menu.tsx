@@ -145,6 +145,25 @@ const ValueLabel = ({ children }: { children: ReactNode }) => (
   </span>
 );
 
+/**
+ * Isolated stats subscriber mounted ONLY when "Activity & history" is open,
+ * preventing Intl.Segmenter word-counting and SystemMenu re-renders on every keystroke.
+ */
+const DocumentStatsRows = () => {
+  const { charCount } = useCharCount();
+  const { wordCount } = useWordCount();
+  return (
+    <>
+      <StaticMenuRow label="Characters">
+        <ValueLabel>{charCount > 0 ? charCount.toLocaleString() : 0}</ValueLabel>
+      </StaticMenuRow>
+      <StaticMenuRow label="Words">
+        <ValueLabel>{wordCount > 0 ? wordCount.toLocaleString() : 0}</ValueLabel>
+      </StaticMenuRow>
+    </>
+  );
+};
+
 const MenuRowContent = ({ label, children, icon }: Omit<MenuRowProps, "onClick" | "pressed">) => (
   <>
     <span className="min-w-0 truncate font-[450]">{label}</span>
@@ -502,8 +521,6 @@ export const SystemMenu = ({
   const { editorWidth, setNormalWidth, setWideWidth } = useEditorWidth();
   const { cursorColor, setCursorColor } = useCursorColor();
   const { cursorMotion, setCursorMotion } = useCursorMotion();
-  const { charCount } = useCharCount();
-  const { wordCount } = useWordCount();
   const { todayCompletedTasks } = useTodayCompletedTasks(menuOpen);
   const { snapshotCount } = useSnapshotCount(menuOpen);
   const { taskAutoFlushMode, setTaskAutoFlushMode } = useTaskAutoFlush();
@@ -774,12 +791,7 @@ export const SystemMenu = ({
                     <CaretRightIcon size={14} className="shrink-0 text-[var(--sp-text-muted)]" />
                   </ActionMenuRow>
                 )}
-                <StaticMenuRow label="Characters">
-                  <ValueLabel>{charCount > 0 ? charCount.toLocaleString() : 0}</ValueLabel>
-                </StaticMenuRow>
-                <StaticMenuRow label="Words">
-                  <ValueLabel>{wordCount > 0 ? wordCount.toLocaleString() : 0}</ValueLabel>
-                </StaticMenuRow>
+                <DocumentStatsRows />
                 <ActionMenuRow
                   label="Closed today"
                   onClick={() => openTaskSnapshotModal(0)}

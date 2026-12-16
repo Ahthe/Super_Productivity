@@ -239,6 +239,10 @@ test.describe("Phase 8 — Focus & Ambience E2E", () => {
     expect(optionTexts.join(" ")).not.toContain("Old Study");
     expect(optionTexts.join(" ")).not.toContain("Finish Book");
 
+    await select.selectOption("");
+    await expect(dialog.getByRole("button", { name: "Log 15 min" })).toBeDisabled();
+    await select.selectOption({ label: "Deep Study (minutes)" });
+
     // Log 15 min while offline
     await dialog.getByRole("button", { name: "Log 15 min" }).click();
     await expect(dialog.getByTestId("focus-logged-status")).toContainText("Logged 15 min to Deep Study");
@@ -387,4 +391,44 @@ test.describe("Phase 8 — Focus & Ambience E2E", () => {
     await context.close();
     guard.assertClean("Two-tab focus sync");
   });
+});
+
+test("deep work restores the original focus mode after reloading and discarding", async ({ page }) => {
+  await openFreshApp(page);
+  await insertSlashCommand(page, "/deepwork 90");
+  await page.getByRole("button", { name: "Begin 90m" }).click();
+  await expect(page.locator('[data-focus-state="running"]')).toBeVisible();
+  await page.reload();
+  await page.getByRole("button", { name: "System", exact: true }).click();
+  await page.getByRole("button", { name: /^Focus/ }).click();
+  const dialog = page.locator("dialog[open]");
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await dialog.getByRole("button", { name: "Discard", exact: true }).click();
+  expect(await page.evaluate(() => localStorage.getItem("ephe:focus-mode"))).toBe('"off"');
+});
+
+test("slash menu fits all desktop options and reveals keyboard selection in short windows", async ({ page }) => {
+  await page.setViewportSize({ width: 1408, height: 904 });
+  await openFreshApp(page);
+  await page.locator(".cm-content").click();
+  await page.keyboard.type("/");
+  const menu = page.locator(".sp-commands");
+  await expect(menu.getByRole("option")).toHaveCount(8);
+  await expect.poll(() => menu.evaluate(el => el.scrollHeight - el.clientHeight)).toBe(0);
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 390, height: 410 });
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type("/");
+  await page.keyboard.press("ArrowUp");
+  const selected = menu.locator('[aria-selected="true"]');
+  await expect(selected).toContainText("Deep Work");
+  await expect(selected).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("ArrowDown");
+  await expect(selected).toContainText("Heatmap");
+  await expect(selected).toBeInViewport({ ratio: 1 });
+  for (let i = 0; i < 7; i++) await page.keyboard.press("ArrowDown");
+  await expect(selected).toContainText("Deep Work");
+  await expect(selected).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("Enter");
+  await expect(page.locator('[data-deepwork-state="setup"]')).toBeVisible();
 });

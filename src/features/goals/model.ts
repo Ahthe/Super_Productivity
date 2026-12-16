@@ -4,6 +4,7 @@ import { atomWithStorage } from "jotai/utils";
 import { dateKey } from "../pages/navigation";
 import type { Document } from "../../utils/atoms/multi-document";
 import { activity } from "../dashboard/activity";
+import type { CategoryColor } from "./category-colors";
 import type { DurableCompletionRecord } from "./historical-activity";
 
 export type Method = "Completion" | "Quantity" | "Duration" | "Consistency";
@@ -18,7 +19,7 @@ export type TargetVersion = {
   /** Optional inclusive end period key: Monday `YYYY-MM-DD` for weekly, `YYYY-MM-01` for monthly. Undefined means recurring. */
   to?: string;
 };
-export type Category = { id: string; name: string; alias: string };
+export type Category = { id: string; name: string; alias: string; color?: CategoryColor };
 export type Goal = Category & {
   categoryId: string;
   method: Method;

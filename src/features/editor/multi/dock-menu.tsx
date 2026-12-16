@@ -1,6 +1,6 @@
 import { useAtom } from "jotai";
 import { activeDocumentIndexAtom, documentsAtom } from "../../../utils/atoms/multi-document";
-import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 import { m } from "motion/react";
 import { PlusIcon, PushPinIcon } from "@phosphor-icons/react";
 import { dockIndices, humanPreview, pageTitle } from "../../pages/navigation";
@@ -113,7 +113,7 @@ type DocumentDockProps = {
   onNew: () => void;
 };
 
-export const DocumentDock = ({ onNavigate, onNew }: DocumentDockProps) => {
+export const DocumentDock = memo(({ onNavigate, onNew }: DocumentDockProps) => {
   const dockRef = useRef<HTMLDivElement | null>(null);
   const [activeIndex] = useAtom(activeDocumentIndexAtom);
   const [documents, setDocuments] = useAtom(documentsAtom);
@@ -232,7 +232,7 @@ export const DocumentDock = ({ onNavigate, onNew }: DocumentDockProps) => {
                 : index === insertionIndex - 1
                   ? -insertionGap
                   : 0;
-          const previewText = humanPreview(doc.content, 5, 110);
+          const previewText = dockActive ? humanPreview(doc.content, 5, 110) : "";
 
           return (
             <m.div
@@ -327,4 +327,4 @@ export const DocumentDock = ({ onNavigate, onNew }: DocumentDockProps) => {
       </nav>
     </div>
   );
-};
+});

@@ -1,11 +1,13 @@
 import { useAtomValue } from "jotai";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { saveStatusAtom } from "../../utils/atoms/multi-document";
 import { scheduledBlocks } from "../calendar/schedule";
 import { authStateAtom, signOutAccount } from "./auth";
 import { openAuthDialog } from "./auth-dialog";
 import type { preview } from "./backup";
 import { getSyncEngine, syncStateAtom, type SyncEngineState } from "./engine";
+import { isAccountResetFeatureEnabled } from "./reset";
 import {
   importWorkspaceToAccount,
   inspectWorkspaceSummary,
@@ -22,6 +24,10 @@ import {
   userScope,
 } from "./scope";
 import "./sync.css";
+
+const ResetAccountDialog = lazy(() =>
+  import("./reset-dialog").then((m) => ({ default: m.ResetAccountDialog })),
+);
 
 function count(value: number, unit: string) {
   return `${value} ${unit}${value === 1 ? "" : "s"}`;
@@ -109,6 +115,7 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState("");
   const [confirmSignOut, setConfirmSignOut] = useState(false);
+  const [resetDialogOpen, setResetDialogOpen] = useState(false);
 
   const [migrationPreview, setMigrationPreview] = useState<WorkspacePreviewSummary | null>(null);
   const [migrationBusy, setMigrationBusy] = useState(false);
@@ -391,6 +398,19 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
                     )}
                   </div>
                 </details>
+                {isAccountResetFeatureEnabled() && auth.user && (
+                  <>
+                    <div className="sp-sync-divider" />
+                    <button
+                      type="button"
+                      className="sp-reset-trigger"
+                      disabled={authBusy}
+                      onClick={() => setResetDialogOpen(true)}
+                    >
+                      Reset account data…
+                    </button>
+                  </>
+                )}
               </>
             ) : (
               <>
@@ -563,6 +583,19 @@ export function Account({ onCloseMenu }: { onCloseMenu?: () => void }) {
           {error}
         </p>
       )}
+      {resetDialogOpen &&
+        isAccountResetFeatureEnabled() &&
+        auth.user &&
+        createPortal(
+          <Suspense fallback={null}>
+            <ResetAccountDialog
+              userId={auth.user.id}
+              email={auth.user.email ?? auth.user.id}
+              close={() => setResetDialogOpen(false)}
+            />
+          </Suspense>,
+          document.body,
+        )}
     </div>
   );
 }

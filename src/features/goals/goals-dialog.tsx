@@ -14,6 +14,13 @@ import {
   upcomingTargetFor,
 } from "./targets";
 import { reconcile } from "./tasks";
+import {
+  categoryColorsAtom,
+  ColorChoices,
+  palette,
+  resolveCategoryColor,
+  type CategoryColor,
+} from "./category-colors";
 import "./goals.css";
 
 export function Sheet({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
@@ -135,6 +142,9 @@ export function GoalsDialog({
   const today = dateKey(new Date());
 
   const [period, select] = useState<TargetPeriod>("weekly");
+  const [colors, setColors] = useAtom(categoryColorsAtom);
+  const [colorEditor, setColorEditor] = useState("");
+  const [newColor, setNewColor] = useState<CategoryColor>("Jade");
   const [creatingCategory, setCreatingCategory] = useState(false);
   const [catName, setCatName] = useState("");
   const [catAlias, setCatAlias] = useState("");
@@ -189,6 +199,7 @@ export function GoalsDialog({
   const beginCategory = () => {
     report("");
     edit(undefined);
+    setNewColor("Jade");
     setCatName("");
     setCatAlias("");
     setCreatingCategory(true);
@@ -207,8 +218,14 @@ export function GoalsDialog({
     }
     const taken = [...data.categories, ...data.goals].map((c) => c.alias);
     if (taken.includes(alias)) return report("Use a unique shortcut for each category and goal.");
-    const nextCat = { id: crypto.randomUUID(), name: label, alias };
+    const nextCat = {
+      id: crypto.randomUUID(),
+      name: label,
+      alias,
+      ...(newColor !== "Jade" ? { color: newColor } : {}),
+    };
     set({ ...data, categories: [...data.categories, nextCat] });
+    if (newColor !== "Jade") setColors((prev) => ({ ...prev, [nextCat.id]: newColor }));
     reconcileTaggedDocs();
     setCreatingCategory(false);
     report("");
@@ -340,6 +357,7 @@ export function GoalsDialog({
               onChange={(e) => setCatAlias(aliasOf(e.target.value))}
             />
           </label>
+          <ColorChoices value={newColor} choose={setNewColor} />
           {error && <p role="alert">{error}</p>}
           <div className="sp-actions">
             <button type="button" onClick={() => setCreatingCategory(false)}>
@@ -557,9 +575,34 @@ export function GoalsDialog({
               if (!goals.length && archived) return null;
               return (
                 <section key={c.id}>
-                  <h3>
-                    {c.name} · #{c.alias}
-                  </h3>
+                  <div className="category-label">
+                    <h3>{c.name} · #{c.alias}</h3>
+                    <button type="button" aria-label={`Change color for ${c.name}, ${resolveCategoryColor(c, colors)}`}
+                      title="Change category color" aria-expanded={colorEditor === c.id}
+                      onClick={() => setColorEditor(colorEditor === c.id ? "" : c.id)}>
+                      <span style={{ backgroundColor: palette[resolveCategoryColor(c, colors)] }} />
+                    </button>
+                  </div>
+                  {colorEditor === c.id && (
+                    <ColorChoices value={resolveCategoryColor(c, colors)} choose={(name) => {
+                      setColors((prev) => {
+                        const next = { ...prev };
+                        if (name === "Jade") delete next[c.id];
+                        else next[c.id] = name;
+                        return next;
+                      });
+                      set({
+                        ...data,
+                        categories: data.categories.map((cat) =>
+                          cat.id === c.id
+                            ? name === "Jade"
+                              ? { id: cat.id, name: cat.name, alias: cat.alias }
+                              : { ...cat, color: name }
+                            : cat,
+                        ),
+                      });
+                    }} />
+                  )}
                   {goals.length === 0 && (
                     <div className="sp-row goal-empty-cat">
                       <small>No goals yet</small>
