@@ -117,12 +117,17 @@ export function createSupabaseWebPushBackend(): WebPushClientBackend {
       try {
         const reg = await navigator.serviceWorker.getRegistration();
         const sub = await reg?.pushManager.getSubscription();
+        const client = getSupabaseClient();
+        const registered = sub && client && permission === "granted"
+          ? await client.from("push_subscriptions").select("show_title_on_lockscreen")
+              .eq("endpoint", sub.endpoint).eq("active", true).maybeSingle()
+          : null;
         return {
           capability,
           permission,
-          enabledOnThisDevice: Boolean(sub && permission === "granted"),
+          enabledOnThisDevice: Boolean(registered?.data),
           endpoint: sub?.endpoint ?? null,
-          showTitleOnLockScreen: false,
+          showTitleOnLockScreen: Boolean(registered?.data?.show_title_on_lockscreen),
         };
       } catch {
         return {

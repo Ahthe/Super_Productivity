@@ -36,41 +36,8 @@ function base64Url(bytes: Uint8Array): string {
   return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
-function fromBase64(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-function toBase64(bytes: Uint8Array): string {
-  let s = "";
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s);
-}
-
-export async function encryptSecret(plaintext: string, base64Key: string): Promise<{ ciphertext: string; iv: string }> {
-  const keyBytes = fromBase64(base64Key);
-  if (keyBytes.length !== 32) {
-    throw new Error("GCAL_TOKEN_ENCRYPTION_KEY must be a 32-byte base64 key");
-  }
-  const key = await crypto.subtle.importKey("raw", keyBytes, { name: "AES-GCM" }, false, ["encrypt"]);
-  const iv = new Uint8Array(12);
-  crypto.getRandomValues(iv);
-  const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(plaintext));
-  return { ciphertext: toBase64(new Uint8Array(encrypted)), iv: toBase64(iv) };
-}
-
-export async function decryptSecret(ciphertextB64: string, ivB64: string, base64Key: string): Promise<string> {
-  const keyBytes = fromBase64(base64Key);
-  const key = await crypto.subtle.importKey("raw", keyBytes, { name: "AES-GCM" }, false, ["decrypt"]);
-  const decrypted = await crypto.subtle.decrypt(
-    { name: "AES-GCM", iv: fromBase64(ivB64) },
-    key,
-    fromBase64(ciphertextB64),
-  );
-  return new TextDecoder().decode(decrypted);
-}
+import { encryptSecret, decryptSecret } from "../_shared/google-crypto.ts";
+export { encryptSecret, decryptSecret } from "../_shared/google-crypto.ts";
 
 function isAllowedCallback(callbackUrl: string, allowlistRaw: string): boolean {
   const allowlist = allowlistRaw
@@ -118,7 +85,7 @@ export async function handleGoogleCalendarOAuth(
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     "Cache-Control": "no-store",
-    "Access-Control-Allow-Headers": "authorization, content-type, apikey",
+    "Access-Control-Allow-Headers": "authorization, content-type, apikey, x-client-info",
     "Access-Control-Allow-Methods": "POST, OPTIONS",
   };
   const origin = req.headers.get("origin") ?? "";
@@ -220,8 +187,13 @@ export async function handleGoogleCalendarOAuth(
     // Load & verify single-use state bound to this exact authenticated owner
     const stateRes = await fetchImpl(
       `${env.SUPABASE_URL}/rest/v1/google_calendar_oauth_states?state_token=eq.${encodeURIComponent(state)}&owner_id=eq.${encodeURIComponent(user.id)}&used_at=is.null`,
-      { headers: serviceHeaders },
+      {
+        method: "PATCH",
+        headers: { ...serviceHeaders, Prefer: "return=representation" },
+        body: JSON.stringify({ used_at: new Date().toISOString() }),
+      },
     );
+    if (!stateRes.ok) return new Response("State check failed", { status: 503, headers });
     const rows = (await stateRes.json()) as Array<{
       code_verifier: string;
       redirect_uri: string;
@@ -237,15 +209,6 @@ export async function handleGoogleCalendarOAuth(
       });
     }
 
-    // Consume state immediately (single-use)
-    await fetchImpl(
-      `${env.SUPABASE_URL}/rest/v1/google_calendar_oauth_states?state_token=eq.${encodeURIComponent(state)}`,
-      {
-        method: "PATCH",
-        headers: serviceHeaders,
-        body: JSON.stringify({ used_at: new Date().toISOString() }),
-      },
-    );
 
     // Exchange authorization code with PKCE verifier on the server
     const tokenRes = await fetchImpl(GOOGLE_TOKEN_ENDPOINT, {
@@ -276,33 +239,51 @@ export async function handleGoogleCalendarOAuth(
       });
     }
 
-    // Create dedicated secondary "Super Productivity" calendar (never touch user's primary calendar!)
-    const calRes = await fetchImpl(`${GOOGLE_CALENDAR_API}/calendars`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${tokens.access_token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        summary: "Super Productivity",
-        description:
-          "One-way mirror of scheduled time blocks from Super Productivity. Edits made in Google Calendar do not flow back.",
-      }),
-    });
-    if (!calRes.ok) {
-      return new Response(JSON.stringify({ error: "Could not create dedicated Super Productivity calendar" }), {
-        status: 502,
-        headers,
+    // Reuse the dedicated calendar after revocation or a normal disconnect.
+    const prior = await fetchImpl(
+      `${env.SUPABASE_URL}/rest/v1/google_calendar_connections?owner_id=eq.${encodeURIComponent(user.id)}&select=google_calendar_id`,
+      { headers: serviceHeaders },
+    );
+    if (!prior.ok) return new Response("Cannot verify existing calendar", { status: 503, headers });
+    const priorId = (await prior.json())[0]?.google_calendar_id;
+    let createdCal: { id: string; summary: string } | undefined;
+    if (priorId && priorId !== "primary") {
+      const existing = await fetchImpl(`${GOOGLE_CALENDAR_API}/calendars/${encodeURIComponent(priorId)}`, {
+        headers: { Authorization: `Bearer ${tokens.access_token}` },
       });
+      if (existing.ok) createdCal = await existing.json();
+      else if (existing.status !== 404 && existing.status !== 410) {
+        return new Response("Cannot verify access to the existing calendar", { status: 502, headers });
+      }
     }
-    const createdCal = (await calRes.json()) as { id: string; summary: string };
+    if (!createdCal) {
+      const calRes = await fetchImpl(`${GOOGLE_CALENDAR_API}/calendars`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${tokens.access_token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          summary: "Super Productivity",
+          description:
+            "One-way mirror of scheduled time blocks from Super Productivity. Edits made in Google Calendar do not flow back.",
+        }),
+      });
+      if (!calRes.ok) {
+        return new Response(JSON.stringify({ error: "Could not create dedicated Super Productivity calendar" }), {
+          status: 502,
+          headers,
+        });
+      }
+      createdCal = (await calRes.json()) as { id: string; summary: string };
+    }
 
     // Encrypt refresh token with server-only AES-256-GCM key before persisting
     const encRefresh = await encryptSecret(tokens.refresh_token, env.GCAL_TOKEN_ENCRYPTION_KEY);
     const encAccess = await encryptSecret(tokens.access_token, env.GCAL_TOKEN_ENCRYPTION_KEY);
     const expiresAt = new Date(Date.now() + (tokens.expires_in ?? 3600) * 1000).toISOString();
 
-    await fetchImpl(`${env.SUPABASE_URL}/rest/v1/google_calendar_credentials`, {
+    const savedCredentials = await fetchImpl(`${env.SUPABASE_URL}/rest/v1/google_calendar_credentials`, {
       method: "POST",
       headers: { ...serviceHeaders, Prefer: "resolution=merge-duplicates" },
       body: JSON.stringify({
@@ -317,7 +298,8 @@ export async function handleGoogleCalendarOAuth(
       }),
     });
 
-    await fetchImpl(`${env.SUPABASE_URL}/rest/v1/google_calendar_connections`, {
+    if (!savedCredentials.ok) return new Response("Could not save credentials", { status: 503, headers });
+    const savedConnection = await fetchImpl(`${env.SUPABASE_URL}/rest/v1/google_calendar_connections`, {
       method: "POST",
       headers: { ...serviceHeaders, Prefer: "resolution=merge-duplicates" },
       body: JSON.stringify({
@@ -332,6 +314,7 @@ export async function handleGoogleCalendarOAuth(
       }),
     });
 
+    if (!savedConnection.ok) return new Response("Could not save connection", { status: 503, headers });
     return new Response(
       JSON.stringify({
         status: "connected",
@@ -358,7 +341,7 @@ export async function handleGoogleCalendarOAuth(
           creds[0].encryption_iv,
           env.GCAL_TOKEN_ENCRYPTION_KEY,
         );
-        await fetchImpl(`${GOOGLE_REVOKE_ENDPOINT}?token=${encodeURIComponent(refreshToken)}`, { method: "POST" });
+        await fetchImpl(GOOGLE_REVOKE_ENDPOINT, { method: "POST", body: new URLSearchParams({ token: refreshToken }) });
       } catch {
         // Best-effort Google revocation; always purge server credentials locally
       }

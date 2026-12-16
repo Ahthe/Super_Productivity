@@ -27,6 +27,9 @@ ALTER TABLE public.goal_categories
   );
 
 -- Validates optional category color while preserving explicit 'Jade' distinct from NULL (legacy unset).
+ALTER TABLE public.calendar_blocks ADD COLUMN IF NOT EXISTS reminder_minutes integer
+  CHECK (reminder_minutes IN (-1,0,5,10,15,30));
+
 CREATE OR REPLACE FUNCTION public.sp_validate_category_color(p_raw jsonb)
 RETURNS text
 LANGUAGE plpgsql
@@ -821,7 +824,7 @@ BEGIN
         PERFORM public.sp_record_change(v_owner, v_entity_type, v_entity_id, 'delete', v_new_rev, jsonb_build_object('id', v_entity_id), v_op_id, p_device_id);
       ELSE
         INSERT INTO public.calendar_blocks (
-          owner_id, id, task_id, title, date_key, start_minute, end_minute, start_at_ms, end_at_ms, timezone, revision, deleted_at
+          owner_id, id, task_id, title, date_key, start_minute, end_minute, start_at_ms, end_at_ms, timezone, reminder_minutes, revision, deleted_at
         ) VALUES (
           v_owner,
           v_entity_id,
@@ -833,6 +836,7 @@ BEGIN
           CASE WHEN v_payload ? 'startAt' AND jsonb_typeof(v_payload->'startAt') = 'number' THEN (v_payload->>'startAt')::bigint ELSE NULL END,
           CASE WHEN v_payload ? 'endAt' AND jsonb_typeof(v_payload->'endAt') = 'number' THEN (v_payload->>'endAt')::bigint ELSE NULL END,
           NULLIF(v_payload->>'zone', ''),
+          CASE WHEN v_payload ? 'reminderMinutes' THEN COALESCE((v_payload->>'reminderMinutes')::integer,-1) END,
           v_new_rev,
           NULL
         )
@@ -845,6 +849,7 @@ BEGIN
           start_at_ms = EXCLUDED.start_at_ms,
           end_at_ms = EXCLUDED.end_at_ms,
           timezone = EXCLUDED.timezone,
+          reminder_minutes = EXCLUDED.reminder_minutes,
           revision = v_new_rev,
           deleted_at = NULL;
         PERFORM public.sp_record_change(v_owner, v_entity_type, v_entity_id, 'upsert', v_new_rev, v_payload, v_op_id, p_device_id);
@@ -1152,7 +1157,8 @@ BEGIN
         'id', id, 'taskId', task_id, 'title', title, 'date', to_char(date_key, 'YYYY-MM-DD'),
         'start', start_minute, 'end', end_minute, 'startAt', start_at_ms, 'endAt', end_at_ms,
         'zone', timezone, 'revision', revision
-      ))
+      )) || CASE WHEN reminder_minutes IS NULL THEN '{}'::jsonb
+                 ELSE jsonb_build_object('reminderMinutes', NULLIF(reminder_minutes,-1)) END
       ORDER BY date_key ASC, start_minute ASC
     ),
     '[]'::jsonb

@@ -1152,6 +1152,16 @@ export class SyncEngine {
       this.syncing = false;
       await this.refreshState({ lastError: null });
       this.tabChannel?.postMessage({ type: "synced" });
+      if (import.meta.env.VITE_ENABLE_GOOGLE_CALENDAR === "true" || import.meta.env.VITE_ENABLE_WEB_PUSH === "true") {
+        const client = getSupabaseClient();
+        const owner = this.ownerId;
+        const current = () => this.started && !this.paused && this.sessionGeneration === gen && this.ownerId === owner;
+        if (client && owner && current()) {
+          void import("../calendar/schedule-bridge")
+            .then(({ reconcileReminders }) => current() ? reconcileReminders(client, owner, current) : undefined)
+            .catch(() => console.warn("Reminder scheduling postponed until the next sync."));
+        }
+      }
       await this.scheduleNextRetryIfNeeded();
     } catch (error) {
       this.syncing = false;

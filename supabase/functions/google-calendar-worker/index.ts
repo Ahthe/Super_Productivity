@@ -12,7 +12,7 @@
 // - Marks `reconnect_required` on 401/invalid_grant without deleting local data.
 // ============================================================================
 
-import { decryptSecret } from "../google-calendar-oauth/index.ts";
+import { decryptSecret } from "../_shared/google-crypto.ts";
 
 const GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
 const GOOGLE_CALENDAR_API = "https://www.googleapis.com/calendar/v3";
@@ -100,6 +100,7 @@ export async function runGoogleCalendarWorker(
     `${env.SUPABASE_URL}/rest/v1/google_calendar_jobs?status=eq.pending&next_retry_at=lte.${encodeURIComponent(nowIso)}&order=created_at.asc&limit=50`,
     { headers: serviceHeaders },
   );
+  if (!jobsRes.ok) return new Response("Calendar queue unavailable", { status: 503 });
   const rows = (await jobsRes.json()) as PendingJobRow[];
   if (!Array.isArray(rows) || rows.length === 0) {
     return new Response(JSON.stringify({ processed: 0 }), { status: 200 });
@@ -197,6 +198,7 @@ export async function runGoogleCalendarWorker(
       `${env.SUPABASE_URL}/rest/v1/google_calendar_event_links?owner_id=eq.${encodeURIComponent(latest.owner_id)}&block_id=eq.${encodeURIComponent(latest.block_id)}`,
       { headers: serviceHeaders },
     );
+    if (!linkRes.ok) return new Response("Calendar links unavailable", { status: 503 });
     const existingLink = ((await linkRes.json()) as Array<{ google_event_id: string; state: string }>)[0];
     let eventId = existingLink?.state === "active" ? existingLink.google_event_id : null;
 
@@ -206,6 +208,7 @@ export async function runGoogleCalendarWorker(
         `${calPath}?privateExtendedProperty=${encodeURIComponent(`spBlockId=${latest.block_id}`)}&maxResults=1`,
         { headers: gcalHeaders },
       );
+      if (!probeRes.ok) return new Response("Event lookup failed", { status: 503 });
       if (probeRes.ok) {
         const probeData = (await probeRes.json()) as { items?: Array<{ id: string }> };
         eventId = probeData.items?.[0]?.id ?? null;

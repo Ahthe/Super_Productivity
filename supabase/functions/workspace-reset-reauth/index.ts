@@ -59,7 +59,7 @@ export async function handleWorkspaceResetReauth(
   const headers = {
     ...CORS_HEADERS,
     ...(corsOrigin ? { "Access-Control-Allow-Origin": corsOrigin } : {}),
-    "Access-Control-Allow-Headers": "authorization, content-type, apikey",
+    "Access-Control-Allow-Headers": "authorization, content-type, apikey, x-client-info",
     "Access-Control-Allow-Methods": "POST, OPTIONS",
   };
 

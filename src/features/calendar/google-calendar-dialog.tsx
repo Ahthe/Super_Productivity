@@ -1,5 +1,5 @@
 import { useAtomValue } from "jotai";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { documentsAtom } from "../../utils/atoms/multi-document";
 import { Sheet } from "../goals/goals-dialog";
 import {
@@ -31,8 +31,8 @@ export function GoogleCalendarDialog({ userId, close, backend: providedBackend }
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [keepOnDisconnect, setKeepOnDisconnect] = useState(true);
-  const backend = providedBackend ?? createSupabaseGoogleCalendarBackend();
+  const keepOnDisconnect = true;
+  const backend = useMemo(() => providedBackend ?? createSupabaseGoogleCalendarBackend(), [providedBackend]);
   const enabled = isGoogleCalendarFeatureEnabled();
 
   useEffect(() => {
@@ -55,7 +55,7 @@ export function GoogleCalendarDialog({ userId, close, backend: providedBackend }
         const loaded = await backend.loadState();
         if (active) {
           setState(loaded);
-          setKeepOnDisconnect(loaded.keepEventsOnDisconnect);
+
         }
       } catch (err) {
         if (active) setError(err instanceof Error ? err.message : "Could not load Google Calendar status.");
@@ -283,15 +283,7 @@ export function GoogleCalendarDialog({ userId, close, backend: providedBackend }
               <span>Private titles (export as &ldquo;Scheduled block&rdquo;)</span>
             </label>
 
-            <label className="sp-dw-check">
-              <input
-                type="checkbox"
-                disabled={busy}
-                checked={keepOnDisconnect}
-                onChange={(e) => setKeepOnDisconnect(e.target.checked)}
-              />
-              <span>Keep already exported events in Google Calendar if disconnected</span>
-            </label>
+            <p className="sp-sync-meta">Disconnecting leaves previously exported events in Google Calendar.</p>
 
             {error && (
               <p role="alert" className="sp-sync-error">

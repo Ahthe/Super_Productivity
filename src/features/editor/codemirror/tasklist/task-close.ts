@@ -22,6 +22,8 @@ type TaskInfo = {
   from: number; // start position of the task (')
   to: number; // end position of the task (']' next)
   contentPos: number; // position of the task content ('[' next)
+  bodyFrom: number;
+  lineEnd: number;
   checked: boolean; // task state
   line: number; // Line number containing the task
   key: string; // Unique identifier for the task
@@ -37,6 +39,8 @@ const taskBaseStyle = Decoration.mark({
 });
 
 // Decoration for the additional highlight when hovering over a task
+const completedText = Decoration.mark({ class: "cm-completed-text" });
+
 const taskHoverStyle = Decoration.mark({
   class: "cm-task-hover",
   inclusive: false,
@@ -74,6 +78,8 @@ const parseTaskInfo = (line: Line): TaskInfo | null => {
     from,
     to: from + 3, // '[' + content + ']' = 3 chars
     contentPos: from + 1, // next of '['
+    bodyFrom: from + 3 + (line.text.slice(taskStartPos + 3).match(/^\s*/)?.[0].length ?? 0),
+    lineEnd: line.to,
     checked: checkChar === "x" || checkChar === "X",
     line: line.number,
     key: getTaskKey(line.number, line.text.substring(taskStartPos + 3)),
@@ -99,7 +105,7 @@ export const taskDecoration = ViewPlugin.fromClass(
         for (let pos = from; pos <= to; ) {
           const line = doc.lineAt(pos);
           const task = parseTaskInfo(line);
-          if (task) result.push(task);
+          if (task && result.at(-1)?.from !== task.from) result.push(task);
 
           pos = line.to + 1;
         }
@@ -110,8 +116,9 @@ export const taskDecoration = ViewPlugin.fromClass(
     // Create base decorations for all tasks
     createBaseDecorations(taskes: TaskInfo[]): DecorationSet {
       const builder = new RangeSetBuilder<Decoration>();
-      for (const { from, to } of taskes) {
+      for (const { from, to, checked, bodyFrom, lineEnd } of taskes) {
         builder.add(from, to, taskBaseStyle);
+        if (checked && bodyFrom < lineEnd) builder.add(bodyFrom, lineEnd, completedText);
       }
       return builder.finish();
     }

@@ -17,7 +17,37 @@ if (!root) {
 }
 
 const app = ReactDOM.createRoot(root);
-loadWorkspace()
+async function start() {
+  if (location.pathname === "/auth/google-calendar/callback") {
+    const query = new URLSearchParams(location.search);
+    const code = query.get("code");
+    const state = query.get("state");
+    history.replaceState(null, "", "/");
+    let connected = false;
+    if (code && state && import.meta.env.VITE_ENABLE_GOOGLE_CALENDAR === "true") {
+      try {
+        const { getSupabaseClient } = await import("./features/sync/supabase");
+        const client = getSupabaseClient();
+        if (client && (await client.auth.getSession()).data.session) {
+          const { data, error } = await client.functions.invoke("google-calendar-oauth", {
+            body: { action: "callback", code, state },
+          });
+          connected = !error && data?.status === "connected";
+        }
+      } catch {
+        // Never include OAuth codes or provider errors in logs or the UI.
+      }
+    }
+    app.render(
+      <main className="mx-auto max-w-lg p-8">
+        <h1>{connected ? "Google Calendar connected" : "Calendar connection did not finish"}</h1>
+        {!connected && <p>Return to Account &amp; sync to try again.</p>}
+        <a className="mt-4 inline-block underline" href="/">Return to your pages</a>
+      </main>,
+    );
+    return;
+  }
+  return loadWorkspace()
   .then(ensureSingletonHooks)
   .then(() =>
     app.render(
@@ -49,3 +79,5 @@ loadWorkspace()
       </main>,
     ),
   );
+}
+void start();

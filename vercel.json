@@ -1,0 +1,1 @@
+{"rewrites":[{"source":"/auth/google-calendar/callback","destination":"/index.html"}]}

@@ -84,10 +84,12 @@ describe("task checkbox click", () => {
 
     clickCheckbox(view, 1);
     expect(taskStorage.getAll()).toHaveLength(1);
+    expect(view.dom.querySelector(".cm-completed-text")?.textContent).toBe("Buy milk");
 
     clickCheckbox(view, 1);
 
     expect(view.state.doc.toString()).toBe("- [ ] Buy milk");
     expect(taskStorage.getAll()).toHaveLength(0);
+    expect(view.dom.querySelector(".cm-completed-text")).toBeNull();
   });
 });

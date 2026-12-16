@@ -73,7 +73,7 @@ REVOKE ALL ON TABLE public.push_subscriptions FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.push_reminder_jobs FROM PUBLIC, anon, authenticated;
 
 -- Authenticated owners may read ONLY their own active device rows (without secrets exposed via RPC)
-GRANT SELECT ON TABLE public.push_subscriptions TO authenticated;
+GRANT SELECT (endpoint,active,show_title_on_lockscreen) ON public.push_subscriptions TO authenticated;
 GRANT ALL ON TABLE public.push_subscriptions TO service_role;
 GRANT ALL ON TABLE public.push_reminder_jobs TO service_role;
 
@@ -238,7 +238,10 @@ BEGIN
     SET status = 'cancelled', last_error = 'superseded_or_cancelled', updated_at = now()
     WHERE owner_id = v_owner
       AND block_id = v_item->>'blockId'
-      AND status = 'pending';
+      AND status = 'pending'
+      AND (COALESCE((v_item->>'cancelled')::boolean,false)
+        OR block_revision IS DISTINCT FROM (v_item->>'blockRevision')::bigint
+        OR remind_at_ms IS DISTINCT FROM (v_item->>'remindAtMs')::bigint);
 
     IF COALESCE((v_item->>'cancelled')::boolean, false) = false
        AND v_item ? 'remindAtMs'
@@ -262,7 +265,8 @@ BEGIN
           'pending'
         )
         ON CONFLICT (owner_id, workspace_generation, block_id, block_revision, remind_at_ms, subscription_id)
-        DO NOTHING;
+        DO UPDATE SET status = 'pending', last_error = NULL, updated_at = now()
+        WHERE push_reminder_jobs.status = 'cancelled';
         v_scheduled := v_scheduled + 1;
       END LOOP;
     END IF;

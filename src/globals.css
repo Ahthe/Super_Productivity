@@ -168,6 +168,13 @@
   background-color: var(--sp-paper);
 }
 
+.cm-editor .cm-completed-text {
+  color: var(--sp-text-secondary, GrayText);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+  text-decoration-color: color-mix(in srgb, currentColor 72%, transparent);
+}
+
 .cm-task-hover {
   cursor: pointer;
   background-color: var(--sp-hover);

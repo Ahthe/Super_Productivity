@@ -72,7 +72,7 @@ describe("Phase 10A — GoogleCalendarDialog UI states (browser test)", () => {
     root.render(createElement(GoogleCalendarDialog, { userId: "acct-A", close: vi.fn(), backend: reconnectBackend }));
     await vi.waitFor(() => {
       expect(host.textContent).toContain("Reconnect needed");
-      expect(host.textContent).toContain("Keep already exported events");
+      expect(host.textContent).toContain("Disconnecting leaves previously exported events");
     });
     root.unmount();
   });

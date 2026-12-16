@@ -43,79 +43,7 @@ type ClaimedJob = {
 
 const PUSH_EXPIRY_GRACE_MS = 15 * 60_000;
 
-function base64UrlEncode(bytes: Uint8Array): string {
-  let bin = "";
-  for (const b of bytes) bin += String.fromCharCode(b);
-  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-}
-
-function base64UrlDecode(str: string): Uint8Array {
-  const padded = str.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (str.length % 4)) % 4);
-  const bin = atob(padded);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-/**
- * Signs a VAPID JWT (RFC 8292, ES256) for the target push service origin.
- */
-async function buildVapidAuthHeader(
-  endpoint: string,
-  vapidPublicKey: string,
-  vapidPrivateKeyJwkOrPkcs8: string,
-  subject: string,
-): Promise<{ authorization: string; cryptoKey: string }> {
-  const origin = new URL(endpoint).origin;
-  const headerB64 = base64UrlEncode(new TextEncoder().encode(JSON.stringify({ typ: "JWT", alg: "ES256" })));
-  const exp = Math.floor(Date.now() / 1000) + 12 * 3600;
-  const payloadB64 = base64UrlEncode(
-    new TextEncoder().encode(JSON.stringify({ aud: origin, exp, sub: subject })),
-  );
-  const unsigned = `${headerB64}.${payloadB64}`;
-
-  const keyData = vapidPrivateKeyJwkOrPkcs8.trim().startsWith("{")
-    ? { format: "jwk" as const, data: JSON.parse(vapidPrivateKeyJwkOrPkcs8) as JsonWebKey }
-    : { format: "pkcs8" as const, data: base64UrlDecode(vapidPrivateKeyJwkOrPkcs8) };
-
-  const signingKey =
-    keyData.format === "jwk"
-      ? await crypto.subtle.importKey("jwk", keyData.data, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"])
-      : await crypto.subtle.importKey("pkcs8", keyData.data, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
-
-  const sig = await crypto.subtle.sign(
-    { name: "ECDSA", hash: "SHA-256" },
-    signingKey,
-    new TextEncoder().encode(unsigned),
-  );
-  const jwt = `${unsigned}.${base64UrlEncode(new Uint8Array(sig))}`;
-  return {
-    authorization: `vapid t=${jwt}, k=${vapidPublicKey}`,
-    cryptoKey: `p256ecdsa=${vapidPublicKey}`,
-  };
-}
-
-async function sendWebPushEndpoint(
-  endpoint: string,
-  env: WebPushEnv,
-  fetchImpl: typeof fetch,
-  ttlSeconds = 300,
-): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
-  // Send VAPID-authenticated tickle push (privacy-safe: zero sensitive body over wire when using
-  // empty-payload tickle or standard aes128gcm envelope when configured with a push relay).
-  const vapid = await buildVapidAuthHeader(endpoint, env.VAPID_PUBLIC_KEY, env.VAPID_PRIVATE_KEY, env.VAPID_SUBJECT);
-  const res = await fetchImpl(endpoint, {
-    method: "POST",
-    headers: {
-      Authorization: vapid.authorization,
-      "Crypto-Key": vapid.cryptoKey,
-      TTL: String(ttlSeconds),
-      Urgency: "high",
-    },
-  });
-  if (res.ok || res.status === 201) return { ok: true };
-  return { ok: false, status: res.status, error: await res.text().catch(() => `HTTP ${res.status}`) };
-}
+import { deliver } from "../_shared/deliver.ts";
 
 export async function handleWebPushDispatch(
   req: Request,
@@ -125,7 +53,7 @@ export async function handleWebPushDispatch(
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     "Cache-Control": "no-store",
-    "Access-Control-Allow-Headers": "authorization, content-type, apikey, x-worker-secret",
+    "Access-Control-Allow-Headers": "authorization, content-type, apikey, x-client-info, x-worker-secret",
     "Access-Control-Allow-Methods": "POST, OPTIONS",
   };
   const origin = req.headers.get("origin") ?? "";
@@ -164,12 +92,16 @@ export async function handleWebPushDispatch(
       `${env.SUPABASE_URL}/rest/v1/push_subscriptions?owner_id=eq.${encodeURIComponent(user.id)}&endpoint=eq.${encodeURIComponent(body.endpoint)}&active=eq.true`,
       { headers: serviceHeaders },
     );
-    const subs = (await subRes.json()) as Array<{ id: string; endpoint: string }>;
+    const subs = (await subRes.json()) as Array<{ id: string; endpoint: string; p256dh: string; auth_secret: string }>;
     if (!subs[0]) {
       return new Response(JSON.stringify({ error: "Active subscription not found for this device" }), { status: 404, headers });
     }
 
-    const delivery = await sendWebPushEndpoint(subs[0].endpoint, env, fetchImpl, 60);
+    const delivery = await deliver(
+      { ...subs[0], authSecret: subs[0].auth_secret },
+      { body: "Test received. Reminders are enabled on this device.", tag: "sp-test" },
+      env, fetchImpl, 60,
+    );
     if (!delivery.ok) {
       return new Response(JSON.stringify({ error: delivery.error }), { status: 502, headers });
     }
@@ -236,7 +168,11 @@ export async function handleWebPushDispatch(
       }
     }
 
-    const res = await sendWebPushEndpoint(job.endpoint, env, fetchImpl, 300);
+    const res = await deliver(job, {
+      body: (job.showTitleOnLockScreen ? job.title : "Scheduled block") +
+        (job.startAtMs > nowMs ? " starts soon" : " is starting"),
+      tag: "sp-" + job.id, date: job.date, blockId: job.blockId, ownerId: job.ownerId,
+    }, env, fetchImpl, 300);
     if (res.ok) {
       await complete("delivered", null);
       delivered++;

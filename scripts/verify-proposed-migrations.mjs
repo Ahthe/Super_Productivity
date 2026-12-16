@@ -107,6 +107,7 @@ async function createDisposableDb() {
   const optionalProposed = [
     "supabase/migrations/proposed/20261216000009_google_calendar_sync.sql",
     "supabase/migrations/proposed/20261216000010_web_push_reminders.sql",
+    "supabase/migrations/proposed/20261216000011_schedule_bridge.sql",
   ];
 
   for (const rel of baseMigrations) {
@@ -535,6 +536,17 @@ async function runTests() {
             ).rows[0].res;
             assert.equal(reg.active, true);
 
+            const schedule = (sql, args = []) => asRole(db, "authenticated", ACCT_B, { session_id: "sess-b1" }, () => db.query(sql, args));
+            const snapshot = (await schedule("SELECT sp_schedule_snapshot() AS res")).rows[0].res;
+            assert.equal(snapshot.owner, ACCT_B);
+            const commit = "SELECT sp_commit_schedule($1,$2::jsonb) AS ok";
+            assert.equal((await schedule(commit, ["old", "[]"])).rows[0].ok, false);
+            const entries = JSON.stringify([{blockId:"paper:bridge", blockRevision:3, date:"2030-01-01", startAtMs: Date.now()+600000, endAtMs: Date.now()+650000, remindAtMs: Date.now()+550000, payload:{summary:"Example"}}]);
+            for (let i=0;i<2;i++) assert.equal((await schedule(commit,[snapshot.stamp,entries])).rows[0].ok,true);
+            assert.equal((await schedule("SELECT sp_schedule_snapshot() AS res")).rows[0].res, null);
+            for (const table of ["push_reminder_jobs","google_calendar_jobs"]) {
+              assert.equal((await db.query("SELECT id FROM "+table+" WHERE block_id='paper:bridge' AND status='pending'")).rows.length,1);
+            }
             const pastMs = Date.now() - 10_000;
             const startMs = Date.now() + 60_000;
             await asRole(db, "authenticated", ACCT_B, { email: "b@disposable.test", session_id: "sess-b1" }, () =>

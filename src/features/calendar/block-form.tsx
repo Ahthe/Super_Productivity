@@ -161,6 +161,7 @@ export function BlockForm({
         </label>
         {occurrence("Start", "startAt", times.starts, draft.start)}
         {occurrence("End", "endAt", times.ends, draft.end)}
+        {(import.meta.env.VITE_ENABLE_GOOGLE_CALENDAR === "true" || import.meta.env.VITE_ENABLE_WEB_PUSH === "true") && (
         <label className="sp-field">
           Reminder
           <select
@@ -187,6 +188,7 @@ export function BlockForm({
             <option value="30">30 min before</option>
           </select>
         </label>
+        )}
         {draft.end <= draft.start ? (
           <p>Choose a different end time.</p>
         ) : (
