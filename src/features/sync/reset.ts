@@ -6,6 +6,22 @@ export const RESET_CONFIRMATION_PHRASE = "RESET MY DATA";
 const GENERATION_KEY_PREFIX = "sp:workspace-generation:";
 const PENDING_RESET_KEY_PREFIX = "sp:reset-pending:";
 const CLEANUP_LOCK_KEY_PREFIX = "sp:reset-cleanup-lock:";
+const QUARANTINE_KEY_PREFIX = "sp:reset-quarantine:";
+
+export type QuarantinedGenerationEdits = {
+  userId: string;
+  fromGeneration: number;
+  toGeneration: number;
+  capturedAt: string;
+  operations: Array<{
+    operationId: string;
+    entityType: string;
+    entityId: string;
+    action: "upsert" | "delete";
+    workspaceGeneration?: number;
+    payload: Record<string, unknown>;
+  }>;
+};
 
 export type ResetServerCounts = {
   workspaceGeneration: number;
@@ -24,8 +40,9 @@ export type ResetChallenge = {
   operationId: string;
   workspaceGeneration: number;
   counts: ResetServerCounts;
+  revisionHash?: string;
   expiresAt: string;
-  authFresh: boolean;
+  reauthRequired: boolean;
 };
 
 export type ResetExecuteResult = {
@@ -71,6 +88,11 @@ export type ResetPreflightResult = {
 
 export interface WorkspaceResetBackend {
   prepareReset(operationId: string): Promise<ResetChallenge>;
+  verifyReauth(args: {
+    challengeId: string;
+    password?: string;
+    otp?: string;
+  }): Promise<{ verified: boolean; verifiedAt: string }>;
   executeReset(args: {
     challengeId: string;
     operationId: string;
@@ -160,6 +182,39 @@ export function setCleanupLocked(userId: string, locked: boolean): void {
   }
 }
 
+export function readQuarantinedGenerationEdits(userId: string): QuarantinedGenerationEdits[] {
+  if (typeof localStorage === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(`${QUARANTINE_KEY_PREFIX}${userId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as QuarantinedGenerationEdits[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveQuarantinedGenerationEdits(entry: QuarantinedGenerationEdits): boolean {
+  if (typeof localStorage === "undefined") return false;
+  try {
+    const existing = readQuarantinedGenerationEdits(entry.userId);
+    const next = [entry, ...existing].slice(0, 10);
+    localStorage.setItem(`${QUARANTINE_KEY_PREFIX}${entry.userId}`, JSON.stringify(next));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearQuarantinedGenerationEdits(userId: string): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.removeItem(`${QUARANTINE_KEY_PREFIX}${userId}`);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function evaluateResetPreflight(input: ResetPreflightInput): ResetPreflightResult {
   const blockers: string[] = [];
   if (!input.online) {
@@ -205,6 +260,19 @@ export function createSupabaseResetBackend(): WorkspaceResetBackend | null {
         throw new Error(error?.message ?? "Reset preparation failed");
       }
       return data as ResetChallenge;
+    },
+    async verifyReauth(args): Promise<{ verified: boolean; verifiedAt: string }> {
+      const { data, error } = await client.functions.invoke("workspace-reset-reauth", {
+        body: {
+          challengeId: args.challengeId,
+          ...(args.password ? { password: args.password } : {}),
+          ...(args.otp ? { otp: args.otp } : {}),
+        },
+      });
+      if (error || !data || !(data as { verified?: boolean }).verified) {
+        throw new Error(error?.message ?? "Identity verification failed. Try again.");
+      }
+      return data as { verified: boolean; verifiedAt: string };
     },
     async executeReset(args): Promise<ResetExecuteResult> {
       const { data, error } = await client.rpc("sp_execute_workspace_reset", {

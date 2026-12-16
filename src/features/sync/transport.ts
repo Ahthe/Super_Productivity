@@ -18,6 +18,7 @@ export type PushOperationResult = {
 export type PushBatchResponse = {
   serverTime: string;
   latestSeq: number;
+  workspaceGeneration?: number;
   results: PushOperationResult[];
 };
 
@@ -38,6 +39,7 @@ export type PullChangesResponse = {
   nextSeq: number;
   hasMore: boolean;
   latestSeq: number;
+  workspaceGeneration?: number;
   serverTime: string;
 };
 
@@ -53,6 +55,7 @@ export type BootstrapResponse = {
   } | null;
   documents: Record<string, unknown>[];
   documentOrder: string[];
+  supportsCategoryColors?: boolean;
   goalCategories: Record<string, unknown>[];
   goals: Record<string, unknown>[];
   goalEntries: Record<string, unknown>[];
@@ -63,6 +66,7 @@ export type BootstrapResponse = {
   revisions: Record<string, number>;
   tombstones: Record<string, number>;
   latestSeq: number;
+  workspaceGeneration?: number;
   serverTime: string;
 };
 
@@ -73,10 +77,31 @@ export class SyncAuthError extends Error {
   }
 }
 
+export class SyncGenerationMismatchError extends Error {
+  public readonly serverGeneration?: number;
+  constructor(message: string, serverGeneration?: number) {
+    super(message);
+    this.name = "SyncGenerationMismatchError";
+    this.serverGeneration = serverGeneration;
+  }
+}
+
+function parseGenerationMismatch(error: { message?: string } | null): SyncGenerationMismatchError | null {
+  const msg = error?.message ?? "";
+  if (!/generation_mismatch/i.test(msg)) return null;
+  const m = /server=(\d+)/i.exec(msg);
+  const serverGen = m ? Number.parseInt(m[1], 10) : undefined;
+  return new SyncGenerationMismatchError(msg, Number.isInteger(serverGen) ? serverGen : undefined);
+}
+
 export type RealtimeChannelStatus = "SUBSCRIBED" | "CLOSED" | "CHANNEL_ERROR" | "TIMED_OUT";
 
 export type SyncTransport = {
-  pushBatch(deviceId: string, operations: OutboxOperation[]): Promise<PushBatchResponse>;
+  pushBatch(
+    deviceId: string,
+    operations: OutboxOperation[],
+    expectedGeneration?: number,
+  ): Promise<PushBatchResponse>;
   pullChanges(afterSeq: number, limit?: number): Promise<PullChangesResponse>;
   bootstrap(): Promise<BootstrapResponse>;
   subscribe(
@@ -125,7 +150,7 @@ function withTimeout<T>(promise: PromiseLike<T>, timeoutMs: number, label: strin
 
 export function createSupabaseTransport(client: SupabaseClient, timeoutMs = DEFAULT_RPC_TIMEOUT_MS): SyncTransport {
   return {
-    async pushBatch(deviceId, operations) {
+    async pushBatch(deviceId, operations, expectedGeneration) {
       const payload = operations.map((op) => ({
         operationId: op.operationId,
         entityType: op.entityType,
@@ -134,15 +159,21 @@ export function createSupabaseTransport(client: SupabaseClient, timeoutMs = DEFA
         baseRevision: op.baseRevision,
         payload: op.payload,
       }));
+      const rpcParams: Record<string, unknown> = {
+        p_device_id: deviceId,
+        p_operations: payload,
+      };
+      if (typeof expectedGeneration === "number" && Number.isInteger(expectedGeneration) && expectedGeneration >= 1) {
+        rpcParams.p_expected_generation = expectedGeneration;
+      }
       const { data, error } = await withTimeout(
-        client.rpc("sync_push_batch", {
-          p_device_id: deviceId,
-          p_operations: payload,
-        }),
+        client.rpc("sync_push_batch", rpcParams),
         timeoutMs,
         "Sync upload",
       );
       if (error) {
+        const genErr = parseGenerationMismatch(error);
+        if (genErr) throw genErr;
         if (isAuthError(error)) throw new SyncAuthError(error.message);
         throw new Error(error.message);
       }

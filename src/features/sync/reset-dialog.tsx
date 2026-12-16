@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { Sheet } from "../goals/goals-dialog";
-import { signInWithEmail } from "./auth";
 import { getSyncEngine, syncStateAtom } from "./engine";
 import {
   createSupabaseResetBackend,
@@ -108,7 +107,8 @@ export function ResetAccountDialog({
       const opId = `reset-${crypto.randomUUID()}`;
       const nextChallenge = await backend.prepareReset(opId);
       setChallenge(nextChallenge);
-      setReauthVerified(nextChallenge.authFresh);
+      // Server ALWAYS requires deliberate reauthentication bound to this exact challenge & session
+      setReauthVerified(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load account summary from the server.");
     } finally {
@@ -166,19 +166,28 @@ export function ResetAccountDialog({
       setError("Enter your password to verify your identity.");
       return;
     }
+    if (!challenge || !backendRef.current) {
+      setError("Reset session expired. Reload the review step and try again.");
+      return;
+    }
     setAuthBusy(true);
     setError("");
     try {
-      const result = await signInWithEmail(email, password);
+      const submittedPassword = password;
       setPassword("");
-      if (result.error) {
-        setError(result.error);
+      const verified = await backendRef.current.verifyReauth({
+        challengeId: challenge.challengeId,
+        password: submittedPassword,
+      });
+      if (!verified.verified) {
+        setError("Identity verification failed. Try again.");
         return;
       }
-      // Refresh server challenge with fresh auth_iat, then return explicitly to review (no auto-execution!)
-      await loadReview();
       setReauthVerified(true);
       setStep("confirm");
+    } catch (err) {
+      setReauthVerified(false);
+      setError(err instanceof Error ? err.message : "Identity verification failed.");
     } finally {
       setAuthBusy(false);
     }

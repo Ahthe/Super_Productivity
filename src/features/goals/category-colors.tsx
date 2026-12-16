@@ -26,6 +26,11 @@ export function validCategoryColor(value: unknown): CategoryColor | undefined {
   return typeof value === "string" && Object.hasOwn(palette, value) ? (value as CategoryColor) : undefined;
 }
 
+// An omitted key means "leave unchanged" to servers supporting legacy clients.
+export function categoryPayload<T extends { color?: CategoryColor }>(category: T, previous?: T) {
+  return previous?.color && !category.color ? { ...category, color: "Jade" as const } : { ...category };
+}
+
 export function colorName(colors: Record<string, CategoryColor>, id?: string): CategoryColor {
   const value = id && colors?.[id];
   return validCategoryColor(value) ?? "Jade";
@@ -41,8 +46,10 @@ export function resolveCategoryColor(
 
 /**
  * Reconciles a remote category's color against existing local device preferences:
- * - Server color always wins if present (including explicit Jade).
- * - Local non-Jade preference is imported ONLY when server has no color yet.
+ * - Distinguishes 3 states:
+ *   1. Explicit Jade from server (`color: "Jade"`): persists explicit `"Jade"`, clears non-Jade override, never imports local.
+ *   2. Explicit named color from server (`"Ocean"`, etc.): persists that color, never imports local.
+ *   3. Legacy unset (server omitted `color` key): imports local non-Jade preference ONCE.
  */
 export function reconcileRemoteCategoryColor(
   remote: { color?: unknown; hasColorField?: boolean },
@@ -51,12 +58,12 @@ export function reconcileRemoteCategoryColor(
   const remoteColor = validCategoryColor(remote.color);
   if (remoteColor) {
     return {
-      color: remoteColor === "Jade" ? undefined : remoteColor,
+      color: remoteColor,
       shouldImportLocal: false,
     };
   }
   if (remote.hasColorField) {
-    // Explicit null/Jade from server clears local override cleanly
+    // Explicit null from server clears local override cleanly without triggering import
     return { color: undefined, shouldImportLocal: false };
   }
   const validLocal = validCategoryColor(localPreference);

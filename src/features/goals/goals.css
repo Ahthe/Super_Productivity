@@ -21,8 +21,28 @@
   display: block;
   width: 100%;
   height: 4px;
-  accent-color: var(--sp-accent);
+  appearance: none;
+  border: 0;
+  background: var(--sp-border);
+  border-radius: 4px;
+  overflow: hidden;
   margin-top: 9px;
+}
+.goals progress::-webkit-progress-bar {
+  background: transparent;
+}
+.goals progress::-webkit-progress-value {
+  border-radius: inherit;
+  background: currentColor;
+}
+.goals progress::-moz-progress-bar {
+  border-radius: inherit;
+  background: currentColor;
+}
+@media (forced-colors: active) {
+  .goals progress {
+    appearance: auto;
+  }
 }
 .goals select {
   flex: 1;

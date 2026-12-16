@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  categoryPayload,
   palette,
   reconcileRemoteCategoryColor,
   resolveCategoryColor,
@@ -8,6 +9,13 @@ import {
 } from "./category-colors";
 
 describe("Phase 9C — Category color sync compatibility & validation", () => {
+  it("sends an explicit clear for a changed color but keeps an untouched legacy category uncolored", () => {
+    const base: { id: string; color?: CategoryColor } = { id: "gym" };
+    expect(categoryPayload(base, { ...base, color: "Ocean" })).toEqual({ ...base, color: "Jade" });
+    expect(categoryPayload(base, base)).toEqual(base);
+    expect(categoryPayload({ ...base, color: "Moss" }, base)).toEqual({ ...base, color: "Moss" });
+  });
+
   it("validates only the 8 canonical palette names and falls back to Jade for Overview and unknown values", () => {
     for (const name of Object.keys(palette) as CategoryColor[]) {
       expect(validCategoryColor(name)).toBe(name);
@@ -27,16 +35,16 @@ describe("Phase 9C — Category color sync compatibility & validation", () => {
     expect(resolveCategoryColor({ id: "cat-2" }, { "cat-1": "Iris" })).toBe("Jade");
   });
 
-  it("imports existing local non-Jade choice ONLY when server has no color, and lets server color win deterministically", () => {
+  it("imports existing local non-Jade choice ONLY when server has no color, preserves explicit Jade, and lets server color win deterministically", () => {
     // 1. Server already has a color -> server wins, no local import push
     expect(reconcileRemoteCategoryColor({ color: "Ember", hasColorField: true }, "Iris")).toEqual({
       color: "Ember",
       shouldImportLocal: false,
     });
 
-    // 2. Server explicitly sent Jade -> Jade default, does not import stale local choice
+    // 2. Server explicitly sent Jade -> explicit Jade preserved, does not import stale local choice
     expect(reconcileRemoteCategoryColor({ color: "Jade", hasColorField: true }, "Iris")).toEqual({
-      color: undefined,
+      color: "Jade",
       shouldImportLocal: false,
     });
 
@@ -57,17 +65,16 @@ describe("Phase 9C — Category color sync compatibility & validation", () => {
     });
   });
 
-  it("preserves existing server color when an older client omits the color field on update", () => {
-    // Mirrors Proposed Migration 008 SQL clause:
-    // color = CASE WHEN v_has_color THEN v_cat_color ELSE existing.color END
+  it("distinguishes legacy unset, explicit Jade, and named colors while preserving stored colors for legacy clients", () => {
+    // Mirrors Proposed Migration 008 SQL sp_validate_category_color + ON CONFLICT clause:
     const applyServerCategoryUpsert = (
       existingColor: CategoryColor | null,
       payload: Record<string, unknown>,
     ): CategoryColor | null => {
       const hasColor = Object.hasOwn(payload, "color");
       if (!hasColor) return existingColor;
+      if (payload.color === null) return null;
       const valid = validCategoryColor(payload.color);
-      if (payload.color === null || valid === "Jade") return null;
       if (!valid) throw new Error("Invalid category color");
       return valid;
     };
@@ -80,8 +87,8 @@ describe("Phase 9C — Category color sync compatibility & validation", () => {
       "Ocean",
     );
 
-    // New client explicitly resets color to Jade -> normalized to NULL (Jade fallback)
-    expect(applyServerCategoryUpsert("Ocean", { id: "c1", name: "Fitness", alias: "gym", color: "Jade" })).toBeNull();
+    // New client explicitly resets color to Jade -> persisted explicitly as "Jade" (distinct from legacy NULL)
+    expect(applyServerCategoryUpsert("Ocean", { id: "c1", name: "Fitness", alias: "gym", color: "Jade" })).toBe("Jade");
 
     // Invalid palette name rejected deterministically
     expect(() =>

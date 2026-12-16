@@ -137,8 +137,14 @@
   white-space: nowrap;
 }
 
-.sp-commands button[aria-selected="true"],
-.sp-commands button:hover {
+@media (hover: hover) and (pointer: fine) {
+  .sp-commands button[aria-selected="false"]:hover .sp-cmd-main {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+}
+
+.sp-commands button[aria-selected="true"] {
   background: var(--sp-selected, rgba(128, 128, 128, 0.14));
 }
 

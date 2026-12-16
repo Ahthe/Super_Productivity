@@ -594,11 +594,7 @@ export function GoalsDialog({
                       set({
                         ...data,
                         categories: data.categories.map((cat) =>
-                          cat.id === c.id
-                            ? name === "Jade"
-                              ? { id: cat.id, name: cat.name, alias: cat.alias }
-                              : { ...cat, color: name }
-                            : cat,
+                          cat.id === c.id ? { ...cat, color: name } : cat,
                         ),
                       });
                     }} />
@@ -628,7 +624,14 @@ export function GoalsDialog({
                                 ? ` · Next ${period === "weekly" ? "week" : "month"}: ${upcoming.amount.toLocaleString()}`
                                 : ""}
                             </small>
-                            {target && <progress aria-label={g.name} value={Math.min(amount, target)} max={target} />}
+                            {target && (
+                              <progress
+                                aria-label={g.name}
+                                value={Math.min(amount, target)}
+                                max={target}
+                                style={{ color: palette[resolveCategoryColor(c, colors)] }}
+                              />
+                            )}
                           </span>
                         </button>
                         {!archived && (

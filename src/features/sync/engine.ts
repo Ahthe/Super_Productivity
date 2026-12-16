@@ -19,7 +19,7 @@ import type { CompletedTask } from "../editor/tasks/task-storage";
 import {
   categoryColorsAtom,
   reconcileRemoteCategoryColor,
-  validCategoryColor,
+  categoryPayload,
   type CategoryColor,
 } from "../goals/category-colors";
 import { goalsAtom, type Category, type Entry, type Goal, type Goals } from "../goals/model";
@@ -30,12 +30,18 @@ import { authStateAtom, markSessionExpired } from "./auth";
 import { isApplyingRemoteSync, onLocalSyncChange, runWithoutSyncEcho, type LocalChangeEvent, type SyncEntityType } from "./events";
 import { createSyncStore, entityKeyOf, type OutboxOperation, type SyncConflict, type SyncStore } from "./outbox";
 import { mergeCalendarBlockRecords, mergeDocumentRecords, mergeGoalRecords, reconcileDocumentText } from "./reconcile";
+import { stopFocusRuntimeForSignOut } from "../focus/timer-engine";
+import {
+  saveQuarantinedGenerationEdits,
+  setStoredWorkspaceGeneration,
+} from "./reset";
 import { saveRecoveryEntry } from "./recovery-history";
 import { accountIdFromScope, scope, scoped } from "./scope";
 import { getSupabaseClient } from "./supabase";
 import {
   createSupabaseTransport,
   SyncAuthError,
+  SyncGenerationMismatchError,
   type BootstrapResponse,
   type PullChangeItem,
   type RealtimeChannelStatus,
@@ -282,6 +288,7 @@ export class SyncEngine {
   private started = false;
   private paused = false;
   private sessionGeneration = 0;
+  private serverWorkspaceGeneration: number | null = null;
   private activeCycle: Promise<void> | null = null;
   private rerunRequested = false;
   private rerunWaiters: Array<() => void> = [];
@@ -298,6 +305,7 @@ export class SyncEngine {
   private lastActivityAt = Date.now();
   private lastRecoveryToastAt = 0;
   private tabChannel: BroadcastChannel | null = null;
+  private resetChannel: BroadcastChannel | null = null;
   private unsubscribeRealtime: (() => void) | null = null;
   private unsubscribeLocalEvents: (() => void) | null = null;
   private unsubscribeGoals: (() => void) | null = null;
@@ -441,7 +449,7 @@ export class SyncEngine {
           entityType: "goal_category",
           entityId: cat.id,
           action: "upsert",
-          payload: cat as unknown as Record<string, unknown>,
+          payload: categoryPayload(cat, prevCats.get(cat.id)),
         });
       }
     }
@@ -519,6 +527,7 @@ export class SyncEngine {
       payload: event.payload,
       localVersion: event.localVersion,
       localGeneration: event.localGeneration,
+      workspaceGeneration: this.serverWorkspaceGeneration ?? undefined,
       coalesce: true,
     });
 
@@ -689,6 +698,10 @@ export class SyncEngine {
 
     this.attachLocalObservers(ownerId);
 
+    // Load known server workspace generation (null on legacy 001-006 servers)
+    this.serverWorkspaceGeneration = await this.syncStore.getWorkspaceGeneration();
+    if (gen !== this.sessionGeneration) return;
+
     // Reset any stale inFlight flags left over from an interrupted page unload
     const existingOps = await this.syncStore.getAllOperations();
     if (gen !== this.sessionGeneration) return;
@@ -713,6 +726,17 @@ export class SyncEngine {
         const msg = ev.data as { type?: string; fromTab?: string } | null;
         if (msg?.type === "synced" && isVisible() && isOnline()) {
           void this.refreshState();
+        }
+      };
+
+      // Cross-tab account reset fencing: immediately pause stale writers & refresh fresh generation
+      this.resetChannel?.close();
+      this.resetChannel = new BroadcastChannel("sp:account-reset");
+      this.resetChannel.onmessage = (ev) => {
+        if (gen !== this.sessionGeneration) return;
+        const msg = ev.data as { type?: string; userId?: string; generation?: number } | null;
+        if (msg?.type === "account-reset" && msg.userId === ownerId) {
+          void this.handleWorkspaceGenerationMismatch(gen, msg.generation);
         }
       };
     }
@@ -858,6 +882,7 @@ export class SyncEngine {
             payload: { orderedIds: activeOrder },
             localVersion: marker.version,
             localGeneration: marker.generation,
+            workspaceGeneration: this.serverWorkspaceGeneration ?? undefined,
             coalesce: true,
           });
           recovered++;
@@ -914,6 +939,7 @@ export class SyncEngine {
           payload: effectiveAction === "delete" ? { id: marker.entityId } : (doc as unknown as Record<string, unknown>),
           localVersion: effectiveAction === "upsert" ? (doc?.version ?? marker.version) : marker.version,
           localGeneration: marker.generation,
+          workspaceGeneration: this.serverWorkspaceGeneration ?? undefined,
           coalesce: true,
         });
         recovered++;
@@ -951,6 +977,8 @@ export class SyncEngine {
     this.clearTimers();
     this.tabChannel?.close();
     this.tabChannel = null;
+    this.resetChannel?.close();
+    this.resetChannel = null;
     this.unsubscribeRealtime?.();
     this.unsubscribeRealtime = null;
     this.unsubscribeBrowser?.();
@@ -1094,6 +1122,16 @@ export class SyncEngine {
       if (!bootstrapped) {
         const snapshot = await this.transport.bootstrap();
         if (gen !== this.sessionGeneration) return;
+        if (typeof snapshot.workspaceGeneration === "number") {
+          const priorGen = this.serverWorkspaceGeneration;
+          if (priorGen !== null && snapshot.workspaceGeneration > priorGen) {
+            await this.handleWorkspaceGenerationMismatch(gen, snapshot.workspaceGeneration, snapshot);
+            return;
+          }
+          this.serverWorkspaceGeneration = snapshot.workspaceGeneration;
+          await this.syncStore.setWorkspaceGeneration(snapshot.workspaceGeneration);
+          setStoredWorkspaceGeneration(this.ownerId, snapshot.workspaceGeneration);
+        }
         await this.applyBootstrap(snapshot);
         if (gen !== this.sessionGeneration) return;
         await this.syncStore.setBootstrapped(true);
@@ -1119,6 +1157,11 @@ export class SyncEngine {
       this.syncing = false;
       if (gen !== this.sessionGeneration) return;
 
+      if (error instanceof SyncGenerationMismatchError) {
+        await this.handleWorkspaceGenerationMismatch(gen, error.serverGeneration);
+        return;
+      }
+
       if (error instanceof SyncAuthError) {
         if (!this.authRefreshAttempted && this.transport?.refreshSession) {
           this.authRefreshAttempted = true;
@@ -1140,6 +1183,159 @@ export class SyncEngine {
         lastError: message,
       });
       await this.scheduleNextRetryIfNeeded();
+    }
+  }
+
+  /**
+   * Handles server workspace generation advancement (e.g. account reset on another device or tab):
+   * 1. Immediately pauses writes and fences all in-flight callbacks via sessionGeneration++.
+   * 2. Preserves all pending pre-reset edits separately recoverable (quarantine + Recovery History);
+   *    NEVER relabels old queued edits to the new generation.
+   * 3. Clears ONLY this owner's stale working state (never auth, guest, or other accounts).
+   * 4. Fetches fresh server state at the new generation and resumes cleanly.
+   */
+  private async handleWorkspaceGenerationMismatch(
+    expectedSessionGen: number,
+    serverGenHint?: number,
+    preloadedBootstrap?: BootstrapResponse,
+  ): Promise<void> {
+    if (expectedSessionGen !== this.sessionGeneration || !this.ownerId || !this.transport) return;
+    const ownerId = this.ownerId;
+    const fromGen = this.serverWorkspaceGeneration ?? 1;
+    const nextSessionGen = ++this.sessionGeneration;
+
+    // 1. Pause writes immediately
+    this.paused = true;
+    this.started = false;
+    this.syncing = false;
+    this.rerunRequested = false;
+    this.realtimeConnected = false;
+    this.clearTimers();
+    this.unsubscribeRealtime?.();
+    this.unsubscribeRealtime = null;
+
+    // 2. Preserve pending edits separately recoverable before clearing stale working state
+    const [pendingOps, dirtyMarkers] = await Promise.all([
+      this.syncStore.getAllOperations(),
+      readDirtySyncMarkers(this.workspaceId),
+    ]);
+    if (nextSessionGen !== this.sessionGeneration) return;
+
+    const targetGen = serverGenHint && serverGenHint > fromGen ? serverGenHint : fromGen + 1;
+    let recoveredDocs = 0;
+    if (pendingOps.length > 0) {
+      saveQuarantinedGenerationEdits({
+        userId: ownerId,
+        fromGeneration: fromGen,
+        toGeneration: targetGen,
+        capturedAt: new Date().toISOString(),
+        operations: pendingOps.map((op) => ({
+          operationId: op.operationId,
+          entityType: op.entityType,
+          entityId: op.entityId,
+          action: op.action,
+          workspaceGeneration: op.workspaceGeneration,
+          payload: op.payload,
+        })),
+      });
+      for (const op of pendingOps) {
+        if (op.entityType === "document" && op.action === "upsert" && typeof op.payload.content === "string" && op.payload.content.trim()) {
+          saveRecoveryEntry(
+            {
+              documentId: op.entityId,
+              title: String(op.payload.title || op.payload.dateKey || "Unsynced page"),
+              content: op.payload.content,
+              kind: "overlapping_edit",
+              summary: `Saved offline pre-reset edit (generation ${fromGen}) before refreshing workspace.`,
+            },
+            this.workspaceId,
+          );
+          recoveredDocs++;
+        }
+      }
+    }
+
+    const dirtyKeys = Object.keys(dirtyMarkers);
+    if (dirtyKeys.length > 0) {
+      try {
+        const { active, trashed } = await readWorkspacePages(this.workspaceId);
+        const byId = new Map([...active, ...trashed].map((d) => [d.id, d]));
+        for (const key of dirtyKeys) {
+          if (!key.startsWith("document:")) continue;
+          const docId = key.slice("document:".length);
+          const doc = byId.get(docId);
+          if (doc?.content.trim() && !pendingOps.some((op) => op.entityKey === key)) {
+            saveRecoveryEntry(
+              {
+                documentId: doc.id,
+                title: doc.title || doc.dateKey || "Unsynced page",
+                content: doc.content,
+                kind: "overlapping_edit",
+                summary: `Saved local pre-reset edit (generation ${fromGen}) before refreshing workspace.`,
+              },
+              this.workspaceId,
+            );
+            recoveredDocs++;
+          }
+        }
+      } catch {
+        // Best-effort dirty page capture
+      }
+      await acknowledgeDirtySyncMarkers(dirtyKeys.map((key) => ({ key })), this.workspaceId);
+    }
+
+    // 3. Clear ONLY this owner's stale working state (auth, guest, other accounts & quarantine remain intact)
+    if (this.workspaceId === scope) {
+      stopFocusRuntimeForSignOut();
+    }
+    await this.syncStore.clearWorkingStateForGeneration(targetGen);
+    await runWithoutSyncEcho(async () => {
+      const store = getDefaultStore();
+      await applyRemoteDocuments(() => ({ active: [], trashed: [] }));
+      await replaceAllCalendarBlocks([]);
+      const emptyGoals: Goals = { categories: [], goals: [], entries: [] };
+      this.previousGoals = emptyGoals;
+      store.set(goalsAtom, emptyGoals);
+      store.set(categoryColorsAtom, {});
+      this.previousSingleContent = "";
+      store.set(editorContentAtom, "");
+      writeLocalSnapshots([]);
+      writeLocalCompletedTasks([]);
+    });
+
+    // 4. Fetch fresh server state at the new generation
+    try {
+      const fresh = preloadedBootstrap ?? (await this.transport.bootstrap());
+      if (nextSessionGen !== this.sessionGeneration) return;
+      const confirmedGen =
+        typeof fresh.workspaceGeneration === "number" && fresh.workspaceGeneration >= 1
+          ? fresh.workspaceGeneration
+          : targetGen;
+      this.serverWorkspaceGeneration = confirmedGen;
+      await this.syncStore.setWorkspaceGeneration(confirmedGen);
+      setStoredWorkspaceGeneration(ownerId, confirmedGen);
+      await this.applyBootstrap(fresh);
+      if (nextSessionGen !== this.sessionGeneration) return;
+      await this.syncStore.setBootstrapped(true);
+      await this.syncStore.setLastSyncedAt(new Date().toISOString());
+
+      // 5. Resume cleanly at the new generation
+      this.paused = false;
+      this.started = true;
+      this.consecutiveErrors = 0;
+      this.subscribeRealtime(ownerId, nextSessionGen);
+      this.scheduleNextPoll(nextSessionGen);
+      await this.refreshState({ status: "saved", lastError: null });
+
+      if (recoveredDocs > 0 || pendingOps.length > 0) {
+        this.notifyRecoveryOnce(
+          "This account was reset on another device. Unsynced edits were kept in History → Recovery.",
+        );
+      }
+    } catch (err) {
+      if (nextSessionGen !== this.sessionGeneration) return;
+      const msg = err instanceof Error ? err.message : "Account was reset. Refresh to load your clean workspace.";
+      await this.refreshState({ status: "paused", lastError: msg });
     }
   }
 
@@ -1267,6 +1463,7 @@ export class SyncEngine {
           baseRevision: remoteRevision,
           payload: mergedMeta as unknown as Record<string, unknown>,
           localVersion: mergedMeta.version,
+          workspaceGeneration: this.serverWorkspaceGeneration ?? undefined,
           coalesce: true,
         });
         this.rerunRequested = true;
@@ -1324,6 +1521,7 @@ export class SyncEngine {
       baseRevision: remoteRevision,
       payload: mergedDoc as unknown as Record<string, unknown>,
       localVersion: mergedDoc.version,
+      workspaceGeneration: this.serverWorkspaceGeneration ?? undefined,
       coalesce: true,
     });
     this.rerunRequested = true;
@@ -1333,17 +1531,55 @@ export class SyncEngine {
     if (!this.transport) return;
 
     while (gen === this.sessionGeneration && this.started && !this.paused) {
-      const ready = sortOperationsForPush(await this.syncStore.getReadyOperations(BATCH_SIZE));
-      if (!ready.length) break;
+      const readyAll = sortOperationsForPush(await this.syncStore.getReadyOperations(BATCH_SIZE));
+      if (!readyAll.length) break;
+
+      // NEVER relabel old queued edits with a newer generation!
+      // If any queued op carries a generation older than the known server generation, abort push
+      // and run generation-mismatch quarantine + fresh bootstrap immediately.
+      const knownServerGen = this.serverWorkspaceGeneration;
+      if (knownServerGen !== null) {
+        const staleOp = readyAll.find(
+          (op) =>
+            (op.workspaceGeneration !== undefined && op.workspaceGeneration !== knownServerGen) ||
+            (op.workspaceGeneration === undefined && knownServerGen > 1),
+        );
+        if (staleOp) {
+          throw new SyncGenerationMismatchError(
+            `Pending operation belongs to stale workspace generation (op=${staleOp.workspaceGeneration ?? 1}, server=${knownServerGen})`,
+            knownServerGen,
+          );
+        }
+      }
+
+      // Send one generation cohort per batch using the operations' own stamped generation
+      const batchGeneration = readyAll[0].workspaceGeneration ?? this.serverWorkspaceGeneration ?? undefined;
+      const ready = readyAll.filter(
+        (op) => (op.workspaceGeneration ?? this.serverWorkspaceGeneration ?? undefined) === batchGeneration,
+      );
 
       const ids = ready.map((op) => op.operationId);
       await this.syncStore.markInFlight(ids, true);
 
       try {
-        const response = await this.transport.pushBatch(this.deviceId, ready);
+        const response = await this.transport.pushBatch(this.deviceId, ready, batchGeneration);
         if (gen !== this.sessionGeneration) {
           await this.syncStore.markInFlight(ids, false);
           return;
+        }
+        if (typeof response.workspaceGeneration === "number") {
+          if (this.serverWorkspaceGeneration !== null && response.workspaceGeneration > this.serverWorkspaceGeneration) {
+            await this.syncStore.markInFlight(ids, false);
+            throw new SyncGenerationMismatchError(
+              `Workspace generation advanced during push (server=${response.workspaceGeneration})`,
+              response.workspaceGeneration,
+            );
+          }
+          if (this.serverWorkspaceGeneration === null && this.ownerId) {
+            this.serverWorkspaceGeneration = response.workspaceGeneration;
+            await this.syncStore.setWorkspaceGeneration(response.workspaceGeneration);
+            setStoredWorkspaceGeneration(this.ownerId, response.workspaceGeneration);
+          }
         }
         const byId = new Map(ready.map((op) => [op.operationId, op]));
         const doneIds: string[] = [];
@@ -1397,6 +1633,34 @@ export class SyncEngine {
                 remoteRevision: remoteRev,
                 kind: result.conflictKind ?? "edit_conflict",
               });
+            } else if (op.entityType === "goal_category" && this.ownerId) {
+              // Deterministic server-wins on category revision conflict: never overwrite newer remote color/name
+              const rawRemote = result.remotePayload ?? {};
+              const remoteCat = stripRevision(rawRemote) as unknown as Category;
+              const store = getDefaultStore();
+              const curColors = store.get(categoryColorsAtom);
+              const { color: validColor } = reconcileRemoteCategoryColor(
+                { color: rawRemote.color, hasColorField: Object.hasOwn(rawRemote, "color") },
+                curColors[remoteCat.id],
+              );
+              const canonical: Category = validColor
+                ? { id: remoteCat.id, name: remoteCat.name, alias: remoteCat.alias, color: validColor }
+                : { id: remoteCat.id, name: remoteCat.name, alias: remoteCat.alias };
+              await runWithoutSyncEcho(async () => {
+                const current = store.get(goalsAtom);
+                const nextCategories = current.categories.some((c) => c.id === canonical.id)
+                  ? current.categories.map((c) => (c.id === canonical.id ? canonical : c))
+                  : [...current.categories, canonical];
+                this.previousGoals = { ...current, categories: nextCategories };
+                store.set(goalsAtom, this.previousGoals);
+                const nextColors = { ...curColors };
+                if (canonical.color && canonical.color !== "Jade") nextColors[canonical.id] = canonical.color;
+                else delete nextColors[canonical.id];
+                if (JSON.stringify(nextColors) !== JSON.stringify(curColors)) {
+                  store.set(categoryColorsAtom, nextColors);
+                }
+              });
+              await this.syncStore.setRevision(key, remoteRev);
             } else if (op.entityType === "goal" && this.ownerId) {
               const mergedGoal = mergeGoalRecords(
                 op.payload as unknown as Goal,
@@ -1420,6 +1684,7 @@ export class SyncEngine {
                 action: "upsert",
                 baseRevision: remoteRev,
                 payload: mergedGoal as unknown as Record<string, unknown>,
+                workspaceGeneration: this.serverWorkspaceGeneration ?? undefined,
                 coalesce: true,
               });
               this.rerunRequested = true;
@@ -1440,6 +1705,7 @@ export class SyncEngine {
                 action: "upsert",
                 baseRevision: remoteRev,
                 payload: mergedBlock as unknown as Record<string, unknown>,
+                workspaceGeneration: this.serverWorkspaceGeneration ?? undefined,
                 coalesce: true,
               });
               this.rerunRequested = true;
@@ -1453,7 +1719,7 @@ export class SyncEngine {
 
         await this.syncStore.removeOperations(doneIds);
       } catch (error) {
-        if (error instanceof SyncAuthError) {
+        if (error instanceof SyncGenerationMismatchError || error instanceof SyncAuthError) {
           await this.syncStore.markInFlight(ids, false);
           throw error;
         }
@@ -1471,6 +1737,27 @@ export class SyncEngine {
     while (this.started && gen === this.sessionGeneration) {
       const response = await this.transport.pullChanges(cursor, 100);
       if (!this.started || gen !== this.sessionGeneration) return;
+      if (typeof response.workspaceGeneration === "number") {
+        const knownGen = this.serverWorkspaceGeneration;
+        if (knownGen !== null && response.workspaceGeneration > knownGen) {
+          throw new SyncGenerationMismatchError(
+            `Workspace generation changed on server (local=${knownGen}, server=${response.workspaceGeneration})`,
+            response.workspaceGeneration,
+          );
+        }
+        if (knownGen === null && this.ownerId) {
+          const pending = await this.syncStore.getAllOperations();
+          if (response.workspaceGeneration > 1 && (cursor > 0 || pending.length > 0)) {
+            throw new SyncGenerationMismatchError(
+              `Pre-reset local state detected against server generation ${response.workspaceGeneration}`,
+              response.workspaceGeneration,
+            );
+          }
+          this.serverWorkspaceGeneration = response.workspaceGeneration;
+          await this.syncStore.setWorkspaceGeneration(response.workspaceGeneration);
+          setStoredWorkspaceGeneration(this.ownerId, response.workspaceGeneration);
+        }
+      }
       if (response.changes.length > 0) {
         this.lastActivityAt = Date.now();
         await this.applyChanges(response.changes);
@@ -1541,9 +1828,9 @@ export class SyncEngine {
               ? { id: cat.id, name: cat.name, alias: cat.alias, color: rec.color }
               : { id: cat.id, name: cat.name, alias: cat.alias };
             categoriesMap.set(cat.id, normalized);
-            if (normalized.color) nextColors[cat.id] = normalized.color;
+            if (normalized.color && normalized.color !== "Jade") nextColors[cat.id] = normalized.color;
             else delete nextColors[cat.id];
-            if (rec.shouldImportLocal) {
+            if (data.supportsCategoryColors === true && rec.shouldImportLocal) {
               categoriesToImportColor.push(normalized);
             }
           }
@@ -1815,6 +2102,7 @@ export class SyncEngine {
           action: "upsert",
           baseRevision: change.revision,
           payload: mergedBlock as unknown as Record<string, unknown>,
+          workspaceGeneration: this.serverWorkspaceGeneration ?? undefined,
           coalesce: true,
         });
         this.rerunRequested = true;
@@ -1934,11 +2222,14 @@ export class SyncEngine {
           }
           case "goal_category": {
             const rawCat = stripRevision(payload) as unknown as Category;
-            const validColor = validCategoryColor(rawCat.color);
-            const cat: Category =
-              validColor && validColor !== "Jade"
-                ? { id: rawCat.id, name: rawCat.name, alias: rawCat.alias, color: validColor }
-                : { id: rawCat.id, name: rawCat.name, alias: rawCat.alias };
+            const curColors = store.get(categoryColorsAtom);
+            const { color: validColor } = reconcileRemoteCategoryColor(
+              { color: rawCat.color, hasColorField: Object.hasOwn(payload, "color") },
+              curColors[rawCat.id],
+            );
+            const cat: Category = validColor
+              ? { id: rawCat.id, name: rawCat.name, alias: rawCat.alias, color: validColor }
+              : { id: rawCat.id, name: rawCat.name, alias: rawCat.alias };
             const current = store.get(goalsAtom);
             const next: Goals = {
               ...current,
@@ -1948,9 +2239,8 @@ export class SyncEngine {
             };
             this.previousGoals = next;
             store.set(goalsAtom, next);
-            const curColors = store.get(categoryColorsAtom);
             const nextColors = { ...curColors };
-            if (cat.color) nextColors[cat.id] = cat.color;
+            if (cat.color && cat.color !== "Jade") nextColors[cat.id] = cat.color;
             else delete nextColors[cat.id];
             if (JSON.stringify(nextColors) !== JSON.stringify(curColors)) {
               store.set(categoryColorsAtom, nextColors);
@@ -2136,6 +2426,7 @@ export class SyncEngine {
         action: "upsert",
         baseRevision: conflict.remoteRevision,
         payload: conflict.localPayload,
+        workspaceGeneration: this.serverWorkspaceGeneration ?? undefined,
         coalesce: false,
       });
       await this.syncStore.deleteConflict(conflictId);
@@ -2180,6 +2471,7 @@ export class SyncEngine {
         action: "upsert",
         baseRevision: null,
         payload: copyDoc as unknown as Record<string, unknown>,
+        workspaceGeneration: this.serverWorkspaceGeneration ?? undefined,
       });
       await this.syncStore.deleteConflict(conflictId);
       await this.refreshState();
@@ -2228,6 +2520,7 @@ export class SyncEngine {
         action: "upsert",
         baseRevision: conflict.remoteRevision,
         payload: mergedDoc as unknown as Record<string, unknown>,
+        workspaceGeneration: this.serverWorkspaceGeneration ?? undefined,
         coalesce: false,
       });
       await this.syncStore.deleteConflict(conflictId);

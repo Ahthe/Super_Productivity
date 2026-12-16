@@ -52,7 +52,7 @@ type SyntheticAccountState = {
   userId: string;
   email: string;
   generation: number;
-  documents: Map<string, { id: string; content: string; trashed?: boolean }>;
+  documents: Map<string, { id: string; content: string; revision: number; trashed?: boolean }>;
   goals: Map<string, { id: string; name: string }>;
   entries: Map<string, { id: string; goalId: string; amount: number }>;
   blocks: Map<string, { id: string; title: string }>;
@@ -63,8 +63,12 @@ type SyntheticAccountState = {
     {
       challengeId: string;
       operationId: string;
+      sessionId: string;
       expectedGeneration: number;
       countsSignature: string;
+      revisionSignature: string;
+      reauthVerifiedAtMs: number | null;
+      reauthSessionId: string | null;
       expiresAtMs: number;
       used: boolean;
     }
@@ -144,28 +148,44 @@ class SyntheticResetServer {
         `generation_mismatch: stale workspace generation (client=${args.expectedGeneration}, server=${acc.generation})`,
       );
     }
-    acc.documents.set(args.docId, { id: args.docId, content: args.content });
+    const existing = acc.documents.get(args.docId);
+    acc.documents.set(args.docId, {
+      id: args.docId,
+      content: args.content,
+      revision: (existing?.revision ?? 0) + 1,
+    });
     return { ok: true, generation: acc.generation };
   }
 
-  backendFor(callerUserId: string, getAuthIatSec: () => number): WorkspaceResetBackend {
+  private getRevisionSignature(acc: SyntheticAccountState): string {
+    const docRevs = Array.from(acc.documents.values())
+      .map((d) => `${d.id}:${d.revision}`)
+      .sort()
+      .join(",");
+    return `${acc.generation}|${docRevs}|g=${acc.goals.size}|e=${acc.entries.size}|b=${acc.blocks.size}`;
+  }
+
+  backendFor(callerUserId: string, getSessionId: () => string = () => "sess-1"): WorkspaceResetBackend {
     return {
       prepareReset: async (operationId: string): Promise<ResetChallenge> => {
         const acc = this.accounts.get(callerUserId);
         if (!acc) throw new Error("Authentication required");
         const counts = this.getCounts(acc);
+        const revisionSignature = this.getRevisionSignature(acc);
         const challengeId = `chal-${Math.random().toString(36).slice(2)}-${Date.now()}`;
         const expiresAtMs = this.nowMs + 5 * 60_000;
-        const authAgeSec = Math.floor(this.nowMs / 1000) - getAuthIatSec();
-        // Invalidate previous unused challenges
         for (const [k, ch] of acc.challenges) {
           if (!ch.used) acc.challenges.delete(k);
         }
         acc.challenges.set(challengeId, {
           challengeId,
           operationId,
+          sessionId: getSessionId(),
           expectedGeneration: acc.generation,
           countsSignature: JSON.stringify(counts),
+          revisionSignature,
+          reauthVerifiedAtMs: null,
+          reauthSessionId: null,
           expiresAtMs,
           used: false,
         });
@@ -174,9 +194,25 @@ class SyntheticResetServer {
           operationId,
           workspaceGeneration: acc.generation,
           counts,
+          revisionHash: revisionSignature,
           expiresAt: new Date(expiresAtMs).toISOString(),
-          authFresh: authAgeSec >= 0 && authAgeSec <= 300,
+          reauthRequired: true,
         };
+      },
+
+      verifyReauth: async ({ challengeId, password }) => {
+        const acc = this.accounts.get(callerUserId);
+        if (!acc) throw new Error("Authentication required");
+        if (password !== "correct-password") {
+          throw new Error("Incorrect password. Verification failed.");
+        }
+        const ch = acc.challenges.get(challengeId);
+        if (!ch || ch.used || ch.expiresAtMs <= this.nowMs || ch.sessionId !== getSessionId()) {
+          throw new Error("Reset challenge not found, expired, or bound to a different session");
+        }
+        ch.reauthVerifiedAtMs = this.nowMs;
+        ch.reauthSessionId = getSessionId();
+        return { verified: true, verifiedAt: new Date(this.nowMs).toISOString() };
       },
 
       executeReset: async ({ challengeId, operationId, confirmationPhrase }): Promise<ResetExecuteResult> => {
@@ -188,11 +224,6 @@ class SyntheticResetServer {
         const existing = acc.completedOps.get(operationId);
         if (existing) return existing;
 
-        const authAgeSec = Math.floor(this.nowMs / 1000) - getAuthIatSec();
-        if (authAgeSec < 0 || authAgeSec > 300) {
-          throw new Error("Fresh authentication required before resetting account data");
-        }
-
         const ch = acc.challenges.get(challengeId);
         if (!ch || ch.operationId !== operationId) {
           throw new Error("Invalid or mismatched reset confirmation token");
@@ -200,12 +231,23 @@ class SyntheticResetServer {
         if (ch.used || ch.expiresAtMs <= this.nowMs) {
           throw new Error("Reset confirmation token expired or already used");
         }
+        if (ch.sessionId !== getSessionId()) {
+          throw new Error("Reset confirmation token is bound to a different session");
+        }
+        if (
+          ch.reauthVerifiedAtMs === null ||
+          this.nowMs - ch.reauthVerifiedAtMs > 300_000 ||
+          ch.reauthSessionId !== getSessionId()
+        ) {
+          throw new Error("Recent server-verified reauthentication is required before resetting account data");
+        }
 
         const liveCounts = this.getCounts(acc);
+        const liveRevision = this.getRevisionSignature(acc);
         if (acc.generation !== ch.expectedGeneration) {
           throw new Error("Workspace generation changed since review");
         }
-        if (JSON.stringify(liveCounts) !== ch.countsSignature) {
+        if (JSON.stringify(liveCounts) !== ch.countsSignature || liveRevision !== ch.revisionSignature) {
           throw new Error("Workspace data changed since review; refresh and review again");
         }
 
@@ -287,19 +329,19 @@ describe("Phase 9B — Reset account data (isolated disposable accounts A, B, an
     expect(evaluateResetPreflight({ ...base, currentScope: "user-acct-B" }).ok).toBe(false);
   });
 
-  it("rejects wrong phrase, expired auth, forged owner, stale counts, and rolls back failed transactions cleanly", async () => {
+  it("rejects wrong phrase, missing/cross-session reauth, forged owner, same-count revision edits, and rolls back failed transactions cleanly", async () => {
     const server = new SyntheticResetServer();
     const accA = server.createAccount("acct-A", "a@example.test");
     server.createAccount("acct-B", "b@example.test");
-    accA.documents.set("doc-1", { id: "doc-1", content: "Secret A" });
+    accA.documents.set("doc-1", { id: "doc-1", content: "Secret A", revision: 1 });
 
-    let authIatSec = Math.floor(server.nowMs / 1000);
-    const backendA = server.backendFor("acct-A", () => authIatSec);
-    const backendB = server.backendFor("acct-B", () => authIatSec);
+    let sessionA = "sess-A-1";
+    const backendA = server.backendFor("acct-A", () => sessionA);
+    const backendB = server.backendFor("acct-B", () => "sess-B-1");
 
     const chal = await backendA.prepareReset("op-invalid-checks");
     expect(chal.counts.activePages).toBe(1);
-    expect(chal.authFresh).toBe(true);
+    expect(chal.reauthRequired).toBe(true);
 
     // 1. Incorrect phrase rejected
     await expect(
@@ -310,7 +352,16 @@ describe("Phase 9B — Reset account data (isolated disposable accounts A, B, an
       }),
     ).rejects.toThrow(/Confirmation phrase mismatch/i);
 
-    // 2. Forged owner (Account B tries to use Account A's challenge)
+    // 2. Missing server-verified reauth rejected (JWT iat alone is NEVER sufficient!)
+    await expect(
+      backendA.executeReset({
+        challengeId: chal.challengeId,
+        operationId: chal.operationId,
+        confirmationPhrase: RESET_CONFIRMATION_PHRASE,
+      }),
+    ).rejects.toThrow(/server-verified reauthentication/i);
+
+    // 3. Forged owner (Account B tries to use Account A's challenge)
     await expect(
       backendB.executeReset({
         challengeId: chal.challengeId,
@@ -319,19 +370,20 @@ describe("Phase 9B — Reset account data (isolated disposable accounts A, B, an
       }),
     ).rejects.toThrow(/Invalid or mismatched/i);
 
-    // 3. Stale/expired authentication rejected (> 300s old)
-    authIatSec = Math.floor(server.nowMs / 1000) - 600;
+    // 4. Verify reauth interactively, then replay from a different session -> rejected!
+    await backendA.verifyReauth({ challengeId: chal.challengeId, password: "correct-password" });
+    sessionA = "sess-A-2";
     await expect(
       backendA.executeReset({
         challengeId: chal.challengeId,
         operationId: chal.operationId,
         confirmationPhrase: RESET_CONFIRMATION_PHRASE,
       }),
-    ).rejects.toThrow(/Fresh authentication required/i);
+    ).rejects.toThrow(/different session/i);
+    sessionA = "sess-A-1";
 
-    // Refresh auth, but mutate data after review -> stale counts rejected
-    authIatSec = Math.floor(server.nowMs / 1000);
-    accA.documents.set("doc-2", { id: "doc-2", content: "Simultaneous write" });
+    // 5. Same-count edit (still 1 active page, but revision incremented 1 -> 2) invalidates review!
+    accA.documents.set("doc-1", { id: "doc-1", content: "Edited secret A", revision: 2 });
     await expect(
       backendA.executeReset({
         challengeId: chal.challengeId,
@@ -340,8 +392,9 @@ describe("Phase 9B — Reset account data (isolated disposable accounts A, B, an
       }),
     ).rejects.toThrow(/changed since review/i);
 
-    // Re-prepare with fresh counts, then simulate interrupted DB transaction -> workspace intact!
+    // 6. Re-prepare + verify, then simulate interrupted DB transaction -> workspace intact!
     const chal2 = await backendA.prepareReset("op-rollback");
+    await backendA.verifyReauth({ challengeId: chal2.challengeId, password: "correct-password" });
     server.failNextTransaction = true;
     await expect(
       backendA.executeReset({
@@ -350,7 +403,7 @@ describe("Phase 9B — Reset account data (isolated disposable accounts A, B, an
         confirmationPhrase: RESET_CONFIRMATION_PHRASE,
       }),
     ).rejects.toThrow(/rolled back/i);
-    expect(accA.documents.size).toBe(2);
+    expect(accA.documents.size).toBe(1);
     expect(accA.generation).toBe(1);
   });
 
@@ -359,10 +412,10 @@ describe("Phase 9B — Reset account data (isolated disposable accounts A, B, an
     const accA = server.createAccount("acct-A", "a@example.test");
     const accB = server.createAccount("acct-B", "b@example.test");
 
-    accA.documents.set("old-note-A", { id: "old-note-A", content: "Old Account A note" });
+    accA.documents.set("old-note-A", { id: "old-note-A", content: "Old Account A note", revision: 1 });
     accA.goals.set("goal-A", { id: "goal-A", name: "Old Study" });
     accA.entries.set("entry-A", { id: "entry-A", goalId: "goal-A", amount: 25 });
-    accB.documents.set("note-B", { id: "note-B", content: "Account B private note" });
+    accB.documents.set("note-B", { id: "note-B", content: "Account B private note", revision: 1 });
 
     // Local device storage has Guest, Account A, Account B, and Supabase auth token
     localStorage.setItem("sp:supabase-auth", '{"access_token":"keep-me"}');
@@ -374,11 +427,11 @@ describe("Phase 9B — Reset account data (isolated disposable accounts A, B, an
 
     // Device B went offline at generation 1 with queued writes for Account A
     const deviceBGeneration = 1;
-    const authIatSec = Math.floor(server.nowMs / 1000);
-    const backendA = server.backendFor("acct-A", () => authIatSec);
+    const backendA = server.backendFor("acct-A", () => "sess-A-main");
 
-    // 1. Device A resets Account A
+    // 1. Device A resets Account A (with server-verified reauth)
     const chal = await backendA.prepareReset("op-decisive-reset");
+    await backendA.verifyReauth({ challengeId: chal.challengeId, password: "correct-password" });
     const res1 = await backendA.executeReset({
       challengeId: chal.challengeId,
       operationId: chal.operationId,
@@ -475,12 +528,12 @@ describe("Phase 9B — Reset account data (isolated disposable accounts A, B, an
   it("recovers safely from lost network response after commit and retries blocked local IndexedDB cleanup without repeating server delete", async () => {
     const server = new SyntheticResetServer();
     const accA = server.createAccount("acct-A", "a@example.test");
-    accA.documents.set("d1", { id: "d1", content: "Old" });
+    accA.documents.set("d1", { id: "d1", content: "Old", revision: 1 });
     setStoredWorkspaceGeneration("acct-A", 1);
 
-    const authIatSec = Math.floor(server.nowMs / 1000);
-    const backendA = server.backendFor("acct-A", () => authIatSec);
+    const backendA = server.backendFor("acct-A", () => "sess-lost");
     const chal = await backendA.prepareReset("op-lost-response");
+    await backendA.verifyReauth({ challengeId: chal.challengeId, password: "correct-password" });
 
     // Client wrote durable pending marker before submit, server committed, then network dropped before response reached browser
     writePendingReset(

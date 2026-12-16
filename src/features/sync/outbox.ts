@@ -16,6 +16,8 @@ export type OutboxOperation = {
   localVersion?: string;
   /** Monotonic IndexedDB durable mutation generation represented by this operation. */
   localGeneration?: number;
+  /** Server workspace generation when this edit was queued. NEVER relabeled across resets. */
+  workspaceGeneration?: number;
   createdAt: number;
   updatedAt: number;
   attempts: number;
@@ -44,6 +46,7 @@ type MetaRecord =
   | { key: "docBases"; map: Record<string, string> }
   | { key: "lastSyncedAt"; value: string | null }
   | { key: "bootstrapped"; value: boolean }
+  | { key: "workspaceGeneration"; value: number }
   | { key: "importLedger"; fingerprint: string; importedAt: string };
 
 interface SyncDB extends DBSchema {
@@ -98,6 +101,7 @@ export type SyncStore = {
     payload: Record<string, unknown>;
     localVersion?: string;
     localGeneration?: number;
+    workspaceGeneration?: number;
     operationId?: string;
     coalesce?: boolean;
   }): Promise<OutboxOperation>;
@@ -131,6 +135,9 @@ export type SyncStore = {
   setLastSyncedAt(iso: string | null): Promise<void>;
   isBootstrapped(): Promise<boolean>;
   setBootstrapped(value: boolean): Promise<void>;
+  getWorkspaceGeneration(): Promise<number | null>;
+  setWorkspaceGeneration(generation: number): Promise<void>;
+  clearWorkingStateForGeneration(nextGeneration: number): Promise<void>;
   getImportLedger(): Promise<{ fingerprint: string; importedAt: string } | null>;
   setImportLedger(fingerprint: string): Promise<void>;
   getConflicts(): Promise<SyncConflict[]>;
@@ -175,7 +182,11 @@ export function createSyncStore(workspaceId = scope): SyncStore {
       // or append a fresh follow-up op behind the in-flight operation.
       if (input.coalesce !== false && !input.operationId) {
         const coalescable = existingForEntity.find(
-          (op) => !op.inFlight && op.baseRevision === resolvedBaseRevision && op.ownerId === input.ownerId,
+          (op) =>
+            !op.inFlight &&
+            op.baseRevision === resolvedBaseRevision &&
+            op.ownerId === input.ownerId &&
+            op.workspaceGeneration === input.workspaceGeneration,
         );
         if (coalescable) {
           // Never allow a delayed older async mutation to overwrite a newer queued mutation!
@@ -232,6 +243,7 @@ export function createSyncStore(workspaceId = scope): SyncStore {
         payload: input.payload,
         localVersion: input.localVersion,
         localGeneration: input.localGeneration,
+        workspaceGeneration: input.workspaceGeneration,
         createdAt: now,
         updatedAt: now,
         attempts: 0,
@@ -456,6 +468,36 @@ export function createSyncStore(workspaceId = scope): SyncStore {
     async setBootstrapped(value) {
       const db = await getDb();
       await db.put("meta", { key: "bootstrapped", value });
+    },
+
+    async getWorkspaceGeneration() {
+      const db = await getDb();
+      const rec = await db.get("meta", "workspaceGeneration");
+      return rec?.key === "workspaceGeneration" ? rec.value : null;
+    },
+
+    async setWorkspaceGeneration(generation) {
+      if (!Number.isInteger(generation) || generation < 1) return;
+      const db = await getDb();
+      await db.put("meta", { key: "workspaceGeneration", value: generation });
+    },
+
+    async clearWorkingStateForGeneration(nextGeneration) {
+      const db = await getDb();
+      const tx = db.transaction(["outbox", "meta", "conflicts"], "readwrite");
+      await tx.objectStore("outbox").clear();
+      await tx.objectStore("conflicts").clear();
+      const meta = tx.objectStore("meta");
+      await meta.put({ key: "cursor", seq: 0 });
+      await meta.put({ key: "revisions", map: {} });
+      await meta.put({ key: "tombstones", map: {} });
+      await meta.put({ key: "docBases", map: {} });
+      await meta.put({ key: "bootstrapped", value: false });
+      await meta.put({ key: "lastSyncedAt", value: null });
+      if (Number.isInteger(nextGeneration) && nextGeneration >= 1) {
+        await meta.put({ key: "workspaceGeneration", value: nextGeneration });
+      }
+      await tx.done;
     },
 
     async getImportLedger() {

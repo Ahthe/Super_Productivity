@@ -56,8 +56,9 @@ describe("Phase 9B — Reset account dialog UI safeguards (isolated browser test
           completions: 5,
         },
         expiresAt: new Date(Date.now() + 300_000).toISOString(),
-        authFresh: true,
+        reauthRequired: true,
       })),
+      verifyReauth: vi.fn(async () => ({ verified: true, verifiedAt: new Date().toISOString() })),
       executeReset,
       getResetStatus: vi.fn(),
     };
