@@ -61,6 +61,8 @@ export function Unfinished({ close, openToday }: { close: () => void; openToday:
   const past = docs
     .filter((d) => d.dateKey && d.dateKey < today && d.tasks?.some((t) => !t.checked && t.title))
     .sort((a, b) => (b.dateKey ?? "").localeCompare(a.dateKey ?? ""));
+  const allUnfinishedIds = past.flatMap((d) => (d.tasks ?? []).filter((t) => !t.checked && t.title).map((t) => t.id));
+  const allSelected = allUnfinishedIds.length > 0 && selected.size === allUnfinishedIds.length;
   return (
     <Sheet title="Review unfinished" close={close}>
       {undo ? (
@@ -85,31 +87,64 @@ export function Unfinished({ close, openToday }: { close: () => void; openToday:
         </>
       ) : (
         <>
+          {allUnfinishedIds.length > 1 && (
+            <div className="mb-2 flex items-center justify-between px-1 text-xs text-[var(--sp-text-secondary)]">
+              <span className="tabular-nums">
+                {selected.size > 0
+                  ? `${selected.size} of ${allUnfinishedIds.length} selected`
+                  : `${allUnfinishedIds.length} unfinished tasks`}
+              </span>
+              <button
+                type="button"
+                className="!min-h-7 !min-w-0 px-2.5 text-xs font-medium text-[var(--sp-accent)]"
+                onClick={() => select(allSelected ? new Set() : new Set(allUnfinishedIds))}
+              >
+                {allSelected ? "Clear all" : "Select all"}
+              </button>
+            </div>
+          )}
           <div className="sp-scroll">
-            {!past.length && <p>No unfinished tasks on earlier days.</p>}
+            {!past.length && <p>All clear — no unfinished tasks on earlier days.</p>}
             {past.map((d) => (
               <section key={d.id}>
                 <h3>{dayLabel(d.dateKey ?? "")}</h3>
                 {d.tasks
                   ?.filter((t) => !t.checked && t.title)
-                  .map((t) => (
-                    <label key={t.id} className="flex min-h-11 items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={selected.has(t.id)}
-                        onChange={() => {
-                          const next = new Set(selected);
-                          if (!next.delete(t.id)) next.add(t.id);
-                          select(next);
-                        }}
-                      />
-                      {t.title} <small className="ml-auto">{goals.goals.find((g) => g.id === t.goalId)?.name}</small>
-                    </label>
-                  ))}
+                  .map((t) => {
+                    const isChecked = selected.has(t.id);
+                    const goalName = goals.goals.find((g) => g.id === t.goalId)?.name;
+                    return (
+                      <label
+                        key={t.id}
+                        className={`my-1 flex min-h-11 cursor-pointer items-center gap-3 rounded-[var(--sp-radius-sm)] border px-3 py-2 text-sm transition-[background-color,border-color,transform] duration-150 active:scale-[0.99] ${
+                          isChecked
+                            ? "border-[color-mix(in_srgb,var(--sp-accent)_45%,transparent)] bg-[var(--sp-accent-soft)] text-[var(--sp-text)]"
+                            : "border-transparent hover:bg-[var(--sp-hover)]"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          className="size-4 shrink-0 cursor-pointer accent-[var(--sp-accent)]"
+                          checked={isChecked}
+                          onChange={() => {
+                            const next = new Set(selected);
+                            if (!next.delete(t.id)) next.add(t.id);
+                            select(next);
+                          }}
+                        />
+                        <span className="min-w-0 flex-1 break-words">{t.title}</span>
+                        {goalName && (
+                          <small className="shrink-0 rounded-md bg-[var(--sp-hover)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--sp-text-secondary)]">
+                            {goalName}
+                          </small>
+                        )}
+                      </label>
+                    );
+                  })}
               </section>
             ))}
           </div>
-          {error && <p>Check for an unclosed code block on today's paper before moving tasks.</p>}
+          {error && <p role="alert">Check for an unclosed code block on today's paper before moving tasks.</p>}
           {past.length > 0 && (
             <div className="sp-actions">
               <button type="button" onClick={close}>
@@ -136,7 +171,7 @@ export function Unfinished({ close, openToday }: { close: () => void; openToday:
                   });
                 }}
               >
-                Move to today
+                {selected.size > 0 ? `Move to today (${selected.size})` : "Move to today"}
               </button>
             </div>
           )}

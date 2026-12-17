@@ -967,3 +967,182 @@ test("14. falls back to Gemini Native TTS (wrapping PCM into RIFF/WAVE) and degr
   assert.equal(gracefulData.reply, "Let's start with your top priority.");
   assert.equal(gracefulData.speechAudioBase64, undefined);
 });
+
+test("15. progressive prompt composition shrinks system prompt by intent and lowers deterministic action temperature", async () => {
+  const captured: Array<{ prompt: string; temp: number }> = [];
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/auth/v1/user")) {
+      return new Response(JSON.stringify({ id: "user-prog" }), { status: 200 });
+    }
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    captured.push({
+      prompt: body.systemInstruction?.parts?.[0]?.text ?? "",
+      temp: body.generationConfig?.temperature ?? -1,
+    });
+    return new Response(
+      JSON.stringify({
+        candidates: [{
+          content: {
+            parts: [{
+              text: JSON.stringify({
+                transcript: "ok",
+                reply: "Done.",
+                tasks: [],
+                clarification: null,
+              }),
+            }],
+          },
+        }],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  };
+
+  const limiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 20 });
+  for (const [text, intent] of [
+    ["open calendar", "navigation"],
+    ["add gym tomorrow 6 to 7 AM", "capture"],
+    ["plan my day", "coaching"],
+  ] as const) {
+    const res = await handleMewCapture(
+      makeAuthRequest({
+        text,
+        locale: "en-US",
+        timeZone: "America/Detroit",
+        localDate: "2026-12-16",
+        assistant: { intent },
+      }),
+      BASE_ENV,
+      { fetchImpl: mockFetch, rateLimiter: limiter },
+    );
+    assert.equal(res.status, 200);
+  }
+
+  assert.equal(captured.length, 3);
+  const [nav, cap, coachTurn] = captured;
+  assert.ok(nav.prompt.length < coachTurn.prompt.length * 0.55, "navigation prompt should be <55% of full coaching prompt");
+  assert.ok(cap.prompt.length < coachTurn.prompt.length * 0.75, "capture prompt should be <75% of full coaching prompt");
+  assert.equal(nav.temp, 0.25);
+  assert.equal(cap.temp, 0.25);
+  assert.equal(coachTurn.temp, 0.45);
+});
+
+test("16. mechanical guardrails canonicalize valid aliases, strip hallucinated tags, and validate memoryBucket", async () => {
+  const mockFetch: typeof fetch = async (input) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/auth/v1/user")) {
+      return new Response(JSON.stringify({ id: "user-guard" }), { status: 200 });
+    }
+    return new Response(
+      JSON.stringify({
+        candidates: [{
+          content: {
+            parts: [{
+              text: JSON.stringify({
+                transcript: "Add gym at 6 and dentist at 3, remember I like morning workouts",
+                reply: "Added both and saved your routine.",
+                memory: "Prefers morning workouts",
+                memoryBucket: "routines",
+                tasks: [
+                  { title: "Gym", alias: "#GYM", date: "2026-12-17", start: "06:00", end: "07:00" },
+                  { title: "Dentist", alias: "hallucinated_tag", date: "2026-12-17", start: "15:00", end: "16:00" },
+                ],
+                clarification: null,
+              }),
+            }],
+          },
+        }],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  };
+
+  const res = await handleMewCapture(
+    makeAuthRequest({
+      text: "Add gym at 6 and dentist at 3",
+      locale: "en-US",
+      timeZone: "America/Detroit",
+      localDate: "2026-12-16",
+      assistant: {
+        intent: "capture",
+        categories: [{ name: "Gym", alias: "gym" }],
+      },
+    }),
+    BASE_ENV,
+    { fetchImpl: mockFetch, rateLimiter: new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 10 }) },
+  );
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(data.tasks.length, 2);
+  assert.equal(data.tasks[0].alias, "gym");
+  assert.equal(data.tasks[1].alias, undefined);
+  assert.equal(data.memory, "Prefers morning workouts");
+  assert.equal(data.memoryBucket, "routines");
+
+  // Also test invalid memoryBucket directly and forgetMemory forwarding
+  const cleaned = validateModelOutput({
+    transcript: "remember this",
+    reply: "Saved.",
+    memory: "Likes green tea",
+    memoryBucket: "invalid_folder",
+    forgetMemory: "wake up at 6 AM",
+    tasks: [],
+    clarification: null,
+  });
+  assert.equal(cleaned.memory, "Likes green tea");
+  assert.equal(cleaned.memoryBucket, undefined);
+  assert.equal(cleaned.forgetMemory, "wake up at 6 AM");
+});
+
+test("17. routes laziness pushback and daily reviews to strong Islamic coach prompt with pattern accountability", async () => {
+  let capturedPrompt = "";
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/auth/v1/user")) {
+      return new Response(JSON.stringify({ id: "user-coach-1" }), { status: 200 });
+    }
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    capturedPrompt = body.systemInstruction?.parts?.[0]?.text ?? "";
+    return new Response(
+      JSON.stringify({
+        candidates: [{
+          content: {
+            parts: [{
+              text: JSON.stringify({
+                transcript: "Hey I'm feeling lazy today and tomorrow and day after tomorrow",
+                reply: "No, we're not throwing away three days to laziness. You skipped Read Quran three days straight — what's really going on? Say Bismillah and give me 15 minutes right now.",
+                tasks: [],
+                clarification: null,
+              }),
+            }],
+          },
+        }],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  };
+
+  const res = await handleMewCapture(
+    makeAuthRequest({
+      text: "Hey I'm feeling lazy today and tomorrow and day after tomorrow",
+      locale: "en-US",
+      timeZone: "America/Detroit",
+      localDate: "2026-12-16",
+      assistant: {
+        todayDone: 0,
+        todayOpen: 3,
+        patterns: {
+          repeatedMissed: [{ task: "Read Quran", daysMissed: 3 }],
+          consecutiveLowDays: 2,
+        },
+      },
+    }),
+    BASE_ENV,
+    { fetchImpl: mockFetch, rateLimiter: new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 10 }) },
+  );
+  assert.equal(res.status, 200);
+  assert.ok(capturedPrompt.includes("Anti-Laziness Stance"), "coaching prompt must enforce anti-laziness pushback");
+  assert.ok(capturedPrompt.includes("patterns.repeatedMissed"), "coaching prompt must inspect multi-day missed patterns");
+  assert.ok(capturedPrompt.includes("muhasabah"), "coaching prompt must carry authentic Islamic coaching ethos");
+});

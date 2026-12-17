@@ -59,17 +59,21 @@ const CSS = `
 :where(.dark) .as-root:not(.dark){--background:#fff;--foreground:#0a0a0a;--card:#fff;--card-foreground:#0a0a0a;--muted:#f5f5f5;--muted-foreground:#6b6b6b;--border:#e5e5e5;--primary:#171717;--primary-foreground:#fafafa}
 .as-root :focus-visible{outline:2px solid var(--foreground);outline-offset:2px}
 .as-coral :focus-visible,.as-navy :focus-visible{outline-color:currentColor}
-.as-switch{display:inline-flex;min-width:0;gap:4px;padding:4px;background:var(--as-cell);border-radius:13px}
-.as-switch button{display:inline-flex;white-space:nowrap;flex:1 0 auto;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:0 12px;font-size:12.5px;font-weight:600;border-radius:9px;color:var(--muted-foreground);transition:background-color .15s,color .15s,box-shadow .15s,transform .1s}
-.as-switch button:active{transform:scale(.97)}
-.as-switch button[aria-pressed=true]{background:var(--card);color:var(--foreground);box-shadow:0 1px 4px #0002}
+.as-switch{display:inline-flex;min-width:0;gap:4px;padding:3.5px;background:var(--as-cell);border-radius:12px;box-shadow:var(--sp-shadow-well,inset 0 1px 2px rgb(0 0 0/.06))}
+.as-switch button{display:inline-flex;white-space:nowrap;flex:1 0 auto;align-items:center;justify-content:center;gap:6px;min-height:35px;padding:0 12px;font-size:12.5px;font-weight:600;border-radius:9px;color:var(--muted-foreground);transition:background-color .14s cubic-bezier(.2,0,0,1),color .14s cubic-bezier(.2,0,0,1),box-shadow .16s cubic-bezier(.2,0,0,1),transform .15s cubic-bezier(.22,1.12,.36,1)}
+.as-switch button:hover:not([aria-pressed=true]){color:var(--foreground)}
+.as-switch button:active{transform:scale(.955)}
+.as-switch button[aria-pressed=true]{background:var(--card);color:var(--foreground);box-shadow:var(--sp-shadow-pill,0 1.5px 4px #0002)}
 .as-switch button[aria-pressed=true] svg{color:var(--as-text-coral)}
 @media(pointer:coarse){.as-switch button{min-height:44px}}
 .as-root.dark .as-hc[data-month]:is(.l3,.l4){color:#061d16;font-weight:600}
 .as-weekdays{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center;font-size:11px;opacity:.7;margin-bottom:6px}
-.as-root .as-hc[data-month],.as-future{aspect-ratio:auto;height:34px;display:grid;place-items:center;font-size:12px;border-radius:7px;font-variant-numeric:tabular-nums}
+.as-root .as-hc[data-month],.as-future{aspect-ratio:auto;height:34px;display:grid;place-items:center;font-size:12px;border-radius:8px;font-variant-numeric:tabular-nums}
 .as-future{opacity:.4;background:var(--as-cell)}
-.as-hc{display:block;aspect-ratio:1;border-radius:4px;background:var(--as-cell);transition:background-color .5s,box-shadow .2s}
+.as-hc{display:block;aspect-ratio:1;border-radius:4.5px;background:var(--as-cell);transition:background-color .35s,box-shadow .16s,transform .15s cubic-bezier(.22,1.12,.36,1)}
+button.as-hc:hover{transform:scale(1.13);z-index:2;position:relative}
+button.as-hc[data-month]:hover{transform:scale(1.05)}
+button.as-hc:active{transform:scale(.93)}
 .as-hc.l1{background:color-mix(in oklab,var(--as-coral) 30%,var(--as-panel))}
 .as-hc.l2{background:color-mix(in oklab,var(--as-coral) 55%,var(--as-panel))}
 .as-hc.l3{background:color-mix(in oklab,var(--as-coral) 80%,var(--as-panel))}
@@ -285,7 +289,7 @@ export default function ArdeoStreak({
                 <button
                   type="button"
                   onClick={onLog}
-                  className="mb-1 inline-flex h-11 items-center justify-center gap-2 rounded-full bg-[var(--as-deep)] px-5 text-[14.5px] font-semibold text-[var(--as-on-deep)] shadow-[0_10px_20px_-12px_rgb(0_0_0/.6)] transition-transform duration-300 hover:-translate-y-px active:translate-y-0"
+                  className="mb-1 inline-flex h-11 items-center justify-center gap-2 rounded-full bg-[var(--as-deep)] px-5 text-[14.5px] font-semibold text-[var(--as-on-deep)] shadow-[0_10px_22px_-10px_rgb(0_0_0/.62),inset_0_1px_0_rgb(255_255_255/.14)] transition-[transform,box-shadow,filter] duration-150 ease-[cubic-bezier(0.22,1.12,0.36,1)] hover:-translate-y-0.5 hover:brightness-110 active:translate-y-0 active:scale-[0.96]"
                 >
                   <Plus size={16} strokeWidth={2.2} aria-hidden="true" />
                   {canLog ? "Log" : "New goal"}
@@ -364,7 +368,7 @@ export default function ArdeoStreak({
                         type="button"
                         aria-label="Manage goals"
                         onClick={manage}
-                        className="grid h-9 w-9 place-items-center rounded-full shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--as-on-deep)_25%,transparent)] transition-colors hover:bg-white/10"
+                        className="grid h-9 w-9 place-items-center rounded-full shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--as-on-deep)_25%,transparent)] transition-[background-color,transform] duration-150 ease-[cubic-bezier(0.22,1.12,0.36,1)] hover:bg-white/12 active:scale-[0.92]"
                       >
                         <Pencil size={15} aria-hidden="true" />
                       </button>

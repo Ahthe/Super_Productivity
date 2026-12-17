@@ -16,6 +16,15 @@ export const MAX_CLARIFICATION_LENGTH = 500;
 export const MAX_TASKS = 25;
 export const MAX_ACTIONS = 4;
 
+export const ALLOWED_MEMORY_BUCKETS = [
+  "preferences",
+  "routines",
+  "projects",
+  "general",
+] as const;
+
+export type AllowedMemoryBucket = (typeof ALLOWED_MEMORY_BUCKETS)[number];
+
 export const ALLOWED_VIEW_TARGETS = [
   "calendar",
   "dashboard",
@@ -72,6 +81,8 @@ export type MewCaptureResponse = {
   clarification: string | null;
   reply?: string;
   memory?: string;
+  memoryBucket?: AllowedMemoryBucket;
+  forgetMemory?: string;
   actions?: MewAgentAction[];
   endConversation?: boolean;
   speechAudioBase64?: string;
@@ -230,6 +241,11 @@ export function validateCaptureInput(raw: unknown): MewCaptureInput {
 }
 
 const VIEW_SET = new Set<string>(ALLOWED_VIEW_TARGETS);
+const MEMORY_BUCKET_SET = new Set<string>(ALLOWED_MEMORY_BUCKETS);
+
+export type ValidateOutputOptions = {
+  allowedAliases?: string[] | null;
+};
 
 function sanitizeActions(rawActions: unknown): MewAgentAction[] {
   if (!Array.isArray(rawActions)) return [];
@@ -255,7 +271,7 @@ function sanitizeActions(rawActions: unknown): MewAgentAction[] {
  * Strictly validates and normalizes raw parsed JSON from Gemini so the client
  * always receives a safe, contract-compliant payload.
  */
-export function validateModelOutput(raw: unknown): MewCaptureResponse {
+export function validateModelOutput(raw: unknown, opts: ValidateOutputOptions = {}): MewCaptureResponse {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new InputValidationError("INVALID_MODEL_OUTPUT", 502, "Model returned an unexpected response shape.");
   }
@@ -280,6 +296,10 @@ export function validateModelOutput(raw: unknown): MewCaptureResponse {
     throw new InputValidationError("INVALID_MODEL_OUTPUT", 502, "Model output tasks field must be an array.");
   }
 
+  const aliasMap = opts.allowedAliases
+    ? new Map(opts.allowedAliases.map((a) => [a.toLowerCase(), a]))
+    : null;
+
   const tasks: MewCaptureTask[] = [];
   for (const item of obj.tasks) {
     if (tasks.length >= MAX_TASKS) break;
@@ -294,12 +314,20 @@ export function validateModelOutput(raw: unknown): MewCaptureResponse {
     // An end time without a start time is invalid; discard it cleanly rather than inventing a start.
     const end = start && isValidTimeHHMM(rec.end) && rec.end !== start ? rec.end : null;
 
-    const alias = typeof rec.alias === "string" ? rec.alias.trim().replace(/^#/, "").slice(0, 64) : "";
-    tasks.push({ title, date, start, end, ...(alias && !/\s/.test(alias) ? { alias } : {}) });
+    const rawAlias = typeof rec.alias === "string" ? rec.alias.trim().replace(/^#/, "").slice(0, 64) : "";
+    let alias = rawAlias && !/\s/.test(rawAlias) ? rawAlias : "";
+    // Mechanical guardrail: when workspace aliases were supplied, canonicalize or strip hallucinated tags.
+    if (alias && aliasMap) {
+      alias = aliasMap.get(alias.toLowerCase()) ?? "";
+    }
+    tasks.push({ title, date, start, end, ...(alias ? { alias } : {}) });
   }
 
   const reply = typeof obj.reply === "string" ? obj.reply.trim().slice(0, 1200) : "";
   const memory = typeof obj.memory === "string" ? obj.memory.trim().slice(0, 200) : "";
+  const rawBucket = typeof obj.memoryBucket === "string" ? obj.memoryBucket.trim().toLowerCase() : "";
+  const memoryBucket = memory && MEMORY_BUCKET_SET.has(rawBucket) ? (rawBucket as AllowedMemoryBucket) : undefined;
+  const forgetMemory = typeof obj.forgetMemory === "string" ? obj.forgetMemory.trim().slice(0, 160) : "";
   const actions = sanitizeActions(obj.actions);
   const endConversation = obj.endConversation === true;
 
@@ -308,6 +336,8 @@ export function validateModelOutput(raw: unknown): MewCaptureResponse {
     tasks,
     clarification,
     ...(memory ? { memory } : {}),
+    ...(memoryBucket ? { memoryBucket } : {}),
+    ...(forgetMemory ? { forgetMemory } : {}),
     ...(reply ? { reply } : {}),
     ...(actions.length ? { actions } : {}),
     ...(endConversation ? { endConversation: true } : {}),
@@ -318,6 +348,17 @@ export const GEMINI_RESPONSE_SCHEMA = {
   type: "OBJECT",
   properties: {
     memory: { type: "STRING", nullable: true },
+    memoryBucket: {
+      type: "STRING",
+      nullable: true,
+      enum: [...ALLOWED_MEMORY_BUCKETS],
+      description: "Virtual folder for memory: preferences, routines, projects, or general.",
+    },
+    forgetMemory: {
+      type: "STRING",
+      nullable: true,
+      description: "Short phrase matching a saved memory to erase when the user explicitly asks to forget it.",
+    },
     reply: { type: "STRING" },
     endConversation: {
       type: "BOOLEAN",

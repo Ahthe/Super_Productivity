@@ -8,9 +8,9 @@ import { usePrefersReducedMotion } from "../../../utils/hooks/use-cursor-motion"
 
 const SPRING_CONFIG = {
   type: "spring" as const,
-  stiffness: 260,
-  damping: 32,
-  mass: 0.8,
+  stiffness: 320,
+  damping: 30,
+  mass: 0.72,
 };
 
 const REDUCED_TRANSITION = { duration: 0.01 };
@@ -290,7 +290,7 @@ export const DocumentDock = memo(({ onNavigate, onNew }: DocumentDockProps) => {
                   if (isDragging) return;
                   onNavigate(index);
                 }}
-                className={`relative flex h-full w-full flex-col overflow-hidden rounded-[var(--sp-radius-md)] border text-left transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sp-focus-ring)] ${
+                className={`relative flex h-full w-full flex-col overflow-hidden rounded-[var(--sp-radius-md)] border text-left transition-[border-color,background-color,box-shadow,transform] duration-150 ease-[cubic-bezier(0.22,1.12,0.36,1)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sp-focus-ring)] active:scale-[0.97] ${
                   isActive
                     ? "border-[var(--sp-accent)] bg-[var(--sp-elevated)] shadow-[var(--sp-shadow-dialog)]"
                     : "border-[var(--sp-border-strong)] bg-[var(--sp-menu)] shadow-[var(--sp-shadow-menu)] hover:border-[var(--sp-text-muted)]"
@@ -332,7 +332,7 @@ export const DocumentDock = memo(({ onNavigate, onNew }: DocumentDockProps) => {
               handleDockMouseLeave();
               onNew();
             }}
-            className="absolute z-[130] flex size-11 items-center justify-center rounded-full border border-[var(--sp-border-strong)] bg-[var(--sp-elevated)] text-[var(--sp-text)] shadow-[var(--sp-shadow-menu)] transition-colors duration-150 hover:bg-[var(--sp-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sp-focus-ring)]"
+            className="absolute z-[130] flex size-11 items-center justify-center rounded-full border border-[var(--sp-border-strong)] bg-[var(--sp-elevated)] text-[var(--sp-text)] shadow-[var(--sp-shadow-menu)] transition-[background-color,transform,box-shadow] duration-150 ease-[cubic-bezier(0.22,1.12,0.36,1)] hover:scale-[1.06] hover:bg-[var(--sp-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sp-focus-ring)] active:scale-[0.93]"
             style={{
               left: `calc(50% + ${newButtonOffsetX}px)`,
               bottom: 14,

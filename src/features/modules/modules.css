@@ -2,34 +2,71 @@
   visibility: hidden;
 }
 
-/* Elevated, strictly opaque slash command menu */
+/* Elevated, strictly opaque frosted slash command menu */
 .cm-tooltip.sp-commands,
 .cm-editor .cm-tooltip.sp-commands {
   display: grid;
   gap: 2px;
-  width: min(272px, calc(100vw - 24px));
-  max-height: min(60dvh, 392px);
+  width: min(296px, calc(100vw - 24px));
+  max-height: min(60dvh, 412px);
   overflow-y: auto;
   overscroll-behavior: contain;
-  background-color: var(--sp-menu, #ffffff);
+  background-color: color-mix(in srgb, var(--sp-menu, #ffffff) 96%, transparent);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
   color: var(--sp-text, #202124);
   padding: 5px;
-  border: 1px solid var(--sp-border, #e5e7eb);
-  border-radius: var(--sp-radius-md, 12px);
-  box-shadow: var(--sp-shadow-menu, 0 12px 32px rgba(0, 0, 0, 0.25));
+  border: 1px solid var(--sp-border-strong, #d1d5db);
+  border-radius: 14px;
+  box-shadow: var(--sp-shadow-menu, 0 14px 36px rgba(0, 0, 0, 0.25));
   z-index: 80;
   font:
     13.5px / 1.4 "Inter",
     system-ui,
     sans-serif;
   scrollbar-width: none;
+  animation: sp-cmd-pop var(--sp-dur-menu, 165ms) var(--sp-ease-spring, cubic-bezier(0.22, 1.12, 0.36, 1));
+}
+
+@keyframes sp-cmd-pop {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .dark .cm-tooltip.sp-commands,
 .dark .cm-editor .cm-tooltip.sp-commands {
-  background-color: var(--sp-menu, #171c23);
+  background-color: color-mix(in srgb, var(--sp-menu, #171c23) 96%, transparent);
   color: var(--sp-text, #e6edf3);
-  border-color: var(--sp-border, #292f38);
+  border-color: var(--sp-border-strong, #37404c);
+}
+
+.sp-commands-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 9px 5px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--sp-text-muted);
+  border-bottom: 1px solid color-mix(in srgb, var(--sp-border) 70%, transparent);
+  margin-bottom: 2px;
+}
+
+.sp-commands-header kbd {
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+  opacity: 0.85;
 }
 
 .cm-editor .cm-tooltip.sp-commands::-webkit-scrollbar {
@@ -55,32 +92,56 @@
 .sp-commands button {
   padding: 0 10px;
   min-height: 38px;
-  border-radius: var(--sp-radius-sm, 8px);
+  border-radius: 9px;
   color: var(--sp-text, #202124);
   background: transparent;
   text-align: left;
   font-weight: 500;
-  transition: background-color var(--sp-dur-hover, 120ms) var(--sp-ease-out, ease-out);
+  transition:
+    background-color var(--sp-dur-hover, 130ms) var(--sp-ease-snappy, ease-out),
+    color var(--sp-dur-hover, 130ms) var(--sp-ease-snappy, ease-out),
+    transform 140ms var(--sp-ease-spring, ease-out);
+}
+
+.sp-commands button:active {
+  transform: scale(0.98);
+  transition-duration: var(--sp-dur-press, 95ms);
 }
 
 .sp-agenda button {
   text-align: left;
   font-weight: 550;
   color: var(--sp-text);
-  border-radius: var(--sp-radius-xs);
-  padding: 4px 6px;
-  margin: 0 -6px;
+  border-radius: 8px;
+  padding: 6px 8px;
+  margin: 0 -8px;
+  transition:
+    background-color var(--sp-dur-hover, 130ms) var(--sp-ease-snappy, ease-out),
+    transform 140ms var(--sp-ease-spring, ease-out);
+}
+
+.sp-agenda button:active {
+  transform: scale(0.99);
 }
 
 .sp-panel select,
 .sp-prefs button {
   max-width: 80%;
   padding: 6px 10px;
-  border-radius: var(--sp-radius-sm);
+  border-radius: 9px;
   background: var(--sp-menu);
   border: 1px solid var(--sp-border);
   color: var(--sp-text);
   font-size: 13px;
+  font-weight: 500;
+  transition:
+    background-color var(--sp-dur-hover, 130ms) var(--sp-ease-snappy, ease-out),
+    border-color var(--sp-dur-hover, 130ms) var(--sp-ease-snappy, ease-out),
+    transform 140ms var(--sp-ease-spring, ease-out);
+}
+
+.sp-prefs button:active {
+  transform: scale(0.96);
 }
 
 .sp-panel > header button {
@@ -91,9 +152,16 @@
   height: 34px;
   justify-content: center;
   color: var(--sp-text-secondary);
-  border-radius: 10px;
+  border-radius: 9px;
   font-size: 16px;
-  transition: background-color var(--sp-dur-hover, 120ms) var(--sp-ease-out, ease-out);
+  transition:
+    background-color var(--sp-dur-hover, 130ms) var(--sp-ease-snappy, ease-out),
+    color var(--sp-dur-hover, 130ms) var(--sp-ease-snappy, ease-out),
+    transform 140ms var(--sp-ease-spring, ease-out);
+}
+
+.sp-panel > header button:active {
+  transform: scale(0.91);
 }
 
 @media (pointer: coarse) {
@@ -138,14 +206,19 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .sp-commands button[aria-selected="false"]:hover .sp-cmd-main {
-    text-decoration: underline;
-    text-underline-offset: 3px;
+  .sp-commands button[aria-selected="false"]:hover {
+    background: var(--sp-hover, rgba(128, 128, 128, 0.08));
   }
 }
 
 .sp-commands button[aria-selected="true"] {
   background: var(--sp-selected, rgba(128, 128, 128, 0.14));
+  box-shadow: inset 2.5px 0 0 var(--sp-accent, #176b54);
+}
+
+.sp-commands button[aria-selected="true"] small {
+  color: var(--sp-text);
+  opacity: 0.78;
 }
 
 .sp-commands button:focus-visible {
@@ -181,9 +254,15 @@
   background: var(--sp-surface);
   border: 1px solid var(--sp-border);
   border-radius: 16px;
-  padding: 4px;
+  box-shadow: var(--sp-shadow-subtle);
+  padding: 5px;
   overflow-wrap: anywhere;
   container-type: inline-size;
+  transition: border-color var(--sp-dur-hover, 130ms) ease, box-shadow var(--sp-dur-hover, 130ms) ease;
+}
+
+.sp-panel:hover {
+  border-color: var(--sp-border-strong);
 }
 
 [data-module]:focus .sp-panel {

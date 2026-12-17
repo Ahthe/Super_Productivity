@@ -57,11 +57,11 @@ const getSnapshotLineEntries = (content: string) => {
 
 const BUTTON_STYLES = {
   primary:
-    "inline-flex min-h-10 items-center justify-center rounded-[var(--sp-radius-sm)] bg-[var(--sp-primary-button)] px-3.5 py-1.5 text-sm font-medium text-[var(--sp-primary-button-text)] transition-colors hover:bg-[var(--sp-primary-button-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sp-focus-ring)]",
+    "inline-flex min-h-10 items-center justify-center rounded-[9px] bg-[var(--sp-primary-button)] px-3.5 py-1.5 text-sm font-semibold text-[var(--sp-primary-button-text)] shadow-[var(--sp-shadow-btn-primary)] transition-[background-color,transform] duration-150 ease-[cubic-bezier(0.22,1.12,0.36,1)] hover:-translate-y-0.5 hover:bg-[var(--sp-primary-button-hover)] active:translate-y-0 active:scale-[0.965] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sp-focus-ring)]",
   danger:
-    "inline-flex min-h-10 items-center justify-center rounded-[var(--sp-radius-sm)] bg-[var(--sp-danger-soft)] px-3 py-1.5 text-sm font-medium text-[var(--sp-danger)] transition-colors hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sp-focus-ring)]",
+    "inline-flex min-h-9 items-center justify-center rounded-[9px] bg-[var(--sp-danger-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--sp-danger)] transition-[background-color,opacity,transform] duration-150 ease-[cubic-bezier(0.22,1.12,0.36,1)] hover:opacity-90 active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sp-focus-ring)]",
   close:
-    "inline-flex min-h-10 items-center justify-center rounded-[var(--sp-radius-sm)] bg-[var(--sp-secondary-button)] px-4 py-1.5 text-sm font-medium text-[var(--sp-secondary-button-text)] transition-colors hover:bg-[var(--sp-secondary-button-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sp-focus-ring)]",
+    "inline-flex min-h-10 items-center justify-center rounded-[9px] border border-[var(--sp-border)] bg-[var(--sp-secondary-button)] px-4 py-1.5 text-sm font-medium text-[var(--sp-secondary-button-text)] transition-[background-color,transform] duration-150 ease-[cubic-bezier(0.22,1.12,0.36,1)] hover:bg-[var(--sp-secondary-button-hover)] active:scale-[0.965] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sp-focus-ring)]",
 } as const;
 
 export const HistoryModal = ({ isOpen, onClose, initialTabIndex = 0 }: HistoryModalProps) => {
@@ -197,12 +197,12 @@ export const HistoryModal = ({ isOpen, onClose, initialTabIndex = 0 }: HistoryMo
               <DialogPanel className="w-full max-w-4xl transform overflow-hidden rounded-[var(--sp-radius-lg)] border border-[var(--sp-border)] bg-[var(--sp-elevated)] p-4 text-left align-middle text-[var(--sp-text)] shadow-[var(--sp-shadow-dialog)] transition-all sm:p-6">
                 <TabGroup key={initialTabIndex} defaultIndex={initialTabIndex}>
                   <div className="flex items-center justify-between gap-3 border-b border-[var(--sp-border)] pb-3">
-                    <TabList className="inline-flex gap-1 rounded-[var(--sp-radius-sm)] border border-[var(--sp-border)] bg-[var(--sp-input-bg)] p-0.5">
+                    <TabList className="inline-flex gap-1 rounded-[10px] border border-[var(--sp-border)] bg-[var(--sp-input-bg)] p-1 shadow-[var(--sp-shadow-well)]">
                       <Tab
                         className={({ selected }) =>
-                          `min-h-9 rounded-[6px] px-3 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[var(--sp-focus-ring)] ${
+                          `min-h-8 rounded-[7px] px-3.5 text-sm font-medium transition-[background-color,color,box-shadow,transform] duration-150 ease-[cubic-bezier(0.22,1.12,0.36,1)] active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-[var(--sp-focus-ring)] ${
                             selected
-                              ? "bg-[var(--sp-elevated)] text-[var(--sp-text)] shadow-[var(--sp-shadow-subtle)]"
+                              ? "bg-[var(--sp-elevated)] font-semibold text-[var(--sp-text)] shadow-[var(--sp-shadow-pill)]"
                               : "text-[var(--sp-text-secondary)] hover:text-[var(--sp-text)]"
                           }`
                         }
@@ -211,9 +211,9 @@ export const HistoryModal = ({ isOpen, onClose, initialTabIndex = 0 }: HistoryMo
                       </Tab>
                       <Tab
                         className={({ selected }) =>
-                          `min-h-9 rounded-[6px] px-3 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[var(--sp-focus-ring)] ${
+                          `min-h-8 rounded-[7px] px-3.5 text-sm font-medium transition-[background-color,color,box-shadow,transform] duration-150 ease-[cubic-bezier(0.22,1.12,0.36,1)] active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-[var(--sp-focus-ring)] ${
                             selected
-                              ? "bg-[var(--sp-elevated)] text-[var(--sp-text)] shadow-[var(--sp-shadow-subtle)]"
+                              ? "bg-[var(--sp-elevated)] font-semibold text-[var(--sp-text)] shadow-[var(--sp-shadow-pill)]"
                               : "text-[var(--sp-text-secondary)] hover:text-[var(--sp-text)]"
                           }`
                         }
@@ -222,9 +222,9 @@ export const HistoryModal = ({ isOpen, onClose, initialTabIndex = 0 }: HistoryMo
                       </Tab>
                       <Tab
                         className={({ selected }) =>
-                          `min-h-9 rounded-[6px] px-3 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[var(--sp-focus-ring)] ${
+                          `min-h-8 rounded-[7px] px-3.5 text-sm font-medium transition-[background-color,color,box-shadow,transform] duration-150 ease-[cubic-bezier(0.22,1.12,0.36,1)] active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-[var(--sp-focus-ring)] ${
                             selected
-                              ? "bg-[var(--sp-elevated)] text-[var(--sp-text)] shadow-[var(--sp-shadow-subtle)]"
+                              ? "bg-[var(--sp-elevated)] font-semibold text-[var(--sp-text)] shadow-[var(--sp-shadow-pill)]"
                               : "text-[var(--sp-text-secondary)] hover:text-[var(--sp-text)]"
                           }`
                         }
@@ -236,7 +236,7 @@ export const HistoryModal = ({ isOpen, onClose, initialTabIndex = 0 }: HistoryMo
                       type="button"
                       aria-label="Close history"
                       onClick={onClose}
-                      className="inline-flex size-10 items-center justify-center rounded-[var(--sp-radius-sm)] text-[var(--sp-text-secondary)] hover:bg-[var(--sp-hover)] hover:text-[var(--sp-text)] focus-visible:outline-2 focus-visible:outline-[var(--sp-focus-ring)]"
+                      className="inline-flex size-10 items-center justify-center rounded-[9px] text-[var(--sp-text-secondary)] transition-[background-color,color,transform] duration-150 hover:bg-[var(--sp-hover)] hover:text-[var(--sp-text)] focus-visible:outline-2 focus-visible:outline-[var(--sp-focus-ring)] active:scale-[0.93]"
                     >
                       <XIcon size={18} />
                     </button>

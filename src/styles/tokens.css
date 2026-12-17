@@ -49,10 +49,26 @@
   --sp-focus-ring: #176b54;
   --sp-backdrop: rgba(12, 16, 23, 0.34);
 
-  /* Elevation shadows */
-  --sp-shadow-menu: 0 12px 32px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06);
-  --sp-shadow-dialog: 0 24px 64px rgba(15, 23, 42, 0.18), 0 4px 16px rgba(15, 23, 42, 0.08);
-  --sp-shadow-subtle: 0 1px 3px rgba(15, 23, 42, 0.08);
+  /* Elevation shadows & optical specular depth */
+  --sp-shadow-menu:
+    0 14px 36px -4px rgba(15, 23, 42, 0.13),
+    0 4px 12px -2px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  --sp-shadow-dialog:
+    0 28px 68px -8px rgba(15, 23, 42, 0.2),
+    0 8px 20px -4px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.78);
+  --sp-shadow-subtle: 0 1px 2px rgba(15, 23, 42, 0.08), 0 0 0 0.5px rgba(15, 23, 42, 0.04);
+  --sp-shadow-pill:
+    0 1.5px 4px rgba(15, 23, 42, 0.1),
+    0 0.5px 1px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --sp-shadow-btn-primary:
+    0 2px 6px rgba(15, 23, 42, 0.18),
+    0 1px 2px rgba(15, 23, 42, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  --sp-shadow-well: inset 0 1px 2px rgba(15, 23, 42, 0.06);
+  --sp-specular-top: rgba(255, 255, 255, 0.7);
 
   /* Global aliases so legacy/shared components always resolve valid values */
   --background: var(--sp-paper);
@@ -77,17 +93,20 @@
   --sp-radius-md: 12px;
   --sp-radius-lg: 16px;
 
-  /* Shared motion tokens */
-  --sp-dur-instant: 75ms;
-  --sp-dur-press: 100ms;
-  --sp-dur-hover: 120ms;
-  --sp-dur-menu: 140ms;
-  --sp-dur-submenu: 155ms;
-  --sp-dur-dialog: 180ms;
-  --sp-dur-page: 180ms;
-  --sp-dur-data: 240ms;
+  /* Shared motion tokens — weighted & snappy spring physics */
+  --sp-dur-instant: 70ms;
+  --sp-dur-press: 95ms;
+  --sp-dur-hover: 130ms;
+  --sp-dur-menu: 165ms;
+  --sp-dur-submenu: 170ms;
+  --sp-dur-dialog: 210ms;
+  --sp-dur-page: 190ms;
+  --sp-dur-data: 260ms;
   --sp-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --sp-ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+  --sp-ease-snappy: cubic-bezier(0.2, 0, 0, 1);
+  --sp-ease-spring: cubic-bezier(0.22, 1.12, 0.36, 1);
+  --sp-ease-press: cubic-bezier(0.4, 0, 0.2, 1);
 
   /* Shared typography & interactive target tokens */
   --sp-text-menu: 14px;
@@ -161,10 +180,25 @@
   --sp-focus-ring: #83d5b6;
   --sp-backdrop: rgba(3, 6, 11, 0.62);
 
-  /* Elevation shadows */
-  --sp-shadow-menu: 0 14px 38px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35);
-  --sp-shadow-dialog: 0 28px 72px rgba(0, 0, 0, 0.65), 0 4px 18px rgba(0, 0, 0, 0.4);
-  --sp-shadow-subtle: 0 1px 3px rgba(0, 0, 0, 0.35);
+  /* Elevation shadows & specular depth */
+  --sp-shadow-menu:
+    0 18px 44px -4px rgba(0, 0, 0, 0.62),
+    0 4px 12px -2px rgba(0, 0, 0, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.065);
+  --sp-shadow-dialog:
+    0 32px 80px -8px rgba(0, 0, 0, 0.72),
+    0 8px 22px -4px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.075);
+  --sp-shadow-subtle: 0 1px 3px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --sp-shadow-pill:
+    0 2px 6px rgba(0, 0, 0, 0.44),
+    0 0.5px 1px rgba(0, 0, 0, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --sp-shadow-btn-primary:
+    0 2px 8px rgba(0, 0, 0, 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  --sp-shadow-well: inset 0 1px 2px rgba(0, 0, 0, 0.32);
+  --sp-specular-top: rgba(255, 255, 255, 0.07);
 
   /* Global aliases */
   --background: var(--sp-paper);

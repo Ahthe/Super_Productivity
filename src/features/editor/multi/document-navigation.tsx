@@ -2,6 +2,7 @@ import { useAtomValue } from "jotai";
 import { activeDocumentIndexAtom, documentCountAtom } from "../../../utils/atoms/multi-document";
 import { useState, useEffect, useRef } from "react";
 import { CaretLeftIcon, CaretRightIcon } from "@phosphor-icons/react";
+import { haptic } from "../../../utils/haptics";
 import { useMultiDocument } from "./multi-context";
 import { Tooltip } from "../../../utils/components/tooltip";
 
@@ -14,24 +15,31 @@ type NavigationCardProps = {
 const NavigationCard = ({ direction, isVisible, onClick }: NavigationCardProps) => {
   return (
     <div
-      className={`absolute top-1/2 z-40 -translate-y-1/2 transition-all duration-150 ease-out ${
+      className={`absolute top-1/2 z-40 -translate-y-1/2 transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1.12,0.36,1)] ${
         direction === "left" ? "left-5" : "right-5"
       } ${
         isVisible
           ? "pointer-events-auto translate-x-0 scale-100 opacity-100"
-          : `pointer-events-none scale-95 opacity-0 ${direction === "left" ? "-translate-x-3" : "translate-x-3"}`
+          : `pointer-events-none scale-[0.94] opacity-0 ${direction === "left" ? "-translate-x-3" : "translate-x-3"}`
       }`}
     >
       <button
         type="button"
         aria-label={direction === "left" ? "Previous page" : "Next page"}
-        onClick={onClick}
-        className="group relative flex size-12 items-center justify-center rounded-[var(--sp-radius-md)] border border-[var(--sp-border)] bg-[var(--sp-menu)] text-[var(--sp-text-secondary)] shadow-[var(--sp-shadow-menu)] transition-colors duration-150 hover:bg-[var(--sp-hover)] hover:text-[var(--sp-text)]"
+        onClick={() => {
+          haptic("light");
+          onClick();
+        }}
+        className="group relative flex size-12 items-center justify-center rounded-[13px] border border-[var(--sp-border-strong)] bg-[color-mix(in_srgb,var(--sp-menu)_92%,transparent)] text-[var(--sp-text-secondary)] shadow-[var(--sp-shadow-menu)] backdrop-blur-lg transition-[background-color,border-color,color,transform] duration-150 ease-[cubic-bezier(0.22,1.12,0.36,1)] hover:scale-[1.04] hover:bg-[var(--sp-elevated)] hover:text-[var(--sp-text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sp-focus-ring)] active:scale-[0.93]"
       >
-        {direction === "left" ? <CaretLeftIcon size={20} weight="regular" /> : <CaretRightIcon size={20} weight="regular" />}
+        {direction === "left" ? (
+          <CaretLeftIcon size={20} weight="bold" className="transition-transform duration-150 group-hover:-translate-x-0.5" />
+        ) : (
+          <CaretRightIcon size={20} weight="bold" className="transition-transform duration-150 group-hover:translate-x-0.5" />
+        )}
 
         <Tooltip isVisible={false} position="bottom" className="group-hover:opacity-100">
-          {direction === "left" ? "Previous" : "Next"}
+          {direction === "left" ? "Previous page" : "Next page"}
         </Tooltip>
       </button>
     </div>

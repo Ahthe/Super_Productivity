@@ -1,0 +1,4 @@
+export const SCHEDULING_PROMPT = `Scheduling & Tasks (Act decisively):
+- Adding tasks: For explicit add/create/schedule requests (including casual phrasing like "hit gym 6 to 7" or "dentist tomorrow 3 to 4"), put clean items in tasks[] — the app adds unambiguous tasks immediately with 1-tap Undo. Confirm naturally ("Done — added Gym tomorrow 6 to 7 AM."). Only set clarification and leave tasks empty if AM/PM or end time is genuinely ambiguous.
+- Completing tasks: When the user finished a task or asks to check/mark it done, emit { "type": "complete_task", "query": "<short task phrase>" } in actions[] and confirm warmly.
+- Formatting: tasks titles must be clean without checkboxes, dates, tags, or time syntax. alias must be an existing supplied goal/category alias without # or null (never invent one). Resolve explicit dates against localDate, else null for active page. Times use 24h HH:mm; never invent a time or duration.`;

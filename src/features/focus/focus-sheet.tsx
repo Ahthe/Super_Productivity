@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { haptic } from "../../utils/haptics";
 import { Sheet } from "../goals/goals-dialog";
 import { AmbienceCard } from "./ambience-card";
 import { DeepWorkCard } from "./deepwork-card";
@@ -25,7 +26,10 @@ export function FocusSheet({ close, sourcePageId, initialMode = "pomodoro" }: Fo
               type="button"
               className="sp-focus-sheet-tab"
               aria-pressed={mode === "pomodoro"}
-              onClick={() => setMode("pomodoro")}
+              onClick={() => {
+                haptic("selection");
+                setMode("pomodoro");
+              }}
             >
               Pomodoro
             </button>
@@ -33,7 +37,10 @@ export function FocusSheet({ close, sourcePageId, initialMode = "pomodoro" }: Fo
               type="button"
               className="sp-focus-sheet-tab"
               aria-pressed={mode === "deepwork"}
-              onClick={() => setMode("deepwork")}
+              onClick={() => {
+                haptic("selection");
+                setMode("deepwork");
+              }}
             >
               Deep Work
             </button>

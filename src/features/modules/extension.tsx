@@ -124,6 +124,15 @@ function createSlashTooltip(hit: NonNullable<Menu>): Tooltip {
       dom.className = "sp-commands";
       dom.setAttribute("role", "listbox");
       dom.setAttribute("aria-label", "Insert view");
+      const header = document.createElement("div");
+      header.className = "sp-commands-header";
+      header.setAttribute("aria-hidden", "true");
+      const titleSpan = document.createElement("span");
+      titleSpan.textContent = "Insert block";
+      const hintKbd = document.createElement("kbd");
+      hintKbd.textContent = "↑↓ · ↵";
+      header.append(titleSpan, hintKbd);
+      dom.append(header);
       const data = getDefaultStore().get(goalsAtom);
       const scope = data.goals.find((g) => g.id === hit.goalId) ?? data.categories.find((c) => c.id === hit.categoryId);
 

@@ -92,30 +92,37 @@
   gap: 6px;
   min-height: 36px;
   padding: 0 14px;
-  border-radius: var(--sp-radius-sm);
-  border: 1px solid color-mix(in srgb, var(--sp-border) 72%, transparent);
-  background: color-mix(in srgb, var(--sp-menu) 88%, transparent);
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--sp-border) 78%, transparent);
+  background: color-mix(in srgb, var(--sp-menu) 86%, transparent);
   color: var(--sp-text);
   font-size: var(--sp-text-footer, 13px);
-  font-weight: 500;
+  font-weight: 520;
+  letter-spacing: -0.01em;
   white-space: nowrap;
   user-select: none;
-  backdrop-filter: blur(14px) saturate(140%);
-  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  box-shadow: var(--sp-shadow-subtle);
+  backdrop-filter: blur(16px) saturate(155%);
+  -webkit-backdrop-filter: blur(16px) saturate(155%);
   transition:
-    background-color var(--sp-dur-hover) var(--sp-ease-out),
-    border-color var(--sp-dur-hover) var(--sp-ease-out),
-    color var(--sp-dur-hover) var(--sp-ease-out),
-    transform var(--sp-dur-press) var(--sp-ease-out);
+    background-color var(--sp-dur-hover) var(--sp-ease-snappy),
+    border-color var(--sp-dur-hover) var(--sp-ease-snappy),
+    color var(--sp-dur-hover) var(--sp-ease-snappy),
+    box-shadow var(--sp-dur-hover) var(--sp-ease-snappy),
+    transform 150ms var(--sp-ease-spring);
 }
 
 .sp-footer-btn:hover {
   background: var(--sp-elevated);
-  border-color: var(--sp-border);
+  border-color: var(--sp-border-strong);
+  box-shadow: var(--sp-shadow-pill);
+  transform: translateY(-0.5px);
 }
 
 .sp-footer-btn:active {
-  transform: scale(0.97);
+  transform: scale(0.96) translateY(0);
+  box-shadow: none;
+  transition-duration: var(--sp-dur-press);
 }
 
 .sp-footer-btn:focus-visible {
@@ -259,12 +266,14 @@
 .cosmos-menu-panel {
   scrollbar-width: none;
   overscroll-behavior: contain;
-  background-color: var(--sp-menu);
+  background-color: color-mix(in srgb, var(--sp-menu) 94%, transparent);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
   color: var(--sp-text);
-  border: 1px solid var(--sp-border);
-  border-radius: var(--sp-radius-md);
+  border: 1px solid color-mix(in srgb, var(--sp-border-strong) 82%, transparent);
+  border-radius: 14px;
   box-shadow: var(--sp-shadow-menu);
-  animation: cosmos-menu-in var(--sp-dur-menu) var(--sp-ease-out);
+  animation: cosmos-menu-in var(--sp-dur-menu) var(--sp-ease-spring);
   transform-origin: left bottom;
 }
 
@@ -279,14 +288,21 @@
   min-height: var(--sp-target-min, 40px);
   padding: 0 10px;
   font-weight: 600;
+  letter-spacing: -0.015em;
   font-size: var(--sp-text-menu, 14px);
   width: 100%;
   border-radius: var(--sp-radius-sm);
   color: var(--sp-text);
-  transition: background-color var(--sp-dur-hover) var(--sp-ease-out);
+  transition:
+    background-color var(--sp-dur-hover) var(--sp-ease-snappy),
+    transform 140ms var(--sp-ease-spring);
 }
 .system-back:hover {
   background: var(--sp-hover);
+}
+.system-back:active {
+  transform: scale(0.98);
+  transition-duration: var(--sp-dur-press);
 }
 
 .system-storage {
@@ -326,8 +342,8 @@
 
 @keyframes system-slide {
   from {
-    opacity: 0.45;
-    transform: translateX(4px);
+    opacity: 0.35;
+    transform: translateX(6px);
   }
   to {
     opacity: 1;
@@ -338,11 +354,31 @@
 @keyframes cosmos-menu-in {
   from {
     opacity: 0;
-    transform: translateY(4px) scale(0.985);
+    transform: translateY(6px) scale(0.965);
   }
   to {
     opacity: 1;
     transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes sp-cmd-dialog-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -8px) scale(0.972);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+@keyframes sp-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
   }
 }
 
@@ -364,20 +400,30 @@
   min-height: var(--sp-target-min, 40px);
   margin-top: 8px;
   border-radius: var(--sp-radius-sm);
+  border: 1px solid color-mix(in srgb, var(--sp-border) 75%, transparent);
   background: var(--sp-secondary-button);
   color: var(--sp-secondary-button-text);
   font-size: var(--sp-text-action, 14px);
-  font-weight: 500;
+  font-weight: 520;
   cursor: pointer;
   position: relative;
   transition:
-    background-color var(--sp-dur-hover) var(--sp-ease-out),
-    color var(--sp-dur-hover) var(--sp-ease-out),
-    opacity var(--sp-dur-hover) var(--sp-ease-out);
+    background-color var(--sp-dur-hover) var(--sp-ease-snappy),
+    border-color var(--sp-dur-hover) var(--sp-ease-snappy),
+    color var(--sp-dur-hover) var(--sp-ease-snappy),
+    box-shadow var(--sp-dur-hover) var(--sp-ease-snappy),
+    opacity var(--sp-dur-hover) var(--sp-ease-snappy),
+    transform 140ms var(--sp-ease-spring);
 }
 
 .system-storage :is(button, label, select):hover:not(:disabled) {
   background: var(--sp-secondary-button-hover);
+  border-color: var(--sp-border-strong);
+}
+
+.system-storage :is(button, label):active:not(:disabled) {
+  transform: scale(0.975);
+  transition-duration: var(--sp-dur-press);
 }
 
 @media (pointer: coarse) {

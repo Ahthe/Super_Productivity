@@ -26,7 +26,22 @@ import { accountIdFromScope, isAccountScope, scope } from "../sync/scope";
 import { getSupabaseClient } from "../sync/supabase";
 import { BatcatStaticSvg } from "./batcat-static";
 import { encodeAudioForMew, type recordClip } from "./flash-dictation";
-import { normalizeMemoryNote, planMemoryUpsert, rankMemoriesForPrompt } from "./memory-utils";
+import {
+  clearTodayMewSession,
+  forgetMewMemory,
+  loadMewMemories,
+  readLocalMemories,
+  readTodayMewSession,
+  saveMewMemory,
+  writeTodayMewSession,
+} from "./memory-store";
+import {
+  MEMORY_BUCKET_LABELS,
+  MEMORY_BUCKETS,
+  type MemoryBucket,
+  type MewMemoryItem,
+  parseMemoryNote,
+} from "./memory-utils";
 import {
   type Answer,
   addProposalsWithUndo,
@@ -58,7 +73,7 @@ type SpeechWindow = Window & {
   webkitSpeechRecognition?: new () => Dictation;
 };
 
-type Memory = { revision: string; slot: number; note: string };
+type Memory = MewMemoryItem;
 
 type ExecutedBadge = {
   id: string;
@@ -173,15 +188,12 @@ async function clientForUser(owner: string | null) {
   return client;
 }
 
-async function fetchMemories(owner: string | null): Promise<Memory[]> {
-  const client = await clientForUser(owner);
-  const { data, error } = await client
-    .from("sp_mew_memory")
-    .select("slot,note,revision")
-    .eq("owner_id", owner)
-    .order("slot");
-  if (error) throw error;
-  return (data ?? []) as Memory[];
+async function resolveOptionalClient(owner: string | null) {
+  try {
+    return await clientForUser(owner);
+  } catch {
+    return null;
+  }
 }
 
 export type MewCaptureProps = {
@@ -223,9 +235,19 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
   const [typingOpen, setTypingOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [prefs, setPrefs] = useState<MewPrefs>(() => loadPrefs());
-  const [turns, setTurns] = useState<ConversationTurn[]>([]);
+  const [turns, setTurns] = useState<ConversationTurn[]>(() => {
+    if (!signedIn || !owner) return [];
+    return readTodayMewSession(owner).map((t) => ({
+      id: t.id,
+      userText: t.userText,
+      reply: t.reply,
+      sources: [],
+      badges: [],
+    }));
+  });
   const [activeReplayId, setActiveReplayId] = useState<string | null>(null);
-  const [savedMemories, setSavedMemories] = useState<Memory[]>([]);
+  const [savedMemories, setSavedMemories] = useState<Memory[]>(() => (owner ? readLocalMemories(owner) : []));
+  const [memorySynced, setMemorySynced] = useState<boolean | null>(null);
   const [newMemory, setNewMemory] = useState("");
   const [savingMemory, setSavingMemory] = useState(false);
   const [fallbackTaskText, setFallbackTaskText] = useState("");
@@ -310,17 +332,24 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
     };
   }, []);
 
-  // Load account memories silently on open when signed in
+  // Hydrate same-day recent exchanges into ref & load/sync memories on open
   useEffect(() => {
     if (!signedIn || !owner) return;
+    if (!recentRef.current.length) {
+      const restored = readTodayMewSession(owner);
+      if (restored.length) {
+        recentRef.current = restored.map((t) => ({
+          question: t.userText.slice(0, 450),
+          reply: t.reply.slice(0, 350),
+        }));
+      }
+    }
     let active = true;
-    fetchMemories(owner)
-      .then((rows) => {
-        if (active) setSavedMemories(rows);
-      })
-      .catch(() => {
-        /* Memory stays empty until reachable */
-      });
+    void loadMewMemories(owner, () => resolveOptionalClient(owner)).then(({ items, synced }) => {
+      if (!active) return;
+      setSavedMemories(items);
+      setMemorySynced(synced);
+    });
     return () => {
       active = false;
     };
@@ -395,73 +424,31 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
   // SMART AGENT EXECUTION (Signed-In Unified Voice & Text Engine)
   // ==========================================================================
 
-  async function saveMemoryDirect(noteText: string): Promise<{ ok: boolean; undo?: () => Promise<boolean> }> {
-    const trimmed = normalizeMemoryNote(noteText);
-    if (!trimmed || !owner) return { ok: false };
-    try {
-      const client = await clientForUser(owner);
-      const current = await fetchMemories(owner);
-      const plan = planMemoryUpsert(current, trimmed, 12);
-      if (plan.kind === "noop") {
-        setSavedMemories(current);
-        return { ok: true };
-      }
-
-      if (plan.kind === "update" || plan.kind === "replace") {
-        const prev = plan.existing;
-        const { error } = await client
-          .from("sp_mew_memory")
-          .update({ note: trimmed })
-          .eq("owner_id", owner)
-          .eq("slot", prev.slot);
-        if (error) return { ok: false };
-        const updated = await fetchMemories(owner);
-        if (mountedRef.current) setSavedMemories(updated);
-        return {
-          ok: true,
-          undo: async () => {
-            try {
-              const c = await clientForUser(owner);
-              const { error: revErr } = await c
-                .from("sp_mew_memory")
-                .update({ note: prev.note })
-                .eq("owner_id", owner)
-                .eq("slot", prev.slot);
-              if (revErr) return false;
-              const after = await fetchMemories(owner);
-              if (mountedRef.current) setSavedMemories(after);
-              return true;
-            } catch {
-              return false;
-            }
-          },
-        };
-      }
-
-      const { error } = await client.from("sp_mew_memory").insert({ owner_id: owner, slot: plan.slot, note: trimmed });
-      if (error) return { ok: false };
-      const updated = await fetchMemories(owner);
-      if (mountedRef.current) setSavedMemories(updated);
-      const created = updated.find((m) => m.slot === plan.slot);
-      return {
-        ok: true,
-        undo: async () => {
-          try {
-            const c = await clientForUser(owner);
-            const q = c.from("sp_mew_memory").delete().eq("owner_id", owner).eq("slot", plan.slot);
-            const { error: delErr } = created?.revision ? await q.eq("revision", created.revision) : await q;
-            if (delErr) return false;
-            const after = await fetchMemories(owner);
-            if (mountedRef.current) setSavedMemories(after);
-            return true;
-          } catch {
-            return false;
-          }
-        },
-      };
-    } catch {
-      return { ok: false };
+  async function saveMemoryDirect(
+    noteText: string,
+    requestedBucket?: MemoryBucket,
+  ): Promise<{ ok: boolean; synced?: boolean; bucket?: MemoryBucket; displayText?: string; undo?: () => Promise<boolean> }> {
+    if (!owner) return { ok: false };
+    const res = await saveMewMemory(owner, noteText, requestedBucket, () => resolveOptionalClient(owner));
+    if (mountedRef.current) {
+      setSavedMemories(res.items);
+      setMemorySynced(res.synced);
     }
+    return {
+      ok: res.ok,
+      synced: res.synced,
+      bucket: res.bucket,
+      displayText: res.displayText,
+      undo: res.undo
+        ? async () => {
+            const ok = await res.undo?.();
+            if (mountedRef.current && owner) {
+              setSavedMemories(readLocalMemories(owner));
+            }
+            return Boolean(ok);
+          }
+        : undefined,
+    };
   }
 
   async function speakReplyAudio(
@@ -577,9 +564,13 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
 
     try {
       const client = await clientForUser(owner);
-      const notes = await fetchMemories(owner).catch(() => savedMemories);
+      const loadedMem = owner
+        ? await loadMewMemories(owner, async () => client)
+        : { items: savedMemories, synced: false };
+      const notes = loadedMem.items;
       if (signal.aborted) return;
       setSavedMemories(notes);
+      setMemorySynced(loadedMem.synced);
 
       let requestBody: Record<string, unknown>;
       let sources: ReturnType<typeof retrieve> = [];
@@ -624,9 +615,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
             localDate,
             wantAudio: prefs.voice,
             assistant: {
-              ...contextForMew(prefs.share),
-              sources,
-              memories: rankMemoriesForPrompt(notes, spoken),
+              ...contextForMew(prefs.share, { queryText: spoken, memories: notes, sources }),
               recent: recentRef.current,
             },
           };
@@ -642,9 +631,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
             localDate,
             wantAudio: prefs.voice,
             assistant: {
-              ...contextForMew(prefs.share),
-              sources,
-              memories: rankMemoriesForPrompt(notes, payload.interimText),
+              ...contextForMew(prefs.share, { queryText: payload.interimText, memories: notes, sources }),
               recent: recentRef.current,
             },
           };
@@ -670,9 +657,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
           localDate,
           wantAudio: prefs.voice,
           assistant: {
-            ...contextForMew(prefs.share),
-            sources,
-            memories: rankMemoriesForPrompt(notes, cleanedText),
+            ...contextForMew(prefs.share, { queryText: cleanedText, memories: notes, sources }),
             recent: recentRef.current,
           },
         };
@@ -790,14 +775,37 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
       }
 
       if (data.memory) {
-        const memRes = await saveMemoryDirect(data.memory);
+        const memRes = await saveMemoryDirect(data.memory, data.memoryBucket);
         if (memRes.ok) {
           badges.push({
             id: crypto.randomUUID(),
             kind: "memory",
-            label: "Remembered",
-            detail: data.memory,
+            label: memRes.bucket ? `Saved to ${MEMORY_BUCKET_LABELS[memRes.bucket]}` : "Remembered",
+            detail: memRes.displayText ?? data.memory,
             undo: memRes.undo,
+          });
+        }
+      }
+
+      if (data.forgetMemory && owner) {
+        const forgot = await forgetMewMemory(owner, data.forgetMemory, () => resolveOptionalClient(owner));
+        if (mountedRef.current) {
+          setSavedMemories(forgot.items);
+          setMemorySynced(forgot.synced);
+        }
+        if (forgot.ok && forgot.forgottenText) {
+          badges.push({
+            id: crypto.randomUUID(),
+            kind: "memory",
+            label: "Forgot memory",
+            detail: forgot.forgottenText,
+            undo: forgot.undo
+              ? async () => {
+                  const ok = await forgot.undo?.();
+                  if (mountedRef.current && owner) setSavedMemories(readLocalMemories(owner));
+                  return Boolean(ok);
+                }
+              : undefined,
           });
         }
       }
@@ -823,7 +831,16 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
         speechProvider: data.speechProvider,
       };
 
-      setTurns((prev) => [...prev.slice(-11), newTurn]);
+      setTurns((prev) => {
+        const next = [...prev.slice(-11), newTurn];
+        if (owner) {
+          writeTodayMewSession(
+            owner,
+            next.map((t) => ({ id: t.id, userText: t.userText, reply: t.reply })),
+          );
+        }
+        return next;
+      });
       setDraft("");
       requestCtrl.current = null;
       if (badges.some((b) => b.kind === "added" || b.kind === "completed" || b.kind === "memory")) {
@@ -991,15 +1008,12 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
     setSavingMemory(true);
     setNotice("");
     try {
-      const client = await clientForUser(owner);
-      const { error } = await client
-        .from("sp_mew_memory")
-        .delete()
-        .eq("owner_id", owner)
-        .eq("slot", mem.slot)
-        .eq("revision", mem.revision);
-      if (error) throw error;
-      setSavedMemories(await fetchMemories(owner));
+      const res = await forgetMewMemory(owner, mem, () => resolveOptionalClient(owner));
+      if (mountedRef.current) {
+        setSavedMemories(res.items);
+        setMemorySynced(res.synced);
+      }
+      if (!res.ok) setNotice("Couldn’t update memory. Reopen Mew and retry.");
     } catch {
       setNotice("Couldn’t update memory. Reopen Mew and retry.");
     } finally {
@@ -1298,6 +1312,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
                   onClick={() => {
                     abortAllAudioAndNetwork();
                     recentRef.current = [];
+                    if (owner) clearTodayMewSession(owner);
                     setTurns([]);
                     setNotice("");
                     setMode("ready");
@@ -1375,22 +1390,39 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
 
               <div className="mew-memory-block">
                 <div className="mew-memory-head">
-                  <strong>Memory</strong>
-                  <small>{savedMemories.length} / 12</small>
+                  <strong>Memory folders</strong>
+                  <small>
+                    {savedMemories.length} / 12
+                    {memorySynced === true ? " · Synced" : memorySynced === false ? " · On device" : ""}
+                  </small>
                 </div>
-                {savedMemories.map((m) => (
-                  <div className="mew-memory-row" key={m.slot}>
-                    <span>{m.note}</span>
-                    <button
-                      type="button"
-                      className="mew-text-btn"
-                      disabled={savingMemory}
-                      onClick={() => void handleForgetMemory(m)}
-                    >
-                      Forget
-                    </button>
-                  </div>
-                ))}
+                {savedMemories.length === 0 && (
+                  <p className="mew-memory-empty">
+                    Tell Mew to remember your routines, goals, or coaching preferences — it carries them across sessions.
+                  </p>
+                )}
+                {MEMORY_BUCKETS.map((bucket) => {
+                  const items = savedMemories.map(parseMemoryNote).filter((m) => m.bucket === bucket);
+                  if (!items.length) return null;
+                  return (
+                    <div className="mew-memory-group" key={bucket}>
+                      <div className="mew-memory-folder-label">{MEMORY_BUCKET_LABELS[bucket]}</div>
+                      {items.map((m) => (
+                        <div className="mew-memory-row" key={m.slot}>
+                          <span>{m.text}</span>
+                          <button
+                            type="button"
+                            className="mew-text-btn"
+                            disabled={savingMemory}
+                            onClick={() => void handleForgetMemory(m)}
+                          >
+                            Forget
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })}
                 <form
                   className="mew-memory-form"
                   onSubmit={(e) => {

@@ -26,7 +26,8 @@
 
 .sp-dialog::backdrop {
   background: var(--sp-backdrop);
-  backdrop-filter: blur(3px);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
 }
 
 .sp-dialog :is(header, button, .sp-field, .sp-row, .sp-options, .sp-actions) {
@@ -37,15 +38,23 @@
 
 .sp-dialog button {
   cursor: pointer;
-  border-radius: var(--sp-radius-sm);
+  border-radius: 9px;
   min-height: 40px;
   min-width: 40px;
   justify-content: center;
   color: var(--sp-text);
   transition:
-    background-color var(--sp-dur-hover) var(--sp-ease-out),
-    color var(--sp-dur-hover) var(--sp-ease-out),
-    opacity var(--sp-dur-hover) var(--sp-ease-out);
+    background-color var(--sp-dur-hover) var(--sp-ease-snappy),
+    border-color var(--sp-dur-hover) var(--sp-ease-snappy),
+    color var(--sp-dur-hover) var(--sp-ease-snappy),
+    box-shadow var(--sp-dur-hover) var(--sp-ease-snappy),
+    opacity var(--sp-dur-hover) var(--sp-ease-snappy),
+    transform 150ms var(--sp-ease-spring);
+}
+
+.sp-dialog button:active:not(:disabled) {
+  transform: scale(0.965);
+  transition-duration: var(--sp-dur-press);
 }
 
 @media (pointer: coarse) {
@@ -141,18 +150,25 @@
 .sp-dialog .sp-page-tabs button[aria-selected="true"] {
   background: var(--sp-elevated);
   color: var(--sp-text);
-  box-shadow: var(--sp-shadow-subtle);
+  font-weight: 600;
+  box-shadow: var(--sp-shadow-pill);
 }
 
 .sp-dialog .sp-primary {
   background: var(--sp-primary-button);
   color: var(--sp-primary-button-text);
   font-weight: 600;
+  box-shadow: var(--sp-shadow-btn-primary);
 }
 
 .sp-dialog .sp-primary:hover:not(:disabled) {
   background: var(--sp-primary-button-hover);
   color: var(--sp-primary-button-text);
+  transform: translateY(-0.5px);
+}
+
+.sp-dialog .sp-primary:active:not(:disabled) {
+  transform: scale(0.965) translateY(0);
 }
 
 .sp-dialog .sp-danger {
@@ -226,7 +242,7 @@
 
 .sp-dialog .sp-field:focus-within {
   border-color: var(--sp-input-border-focus);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--sp-focus-ring) 22%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sp-focus-ring) 18%, transparent);
 }
 
 .sp-scroll {
@@ -236,11 +252,16 @@
 
 .sp-dialog .sp-row {
   gap: 0;
-  border-radius: var(--sp-radius-sm);
+  border-radius: 10px;
   position: relative;
+  transition: background-color var(--sp-dur-hover) var(--sp-ease-snappy);
 }
 
-.sp-row[aria-current="true"],
+.sp-row[aria-current="true"] {
+  background: var(--sp-selected);
+  box-shadow: inset 2.5px 0 0 var(--sp-accent);
+}
+
 .sp-options {
   background: var(--sp-selected);
 }
@@ -267,9 +288,10 @@
 
 .sp-dialog .sp-options {
   padding: 3px;
-  border-radius: var(--sp-radius-sm);
+  border-radius: 10px;
   border: 1px solid var(--sp-border);
   background: var(--sp-input-bg);
+  box-shadow: var(--sp-shadow-well);
   margin-bottom: 14px;
 }
 
@@ -280,12 +302,13 @@
 
 .sp-page-tabs {
   display: flex;
-  gap: 4px;
+  gap: 3px;
   padding: 3px;
   margin-bottom: 12px;
-  border-radius: var(--sp-radius-sm);
+  border-radius: 10px;
   border: 1px solid var(--sp-border);
   background: var(--sp-input-bg);
+  box-shadow: var(--sp-shadow-well);
   flex: none;
 }
 
@@ -296,15 +319,28 @@
   color: inherit;
   overflow-y: auto;
   z-index: 30;
-  min-width: 172px;
-  padding: 4px;
+  min-width: 176px;
+  padding: 5px;
   border-radius: var(--sp-radius-md);
-  border: 1px solid var(--sp-border);
-  background: var(--sp-menu);
+  border: 1px solid var(--sp-border-strong);
+  background: color-mix(in srgb, var(--sp-menu) 96%, transparent);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
   box-shadow: var(--sp-shadow-menu);
   display: flex;
   flex-direction: column;
   gap: 2px;
+  animation: sp-menu-pop 150ms var(--sp-ease-spring);
+}
+@keyframes sp-menu-pop {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .sp-confirm-box {
@@ -451,12 +487,19 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .sp-dialog[open] {
-    animation: sp-enter var(--sp-dur-dialog) var(--sp-ease-out);
+    animation: sp-enter var(--sp-dur-dialog) var(--sp-ease-spring);
+  }
+  .sp-dialog[open]::backdrop {
+    animation: sp-backdrop-in 160ms var(--sp-ease-snappy);
   }
   @keyframes sp-enter {
     from {
-      transform: translateY(4px);
+      transform: translateY(8px) scale(0.972);
       opacity: 0;
+    }
+    to {
+      transform: translateY(0) scale(1);
+      opacity: 1;
     }
   }
 }

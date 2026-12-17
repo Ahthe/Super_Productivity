@@ -15,6 +15,12 @@ import { formatEditorView, useMarkdownFormatter } from "../editor/markdown/forma
 import { Transaction } from "@codemirror/state";
 import {
   CheckCircleIcon,
+  ChartBarIcon,
+  CalendarBlankIcon,
+  CalendarCheckIcon,
+  TargetIcon,
+  PlusIcon,
+  FilesIcon,
   FileIcon,
   LinkIcon,
   MagnifyingGlassIcon,
@@ -32,6 +38,7 @@ import {
   SpeakerSlashIcon,
   TimerIcon,
 } from "@phosphor-icons/react";
+import { haptic } from "../../utils/haptics";
 import { getAmbienceController, soundLabel, useAmbienceState } from "../focus/ambience-engine";
 import { saveSnapshotWithToast } from "../snapshots/snapshot-storage";
 import { useFocusMode } from "../../utils/hooks/use-focus-mode";
@@ -66,6 +73,18 @@ const OPERATION_IDS = new Set([
   "save-snapshot",
 ]);
 const NAVIGATION_IDS = new Set(["github-repo", "history"]);
+const PAGE_ICONS: Record<PageAction, typeof FileIcon> = {
+  dashboard: ChartBarIcon,
+  calendar: CalendarBlankIcon,
+  goals: TargetIcon,
+  unfinished: CheckCircleIcon,
+  new: PlusIcon,
+  browse: FilesIcon,
+  today: CalendarCheckIcon,
+};
+
+const CMD_ITEM_CLASS =
+  "group my-0.5 flex min-h-10 cursor-pointer items-center justify-between gap-2 rounded-[9px] px-2.5 py-2 text-sm font-normal tracking-normal text-[var(--sp-text)] normal-case transition-[background-color,color,transform] duration-150 ease-[cubic-bezier(0.22,1.12,0.36,1)] hover:bg-[var(--sp-hover)] active:scale-[0.99] aria-selected:bg-[var(--sp-selected)] aria-selected:shadow-[inset_2.5px_0_0_var(--sp-accent)]";
 
 export const CommandMenu = ({
   onPage,
@@ -340,7 +359,8 @@ export const CommandMenu = ({
       {open && (
         <>
           <div
-            className="fixed inset-0 z-40 bg-[var(--sp-backdrop)] backdrop-blur-[2px] transition-opacity"
+            className="fixed inset-0 z-40 bg-[var(--sp-backdrop)] backdrop-blur-[4px]"
+            style={{ animation: "sp-backdrop-in 150ms var(--sp-ease-snappy)" }}
             onClick={(e) => {
               // Only close if clicking on the backdrop itself, not its children
               if (e.target === e.currentTarget) {
@@ -355,103 +375,132 @@ export const CommandMenu = ({
           <Command
             role="dialog"
             label="Command Menu"
-            className="fixed top-[14%] left-1/2 z-50 w-[min(92vw,600px)] -translate-x-1/2 scale-100 transform overflow-hidden rounded-[var(--sp-radius-lg)] border border-[var(--sp-border)] bg-[var(--sp-menu)] text-[var(--sp-text)] opacity-100 shadow-[var(--sp-shadow-dialog)] transition-all duration-150"
+            className="fixed top-[13%] left-1/2 z-50 w-[min(92vw,580px)] -translate-x-1/2 overflow-hidden rounded-[18px] border border-[var(--sp-border-strong)] bg-[color-mix(in_srgb,var(--sp-menu)_95%,transparent)] text-[var(--sp-text)] shadow-[var(--sp-shadow-dialog)] backdrop-blur-2xl"
+            style={{ animation: "sp-cmd-dialog-in 190ms var(--sp-ease-spring)" }}
             onClick={(e) => {
               // Prevent clicks inside the command menu from closing it
               e.stopPropagation();
             }}
           >
             <div className="relative border-b border-[var(--sp-border)]">
-              <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-[var(--sp-text-secondary)]">
-                <MagnifyingGlassIcon className="size-4" weight="regular" />
+              <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-4 text-[var(--sp-text-secondary)]">
+                <MagnifyingGlassIcon className="size-4" weight="bold" />
               </div>
               <Command.Input
                 ref={inputRef}
                 value={inputValue}
                 onValueChange={setInputValue}
                 placeholder="Type a command or search..."
-                className="w-full border-none bg-transparent py-3 pr-3 pl-10 text-base text-[var(--sp-text)] outline-none placeholder:text-[var(--sp-text-muted)] focus:ring-0 sm:text-sm"
+                className="w-full border-none bg-transparent py-3.5 pr-4 pl-11 text-base text-[var(--sp-text)] outline-none placeholder:text-[var(--sp-text-muted)] focus:ring-0 sm:text-[14.5px]"
               />
             </div>
 
             <Command.List
               ref={listRef}
-              className="max-h-[min(calc(var(--sp-app-height,100dvh)*0.56),380px)] overflow-y-auto overscroll-contain p-2"
+              className="max-h-[min(calc(var(--sp-app-height,100dvh)*0.56),400px)] overflow-y-auto overscroll-contain p-2"
             >
-              <Command.Empty className="py-6 text-center text-sm text-[var(--sp-text-secondary)]">
-                No results found.
+              <Command.Empty className="py-8 text-center text-sm text-[var(--sp-text-secondary)]">
+                No matching commands.
               </Command.Empty>
 
               {onPage && (
                 <Command.Group
                   heading="Pages"
-                  className="mb-1.5 px-1 text-[11px] font-semibold tracking-wider text-[var(--sp-text-muted)] uppercase"
+                  className="mb-2 px-1 text-[11px] font-semibold tracking-wider text-[var(--sp-text-muted)] uppercase"
                 >
-                  {Object.entries(pageCommands).map(([action, name]) => (
-                    <Command.Item
-                      key={action}
-                      value={name}
-                      className="my-0.5 flex min-h-10 cursor-pointer items-center gap-2.5 rounded-[var(--sp-radius-sm)] px-2.5 py-2 text-sm font-normal tracking-normal text-[var(--sp-text)] normal-case aria-selected:bg-[var(--sp-selected)]"
-                      onSelect={() => {
-                        onClose();
-                        onPage(action as PageAction);
-                      }}
-                    >
-                      <FileIcon className="size-4 text-[var(--sp-text-secondary)]" weight="regular" />
-                      {name}
-                    </Command.Item>
-                  ))}
+                  {Object.entries(pageCommands).map(([action, name]) => {
+                    const Icon = PAGE_ICONS[action as PageAction] ?? FileIcon;
+                    return (
+                      <Command.Item
+                        key={action}
+                        value={name}
+                        className={CMD_ITEM_CLASS}
+                        onSelect={() => {
+                          haptic("light");
+                          onClose();
+                          onPage(action as PageAction);
+                        }}
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <div className="flex size-5 shrink-0 items-center justify-center text-[var(--sp-text-secondary)] group-aria-selected:text-[var(--sp-accent)]">
+                            <Icon className="size-4" weight="regular" />
+                          </div>
+                          <span className="truncate font-[480]">{name}</span>
+                        </div>
+                      </Command.Item>
+                    );
+                  })}
                 </Command.Group>
               )}
               {onOpenFocus && (
                 <Command.Group
                   heading="Focus"
-                  className="mb-1.5 px-1 text-[11px] font-semibold tracking-wider text-[var(--sp-text-muted)] uppercase"
+                  className="mb-2 px-1 text-[11px] font-semibold tracking-wider text-[var(--sp-text-muted)] uppercase"
                 >
                   <Command.Item
                     value="Focus timer Pomodoro"
-                    className="my-0.5 flex min-h-10 cursor-pointer items-center gap-2.5 rounded-[var(--sp-radius-sm)] px-2.5 py-2 text-sm font-normal tracking-normal text-[var(--sp-text)] normal-case aria-selected:bg-[var(--sp-selected)]"
+                    className={CMD_ITEM_CLASS}
                     onSelect={() => {
+                      haptic("light");
                       onClose();
                       onOpenFocus("pomodoro");
                     }}
                   >
-                    <TimerIcon className="size-4 text-[var(--sp-text-secondary)]" weight="regular" />
-                    Focus timer (Pomodoro)
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <div className="flex size-5 shrink-0 items-center justify-center text-[var(--sp-text-secondary)] group-aria-selected:text-[var(--sp-accent)]">
+                        <TimerIcon className="size-4" weight="regular" />
+                      </div>
+                      <span className="truncate font-[480]">Focus timer (Pomodoro)</span>
+                    </div>
                   </Command.Item>
                   <Command.Item
                     value="Deep Work preset focus session"
-                    className="my-0.5 flex min-h-10 cursor-pointer items-center gap-2.5 rounded-[var(--sp-radius-sm)] px-2.5 py-2 text-sm font-normal tracking-normal text-[var(--sp-text)] normal-case aria-selected:bg-[var(--sp-selected)]"
+                    className={CMD_ITEM_CLASS}
                     onSelect={() => {
+                      haptic("light");
                       onClose();
                       onOpenFocus("deepwork");
                     }}
                   >
-                    <CrosshairSimpleIcon className="size-4 text-[var(--sp-text-secondary)]" weight="regular" />
-                    Deep Work preset
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <div className="flex size-5 shrink-0 items-center justify-center text-[var(--sp-text-secondary)] group-aria-selected:text-[var(--sp-accent)]">
+                        <CrosshairSimpleIcon className="size-4" weight="regular" />
+                      </div>
+                      <span className="truncate font-[480]">Deep Work preset</span>
+                    </div>
                   </Command.Item>
                   <Command.Item
                     value="Ambient sounds rain noise"
-                    className="my-0.5 flex min-h-10 cursor-pointer items-center gap-2.5 rounded-[var(--sp-radius-sm)] px-2.5 py-2 text-sm font-normal tracking-normal text-[var(--sp-text)] normal-case aria-selected:bg-[var(--sp-selected)]"
+                    className={CMD_ITEM_CLASS}
                     onSelect={() => {
+                      haptic("light");
                       onClose();
                       onOpenFocus();
                     }}
                   >
-                    <SpeakerHighIcon className="size-4 text-[var(--sp-text-secondary)]" weight="regular" />
-                    Ambient sounds
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <div className="flex size-5 shrink-0 items-center justify-center text-[var(--sp-text-secondary)] group-aria-selected:text-[var(--sp-accent)]">
+                        <SpeakerHighIcon className="size-4" weight="regular" />
+                      </div>
+                      <span className="truncate font-[480]">Ambient sounds</span>
+                    </div>
                   </Command.Item>
                   {ambience.status === "playing" && (
                     <Command.Item
                       value={`Stop ambience ${soundLabel(ambience.sound)}`}
-                      className="my-0.5 flex min-h-10 cursor-pointer items-center gap-2.5 rounded-[var(--sp-radius-sm)] px-2.5 py-2 text-sm font-normal tracking-normal text-[var(--sp-text)] normal-case aria-selected:bg-[var(--sp-selected)]"
+                      className={CMD_ITEM_CLASS}
                       onSelect={() => {
+                        haptic("light");
                         getAmbienceController().stop();
                         onClose();
                       }}
                     >
-                      <SpeakerSlashIcon className="size-4 text-[var(--sp-text-secondary)]" weight="regular" />
-                      Stop ambience ({soundLabel(ambience.sound)})
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <div className="flex size-5 shrink-0 items-center justify-center text-[var(--sp-text-secondary)] group-aria-selected:text-[var(--sp-accent)]">
+                          <SpeakerSlashIcon className="size-4" weight="regular" />
+                        </div>
+                        <span className="truncate font-[480]">Stop ambience ({soundLabel(ambience.sound)})</span>
+                      </div>
                     </Command.Item>
                   )}
                 </Command.Group>
@@ -467,10 +516,10 @@ export const CommandMenu = ({
                           key={command.id}
                           value={command.name}
                           onSelect={command.perform}
-                          className="group my-0.5 flex min-h-10 cursor-pointer items-center justify-between gap-2 rounded-[var(--sp-radius-sm)] px-2.5 py-2 text-sm font-normal tracking-normal text-[var(--sp-text)] normal-case transition-colors hover:bg-[var(--sp-hover)] aria-selected:bg-[var(--sp-selected)]"
+                          className={CMD_ITEM_CLASS}
                         >
                           <div className="flex min-w-0 items-center gap-2.5">
-                            <div className="flex size-5 flex-shrink-0 items-center justify-center text-[var(--sp-text-secondary)] group-aria-selected:text-[var(--sp-text)]">
+                            <div className="flex size-5 flex-shrink-0 items-center justify-center text-[var(--sp-text-secondary)] group-aria-selected:text-[var(--sp-accent)]">
                               {command.icon}
                             </div>
                             <span className="flex-grow truncate">
@@ -517,10 +566,10 @@ export const CommandMenu = ({
                           key={command.id}
                           value={command.name}
                           onSelect={command.perform}
-                          className="group my-0.5 flex min-h-10 cursor-pointer items-center justify-between gap-2 rounded-[var(--sp-radius-sm)] px-2.5 py-2 text-sm font-normal tracking-normal text-[var(--sp-text)] normal-case transition-colors hover:bg-[var(--sp-hover)] aria-selected:bg-[var(--sp-selected)]"
+                          className={CMD_ITEM_CLASS}
                         >
                           <div className="flex min-w-0 items-center gap-2.5">
-                            <div className="flex size-5 flex-shrink-0 items-center justify-center text-[var(--sp-text-secondary)] group-aria-selected:text-[var(--sp-text)]">
+                            <div className="flex size-5 flex-shrink-0 items-center justify-center text-[var(--sp-text-secondary)] group-aria-selected:text-[var(--sp-accent)]">
                               {command.icon}
                             </div>
                             <span className="flex-grow truncate">{command.name}</span>
@@ -547,10 +596,10 @@ export const CommandMenu = ({
                           key={command.id}
                           value={command.name}
                           onSelect={command.perform}
-                          className="group my-0.5 flex min-h-10 cursor-pointer items-center justify-between gap-2 rounded-[var(--sp-radius-sm)] px-2.5 py-2 text-sm font-normal tracking-normal text-[var(--sp-text)] normal-case transition-colors hover:bg-[var(--sp-hover)] aria-selected:bg-[var(--sp-selected)]"
+                          className={CMD_ITEM_CLASS}
                         >
                           <div className="flex min-w-0 items-center gap-2.5">
-                            <div className="flex size-5 flex-shrink-0 items-center justify-center text-[var(--sp-text-secondary)] group-aria-selected:text-[var(--sp-text)]">
+                            <div className="flex size-5 flex-shrink-0 items-center justify-center text-[var(--sp-text-secondary)] group-aria-selected:text-[var(--sp-accent)]">
                               {command.icon}
                             </div>
                             <span className="flex-grow truncate">{command.name}</span>
@@ -567,17 +616,27 @@ export const CommandMenu = ({
               </Command.Group>
             </Command.List>
 
-            <div className="flex items-center justify-between border-t border-[var(--sp-border)] px-3 py-2 text-xs text-[var(--sp-text-secondary)]">
-              <div className="flex items-center gap-1">
-                <kbd className="rounded border border-[var(--sp-border)] bg-[var(--sp-surface)] px-1.5 py-0.5 font-medium text-[var(--sp-text-secondary)]">
-                  ⌘
-                </kbd>
-                <kbd className="rounded border border-[var(--sp-border)] bg-[var(--sp-surface)] px-1.5 py-0.5 font-medium text-[var(--sp-text-secondary)]">
-                  k
-                </kbd>
-                <span className="ml-1">to close</span>
+            <div className="flex items-center justify-between border-t border-[var(--sp-border)] bg-[color-mix(in_srgb,var(--sp-surface)_70%,transparent)] px-3.5 py-2.5 text-xs text-[var(--sp-text-secondary)]">
+              <div className="flex items-center gap-3">
+                <span className="inline-flex items-center gap-1">
+                  <kbd className="rounded border border-[var(--sp-border)] bg-[var(--sp-elevated)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--sp-text-secondary)] shadow-[var(--sp-shadow-subtle)]">
+                    ↑↓
+                  </kbd>
+                  <span>move</span>
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <kbd className="rounded border border-[var(--sp-border)] bg-[var(--sp-elevated)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--sp-text-secondary)] shadow-[var(--sp-shadow-subtle)]">
+                    ↵
+                  </kbd>
+                  <span>select</span>
+                </span>
               </div>
-              <span className="hidden sm:inline">Esc to dismiss</span>
+              <span className="inline-flex items-center gap-1">
+                <kbd className="rounded border border-[var(--sp-border)] bg-[var(--sp-elevated)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--sp-text-secondary)] shadow-[var(--sp-shadow-subtle)]">
+                  Esc
+                </kbd>
+                <span className="hidden sm:inline">close</span>
+              </span>
             </div>
           </Command>
         </>

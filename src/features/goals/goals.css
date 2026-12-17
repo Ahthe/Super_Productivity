@@ -5,26 +5,33 @@
   overflow: auto;
 }
 .goals .sp-row {
-  border-bottom: 1px solid var(--sp-border);
+  border-bottom: 1px solid color-mix(in srgb, var(--sp-border) 75%, transparent);
   margin-bottom: 4px;
+  padding-bottom: 4px;
 }
 .goals .sp-row button:first-child:hover {
   background: var(--sp-hover);
 }
 .goals em {
-  font-size: 12px;
+  display: inline-block;
+  font-size: 11.5px;
   font-style: normal;
-  color: var(--sp-text-secondary);
+  font-weight: 540;
+  color: var(--sp-accent);
+  background: var(--sp-accent-soft);
+  padding: 1px 6px;
+  border-radius: 6px;
   margin-left: 6px;
+  vertical-align: middle;
 }
 .goals progress {
   display: block;
   width: 100%;
-  height: 4px;
+  height: 5px;
   appearance: none;
   border: 0;
-  background: var(--sp-border);
-  border-radius: 4px;
+  background: var(--sp-hover);
+  border-radius: 999px;
   overflow: hidden;
   margin-top: 9px;
 }
@@ -34,6 +41,7 @@
 .goals progress::-webkit-progress-value {
   border-radius: inherit;
   background: currentColor;
+  transition: width 260ms var(--sp-ease-out, ease);
 }
 .goals progress::-moz-progress-bar {
   border-radius: inherit;
@@ -154,31 +162,36 @@
 /* Hashtag autocomplete tooltip — strictly opaque, matching slash menu surface */
 .cm-tooltip-autocomplete {
   font: 13px / 1.4 "Inter", system-ui, sans-serif;
-  background-color: var(--sp-menu, #ffffff);
+  background-color: color-mix(in srgb, var(--sp-menu, #ffffff) 96%, transparent);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
   color: var(--sp-text, #202124);
-  border: 1px solid var(--sp-border, #e5e7eb);
+  border: 1px solid var(--sp-border-strong, #d1d5db);
   border-radius: var(--sp-radius-md, 12px);
   box-shadow: var(--sp-shadow-menu);
   padding: 4px;
   overflow: hidden;
   z-index: 80;
+  animation: tooltip-show var(--sp-dur-menu, 165ms) var(--sp-ease-spring, ease);
 }
 .dark .cm-tooltip-autocomplete {
-  background-color: var(--sp-menu, #171c23);
+  background-color: color-mix(in srgb, var(--sp-menu, #171c23) 96%, transparent);
   color: var(--sp-text, #e6edf3);
-  border-color: var(--sp-border, #292f38);
+  border-color: var(--sp-border-strong, #37404c);
 }
 .cm-tooltip-autocomplete > ul {
   font-family: "Inter", system-ui, sans-serif;
 }
 .cm-tooltip-autocomplete > ul > li {
   padding: 7px 10px;
-  border-radius: var(--sp-radius-xs, 6px);
+  border-radius: 8px;
   color: var(--sp-text);
+  transition: background-color 110ms ease;
 }
 .cm-tooltip-autocomplete > ul > li[aria-selected] {
   background: var(--sp-selected);
   color: var(--sp-text);
+  font-weight: 520;
 }
 .cm-tooltip-autocomplete .cm-completionDetail {
   color: var(--sp-text-secondary);
@@ -215,6 +228,13 @@
   width: 18px;
   height: 18px;
   border-radius: 50%;
+  transition: transform 150ms var(--sp-ease-spring, ease), box-shadow 140ms ease;
+}
+.goals .category-colors button:hover span {
+  transform: scale(1.14);
+}
+.goals .category-colors button:active span {
+  transform: scale(0.92);
 }
 .goals .category-colors {
   display: grid;
@@ -225,10 +245,12 @@
   width: 26px;
   height: 26px;
   color: #0d1117;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 1px 3px rgba(0, 0, 0, 0.16);
 }
 .goals .category-colors button[aria-pressed="true"] span {
-  outline: 1px solid var(--sp-text);
-  outline-offset: 3px;
+  outline: 2px solid var(--sp-text);
+  outline-offset: 2.5px;
+  transform: scale(1.06);
 }
 @media (max-width: 440px) {
   .goals .category-colors {

@@ -1091,7 +1091,7 @@ test("Mew unified pill acts directly with undo, respects opt-in page retrieval, 
     // Turn 1: Smart agent adds the unambiguous task immediately without nagging, and offers 1-tap Undo
     await ask("Add Walk from 6am to 7am", "Done — I added Walk from 6 to 7 AM, inshaAllah.");
     expect(calls[0].wantAudio).toBe(true);
-    expect(calls[0].assistant.sources).toEqual([]);
+    expect(calls[0].assistant.sources ?? []).toEqual([]);
     await expect(editor).toContainText("- [ ] Walk 6:00–7:00 AM");
     await expect(page.getByText("Added Walk",{exact:true})).toBeVisible();
 
@@ -1108,15 +1108,23 @@ test("Mew unified pill acts directly with undo, respects opt-in page retrieval, 
     await page.getByText("Search my pages").click();
     await page.getByRole("button",{name:"Done",exact:true}).click();
 
-    // Turn 2: Sends saved memory + local BM25 Orchard snippet, and auto-adds task again
+    // Turn 2: Sends saved memory folder + local BM25 Orchard snippet, and auto-adds task again
     await ask("Find Orchard plans and add walk 6 to 7am", "Done — I added Walk from 6 to 7 AM, inshaAllah.");
-    expect(calls[1].assistant.memories).toContain("Use short replies");
+    expect(calls[1].assistant.memory?.preferences).toContain("Use short replies");
     expect(calls[1].assistant.sources[0].snippet).toContain("Orchard");
     await expect(editor).toContainText("- [ ] Walk 6:00–7:00 AM");
     if(process.env.MEW_CAPTURE)await page.screenshot({path:process.env.TEMP+"/mew-unified-preview.png"});
 
+    // Close and reopen Mew pill — verify both saved memory AND same-day conversation continuity persist!
+    await page.keyboard.press("Escape");
+    await page.getByRole("button",{name:"Open Mew"}).click();
+    await expect(page.getByText("Done — I added Walk from 6 to 7 AM, inshaAllah.").last()).toBeVisible();
+    await page.getByRole("button",{name:"Type to Mew"}).click();
+
     // Turn 3: Smart agent completes the task directly on voice/text request
     await ask("Mark walk as done", "Done — I checked off Walk for you.");
+    expect(calls[2].assistant.memory?.preferences).toContain("Use short replies");
+    expect(calls[2].assistant.recent.length).toBeGreaterThan(0);
     await expect(page.getByText(/Completed Walk/)).toBeVisible();
     await expect(editor).toContainText("- [x] Walk 6:00–7:00 AM");
 

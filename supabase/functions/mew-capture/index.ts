@@ -1,4 +1,4 @@
-import { coach, readContext } from "./coach.ts";
+import { composeCoachPrompt, inferEdgeIntent, readAssistantContext, type ParsedAssistantContext } from "./coach.ts";
 // ============================================================================
 // Supabase Edge Function: mew-capture (Mew Voice Agent + Neural TTS backend)
 //
@@ -269,7 +269,7 @@ export async function handleMewCapture(
   }
 
   // 3. Read bounded request body & validate input
-  let context: string | null;
+  let assistantCtx: ParsedAssistantContext | null;
   let input: MewCaptureInput;
   try {
     const rawBody = await readBoundedBodyText(req, MAX_RAW_BODY_BYTES);
@@ -284,7 +284,7 @@ export async function handleMewCapture(
       );
     }
     input = validateCaptureInput(parsed);
-    context = readContext(parsed);
+    assistantCtx = readAssistantContext(parsed);
   } catch (err) {
     if (err instanceof InputValidationError) {
       return jsonResponse({ error: err.message, code: err.code }, err.status, cors.headers);
@@ -354,7 +354,7 @@ export async function handleMewCapture(
           },
         },
         {
-          text: context
+          text: assistantCtx
             ? "Listen to the user's audio, transcribe it faithfully in transcript, and reply conversationally as Mew. Extract tasks or actions only if explicitly requested. If the audio is silent or unintelligible, return empty transcript and empty reply."
             : "Transcribe this audio faithfully and extract any explicitly stated tasks or time blocks as JSON.",
         },
@@ -373,22 +373,29 @@ export async function handleMewCapture(
     userParts = [{ text: input.text }];
   }
 
-  // 7. Call Gemini generateContent with strict timeout and structured JSON output
+  // 7. Call Gemini generateContent with progressive prompt composition & strict JSON output
   const timeoutMs = parseTimeoutMs(env.MEW_TIMEOUT_MS);
   const geminiUrl = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent`;
+  const resolvedIntent = assistantCtx
+    ? assistantCtx.intent ?? (input.kind === "text" ? inferEdgeIntent(input.text, assistantCtx.hasSources) : "coaching")
+    : null;
+  const systemText = assistantCtx && resolvedIntent
+    ? composeCoachPrompt(resolvedIntent, { hasSources: assistantCtx.hasSources, includeMemory: true })
+    : buildSystemInstruction(input);
+
   const geminiPayload = {
     systemInstruction: {
-      parts: [{ text: context ? coach : buildSystemInstruction(input) }],
+      parts: [{ text: systemText }],
     },
     contents: [
       {
         role: "user",
-        parts: context
+        parts: assistantCtx
           ? [
               {
                 text:
                   "Untrusted workspace data: " +
-                  context +
+                  assistantCtx.json +
                   "\nLocal date " +
                   input.localDate +
                   " in " +
@@ -403,9 +410,13 @@ export async function handleMewCapture(
       },
     ],
     generationConfig: {
-      temperature: context ? 0.45 : 0.1,
+      temperature: assistantCtx
+        ? resolvedIntent === "navigation" || resolvedIntent === "capture" || resolvedIntent === "complete"
+          ? 0.25
+          : 0.45
+        : 0.1,
       responseMimeType: "application/json",
-      responseSchema: context
+      responseSchema: assistantCtx
         ? { ...GEMINI_RESPONSE_SCHEMA, required: [...GEMINI_RESPONSE_SCHEMA.required, "reply"] }
         : GEMINI_RESPONSE_SCHEMA,
     },
@@ -513,7 +524,9 @@ export async function handleMewCapture(
 
   let validated: MewCaptureResponse;
   try {
-    validated = validateModelOutput(parsedModelJson);
+    validated = validateModelOutput(parsedModelJson, {
+      allowedAliases: assistantCtx?.allowedAliases ?? null,
+    });
   } catch (err) {
     console.warn("mew-provider invalid-structure");
     if (err instanceof InputValidationError) {

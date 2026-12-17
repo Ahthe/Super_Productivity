@@ -18,6 +18,21 @@
     system-ui,
     sans-serif;
 }
+@media (prefers-reduced-motion: no-preference) {
+  .calendar[open] > .cal-shell {
+    animation: cal-sheet-in 200ms var(--sp-ease-spring, cubic-bezier(0.22, 1.12, 0.36, 1));
+  }
+  @keyframes cal-sheet-in {
+    from {
+      opacity: 0;
+      transform: translateY(8px) scale(0.992);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+}
 .dark .calendar {
   color-scheme: dark;
   --base: var(--sp-paper, #0d1117);
@@ -59,19 +74,25 @@
 .cal-footer button,
 .cal-footer select,
 .cal-head button {
-  min-height: 40px;
+  min-height: 38px;
   padding: 0 13px;
   border-radius: 10px;
   color: var(--muted);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 520;
+  letter-spacing: -0.01em;
   justify-content: center;
-  transition: background-color 140ms ease, color 140ms ease, transform 100ms ease;
+  transition:
+    background-color var(--sp-dur-hover, 130ms) var(--sp-ease-snappy, ease),
+    color var(--sp-dur-hover, 130ms) var(--sp-ease-snappy, ease),
+    box-shadow var(--sp-dur-hover, 130ms) var(--sp-ease-snappy, ease),
+    transform 150ms var(--sp-ease-spring, ease);
 }
 .cal-shell > header button:active,
 .cal-footer button:active,
 .cal-head button:active {
-  transform: scale(0.97);
+  transform: scale(0.96);
+  transition-duration: var(--sp-dur-press, 95ms);
 }
 .cal-shell > header button:hover,
 .cal-footer button:hover,
@@ -86,19 +107,30 @@
 }
 .cal-switch {
   background: var(--soft);
-  padding: 4px;
+  padding: 3.5px;
   border-radius: 12px;
   margin-inline: 10px;
-  gap: 4px;
+  gap: 3px;
+  box-shadow: var(--sp-shadow-well);
 }
 .cal-switch button[aria-pressed="true"] {
-  background: var(--base);
+  background: var(--sp-elevated, var(--base));
   color: var(--ink);
-  box-shadow: 0 1px 4px rgb(0 0 0 / 0.1);
+  box-shadow: var(--sp-shadow-pill);
 }
 .cal-shell > header .cal-new {
-  background: var(--ink);
-  color: var(--base);
+  background: var(--sp-primary-button, var(--ink));
+  color: var(--sp-primary-button-text, var(--base));
+  font-weight: 560;
+  box-shadow: var(--sp-shadow-btn-primary);
+}
+.cal-shell > header .cal-new:hover {
+  background: var(--sp-primary-button-hover, var(--ink));
+  color: var(--sp-primary-button-text, var(--base));
+  transform: translateY(-0.5px);
+}
+.cal-shell > header .cal-new:active {
+  transform: scale(0.96) translateY(0);
 }
 .cal-scroll,
 .cal-month {
@@ -328,7 +360,16 @@
 }
 .cal-shell .cal-block {
   cursor: grab;
-  transition: box-shadow 0.14s;
+  transition:
+    box-shadow var(--sp-dur-hover, 130ms) var(--sp-ease-snappy, ease),
+    transform 150ms var(--sp-ease-spring, ease),
+    filter var(--sp-dur-hover, 130ms) ease;
+}
+.cal-shell .cal-block:hover:not([data-dragging="true"]) {
+  box-shadow:
+    inset 0 -1px var(--base),
+    0 3px 10px rgba(15, 23, 42, 0.12);
+  filter: saturate(1.08);
 }
 .cal-scroll,
 .cal-tray,
@@ -352,7 +393,8 @@
 .cal-block[data-dragging="true"] {
   outline: 2px solid var(--accent);
   z-index: 2;
-  box-shadow: 0 6px 14px #0002;
+  transform: scale(1.015);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.24), 0 4px 10px rgba(0, 0, 0, 0.12);
   pointer-events: none;
 }
 .cal-block:focus-visible {
@@ -377,18 +419,20 @@
   position: absolute;
   inset-inline: 0;
   z-index: 1;
-  height: 1px;
+  height: 1.5px;
   background: #ed7565;
+  box-shadow: 0 0 8px rgba(237, 117, 101, 0.45);
   pointer-events: none;
 }
 .cal-now:before {
   content: "";
   display: block;
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: inherit;
-  transform: translate(-2px, -3px);
+  box-shadow: 0 0 0 3px rgba(237, 117, 101, 0.22);
+  transform: translate(-3px, -3.25px);
 }
 .cal-preview {
   position: absolute;
@@ -470,11 +514,18 @@
   width: 100%;
   text-align: left;
   border-top: 1px solid var(--line);
-  min-height: 58px;
-  padding: 8px 0;
+  border-radius: 10px;
+  min-height: 56px;
+  padding: 8px 10px;
+  transition:
+    background-color var(--sp-dur-hover, 130ms) var(--sp-ease-snappy, ease),
+    transform 150ms var(--sp-ease-spring, ease);
 }
 .cal-agenda button:hover {
   background: var(--soft);
+}
+.cal-agenda button:active {
+  transform: scale(0.99);
 }
 .cal-agenda time {
   font-size: 12px;

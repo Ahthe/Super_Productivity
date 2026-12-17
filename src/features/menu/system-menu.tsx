@@ -56,6 +56,7 @@ import { useTaskAutoFlush, type TaskAutoFlushMode } from "../../utils/hooks/use-
 import { useFocusMode, type FocusMode } from "../../utils/hooks/use-focus-mode";
 import { useAtom, useAtomValue } from "jotai";
 import { pageCommands, type OpenPage } from "../pages/navigation";
+import { haptic } from "../../utils/haptics";
 import {
   isTouchInteraction,
   setFocusIntent,
@@ -68,11 +69,11 @@ const panelClassName =
   "cosmos-menu-panel absolute bottom-full left-0 z-30 mb-2 w-[292px] max-w-[calc(100vw-1rem)] select-none overflow-hidden p-1.5 text-[var(--sp-text-menu)] focus:outline-none";
 
 const rowBaseClassName =
-  "flex min-h-11 w-full items-center justify-between gap-3 rounded-[var(--sp-radius-sm)] px-2.5 py-0.5 text-left transition-[background-color,transform,color] duration-150 ease-out";
+  "group flex min-h-11 w-full items-center justify-between gap-3 rounded-[9px] px-2.5 py-0.5 text-left transition-[background-color,transform,color] duration-150 ease-[cubic-bezier(0.22,1.12,0.36,1)]";
 
 const actionRowClassName = cx(
   rowBaseClassName,
-  "text-[var(--sp-text)] hover:bg-[var(--sp-hover)] active:scale-[0.99] focus:outline-none",
+  "text-[var(--sp-text)] hover:bg-[var(--sp-hover)] active:scale-[0.98] focus:outline-none",
 );
 
 const staticRowClassName = cx(rowBaseClassName, "text-[var(--sp-text)] hover:bg-[var(--sp-hover)]");
@@ -213,7 +214,7 @@ const SegmentedControl = <T extends string>({
   variant?: "icon" | "text";
 }) => (
   <span
-    className="inline-flex min-h-8 shrink-0 items-center gap-0.5 rounded-[var(--sp-radius-sm)] bg-[var(--sp-hover)] p-0.5 text-[var(--sp-text-secondary)]"
+    className="inline-flex min-h-8 shrink-0 items-center gap-0.5 rounded-[9px] border border-[color-mix(in_srgb,var(--sp-border)_70%,transparent)] bg-[var(--sp-input-bg)] p-0.5 text-[var(--sp-text-secondary)] shadow-[var(--sp-shadow-well)]"
     title={ariaLabel}
   >
     {options.map((option) => {
@@ -226,15 +227,16 @@ const SegmentedControl = <T extends string>({
           aria-label={option.label}
           aria-pressed={active}
           className={cx(
-            "flex h-7 items-center justify-center rounded-[6px] text-[11.5px] font-medium leading-none transition-[background-color,color,transform] duration-150 ease-out focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sp-focus-ring)] active:scale-95",
+            "flex h-7 items-center justify-center rounded-[7px] text-[11.5px] font-medium leading-none transition-[background-color,color,box-shadow,transform] duration-150 ease-[cubic-bezier(0.22,1.12,0.36,1)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sp-focus-ring)] active:scale-[0.93]",
             variant === "icon" ? "w-7" : "min-w-9 px-2",
             active
-              ? "bg-[var(--sp-selected)] text-[var(--sp-text)] shadow-[var(--sp-shadow-subtle)]"
+              ? "bg-[var(--sp-elevated)] font-semibold text-[var(--sp-text)] shadow-[var(--sp-shadow-pill)]"
               : "hover:bg-[var(--sp-hover)] hover:text-[var(--sp-text)]",
           )}
           onMouseDown={preserveEditorFocusOnMouseDown}
           onClick={(event) => {
             event.stopPropagation();
+            if (!active) haptic("selection");
             onChange(option.value);
           }}
         >
@@ -255,7 +257,7 @@ const CursorColorControl = ({
   onChange: (value: CursorColor) => void;
 }) => (
   <span
-    className="inline-flex min-h-8 shrink-0 items-center gap-0.5 rounded-[var(--sp-radius-sm)] bg-[var(--sp-hover)] p-0.5"
+    className="inline-flex min-h-8 shrink-0 items-center gap-0.5 rounded-[9px] border border-[color-mix(in_srgb,var(--sp-border)_70%,transparent)] bg-[var(--sp-input-bg)] p-0.5 shadow-[var(--sp-shadow-well)]"
     title="Cursor color"
   >
     {CURSOR_COLOR_OPTIONS.map((option) => {
@@ -269,18 +271,22 @@ const CursorColorControl = ({
           aria-label={color.label}
           aria-pressed={active}
           className={cx(
-            "flex size-7 items-center justify-center rounded-[6px] transition-[background-color,transform] duration-150 ease-out focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sp-focus-ring)] active:scale-95",
-            active ? "bg-[var(--sp-selected)] shadow-[var(--sp-shadow-subtle)]" : "hover:bg-[var(--sp-hover)]",
+            "flex size-7 items-center justify-center rounded-[7px] transition-[background-color,box-shadow,transform] duration-150 ease-[cubic-bezier(0.22,1.12,0.36,1)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sp-focus-ring)] active:scale-[0.92]",
+            active ? "bg-[var(--sp-elevated)] shadow-[var(--sp-shadow-pill)]" : "hover:bg-[var(--sp-hover)]",
           )}
           onMouseDown={preserveEditorFocusOnMouseDown}
           onClick={(event) => {
             event.stopPropagation();
+            if (!active) haptic("selection");
             onChange(option);
           }}
         >
           <span
-            className="size-3.5 rounded-full border border-black/15 dark:border-white/25"
-            style={{ backgroundColor: isDarkMode ? color.valueDark : color.valueLight }}
+            className="size-3.5 rounded-full border border-black/15 shadow-xs transition-transform duration-150 dark:border-white/25"
+            style={{
+              backgroundColor: isDarkMode ? color.valueDark : color.valueLight,
+              transform: active ? "scale(1.1)" : undefined,
+            }}
           />
         </button>
       );
@@ -733,9 +739,15 @@ export const SystemMenu = ({
                   <div key={name} data-forward={name}>
                     <ActionMenuRow
                       label={name}
-                      onClick={() => navigate(name, !isTouchInteraction())}
+                      onClick={() => {
+                        haptic("light");
+                        navigate(name, !isTouchInteraction());
+                      }}
                     >
-                      <CaretRightIcon size={14} className="shrink-0 text-[var(--sp-text-muted)]" />
+                      <CaretRightIcon
+                        size={14}
+                        className="shrink-0 text-[var(--sp-text-muted)] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[var(--sp-text-secondary)]"
+                      />
                     </ActionMenuRow>
                   </div>
                 ))}

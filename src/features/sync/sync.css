@@ -97,6 +97,7 @@
   color: var(--sp-primary-button-text);
   font-weight: 600;
   border: 1px solid transparent;
+  box-shadow: var(--sp-shadow-btn-primary);
 }
 
 .sp-btn-primary:focus-visible,
@@ -118,6 +119,7 @@
 .sp-dialog .sp-sync-primary:hover:not(:disabled) {
   background: var(--sp-primary-button-hover);
   color: var(--sp-primary-button-text);
+  transform: translateY(-0.5px);
 }
 
 .sp-btn-primary:active:not(:disabled),
@@ -125,7 +127,7 @@
 .sp-dialog .sp-sync-primary:active:not(:disabled) {
   background: var(--sp-primary-button-active);
   color: var(--sp-primary-button-text);
-  transform: scale(0.99);
+  transform: scale(0.97) translateY(0);
 }
 
 .sp-sync-row {
@@ -293,27 +295,31 @@
   padding: 3px;
   margin: 0;
   border: 1px solid var(--sp-border);
-  border-radius: var(--sp-radius-sm);
+  border-radius: 10px;
   background: var(--sp-input-bg);
+  box-shadow: var(--sp-shadow-well);
 }
 
 .sp-auth-dialog .sp-sync-tabs button {
   min-height: 36px;
   min-width: 0;
-  border-radius: 6px;
+  border-radius: 7px;
   background: transparent;
   color: var(--sp-text-secondary);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 520;
   transition:
-    background-color var(--sp-dur-hover) var(--sp-ease-out),
-    color var(--sp-dur-hover) var(--sp-ease-out);
+    background-color var(--sp-dur-hover) var(--sp-ease-snappy),
+    color var(--sp-dur-hover) var(--sp-ease-snappy),
+    box-shadow var(--sp-dur-hover) var(--sp-ease-snappy),
+    transform 150ms var(--sp-ease-spring);
 }
 
 .sp-auth-dialog .sp-sync-tabs button[aria-pressed="true"] {
   background: var(--sp-elevated);
   color: var(--sp-text);
-  box-shadow: var(--sp-shadow-subtle);
+  font-weight: 600;
+  box-shadow: var(--sp-shadow-pill);
 }
 
 .sp-auth-field {
@@ -371,7 +377,7 @@
 
 .sp-sync-input:focus-visible {
   border-color: var(--sp-input-border-focus);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--sp-focus-ring) 24%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sp-focus-ring) 18%, transparent);
 }
 
 .sp-password-wrap {
