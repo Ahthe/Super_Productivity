@@ -102,4 +102,68 @@ export function haptic(kind: HapticKind = "light"): boolean {
 export function resetHapticsForTests(): void {
   lastHapticAt = 0;
   iosLabel = null;
+  if (globalCleanup) {
+    globalCleanup();
+    globalCleanup = null;
+  }
+}
+
+const INTERACTIVE_SELECTOR =
+  'button:not(:disabled), [role="button"]:not([aria-disabled="true"]), [role="tab"]:not([aria-disabled="true"]), [role="option"]:not([aria-disabled="true"]), [role="menuitem"]:not([aria-disabled="true"]), summary, a.sp-footer-btn';
+
+let globalCleanup: (() => void) | null = null;
+
+function findInteractiveControl(event: MouseEvent): HTMLElement | null {
+  const path = typeof event.composedPath === "function" ? event.composedPath() : [event.target];
+  for (const node of path) {
+    if (!(node instanceof Element)) continue;
+    // Ignore our synthetic iOS switch trigger so we never recurse
+    if (node.id === "sp-ios-haptic-switch") return null;
+    if (node.tagName === "LABEL" && node.getAttribute("for") === "sp-ios-haptic-switch") return null;
+    const matched = node.closest?.(INTERACTIVE_SELECTOR);
+    if (matched instanceof HTMLElement) {
+      if (matched.dataset.haptic === "off") return null;
+      return matched;
+    }
+  }
+  return null;
+}
+
+/**
+ * Installs a single bubble-phase document click listener so every button, tab,
+ * menu row, and dialog action across Settings, Calendar, Goals, Focus, Pages,
+ * and Fitness delivers tactile haptic feedback automatically.
+ *
+ * Runs in bubble phase so React handlers that call `haptic("success" | "medium")`
+ * take precedence (and the 28ms debounce suppresses a duplicate tap).
+ */
+export function initGlobalButtonHaptics(): () => void {
+  if (typeof document === "undefined") return () => {};
+  if (globalCleanup) return globalCleanup;
+
+  const onClick = (event: MouseEvent) => {
+    // Only respond to real user-initiated interactions when available
+    if (event.isTrusted === false) return;
+    const control = findInteractiveControl(event);
+    if (!control) return;
+    const explicit = control.dataset.haptic as HapticKind | undefined;
+    if (explicit && explicit in PATTERNS) {
+      haptic(explicit);
+      return;
+    }
+    const role = control.getAttribute("role");
+    const isToggle =
+      control.hasAttribute("aria-pressed") ||
+      control.hasAttribute("aria-selected") ||
+      role === "tab" ||
+      role === "option";
+    haptic(isToggle ? "selection" : "light");
+  };
+
+  document.addEventListener("click", onClick, false);
+  globalCleanup = () => {
+    document.removeEventListener("click", onClick, false);
+    globalCleanup = null;
+  };
+  return globalCleanup;
 }

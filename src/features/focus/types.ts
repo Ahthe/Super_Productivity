@@ -1,6 +1,6 @@
 export type FocusSessionStatus = "running" | "paused" | "completed";
 
-export type AmbienceSoundId = "rain" | "brown" | "fireplace" | "forest";
+export type AmbienceSoundId = "rain" | "rain_fire" | "brown" | "fireplace" | "forest";
 
 export type DeepWorkAppliedState = {
   appliedFocusMode: boolean;

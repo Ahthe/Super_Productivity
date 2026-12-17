@@ -1146,3 +1146,28 @@ test("17. routes laziness pushback and daily reviews to strong Islamic coach pro
   assert.ok(capturedPrompt.includes("patterns.repeatedMissed"), "coaching prompt must inspect multi-day missed patterns");
   assert.ok(capturedPrompt.includes("muhasabah"), "coaching prompt must carry authentic Islamic coaching ethos");
 });
+
+test("18. validates and sanitizes gym workout, calorie, bodyweight, and fitness view actions", () => {
+  const sanitized = validateModelOutput({
+    transcript: "I ate 1800 calories today and benched 185 pounds 3 sets of 8, plus I weigh 176 lbs",
+    reply: "MashaAllah, solid bench session and right on target with 1,800 calories!",
+    tasks: [],
+    actions: [
+      { type: "log_calories", calories: 1800, label: "Daily meals", proteinG: 145, date: "2026-12-17" },
+      { type: "log_workout", exercise: "Bench Press", weightLbs: 185, sets: 3, reps: 8 },
+      { type: "log_bodyweight", weightLbs: 176.4 },
+      { type: "open_view", target: "fitness" },
+      { type: "log_calories", calories: -50 },
+      { type: "log_workout", exercise: "Bench Press", weightLbs: 99999 },
+    ],
+    clarification: null,
+  });
+
+  assert.equal(sanitized.actions?.length, 4);
+  assert.deepEqual(sanitized.actions, [
+    { type: "log_calories", calories: 1800, label: "Daily meals", proteinG: 145, date: "2026-12-17" },
+    { type: "log_workout", exercise: "Bench Press", weightLbs: 185, sets: 3, reps: 8 },
+    { type: "log_bodyweight", weightLbs: 176.4 },
+    { type: "open_view", target: "fitness" },
+  ]);
+});

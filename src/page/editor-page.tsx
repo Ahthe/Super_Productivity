@@ -40,9 +40,11 @@ import {
   requestEditorFocus,
   type RestoreFocusReason,
 } from "../utils/focus-policy";
+import { initGlobalButtonHaptics } from "../utils/haptics";
 
 const Calendar = lazy(() => import("../features/calendar/calendar"));
 const Dashboard = lazy(() => import("../features/dashboard/dashboard"));
+const FitnessPage = lazy(() => import("../features/fitness/fitness-page"));
 const FocusSheet = lazy(() =>
   import("../features/focus/focus-sheet").then((m) => ({ default: m.FocusSheet })),
 );
@@ -53,6 +55,7 @@ export const EditorPage = () => {
 
   useEffect(() => {
     initFocusPolicy();
+    return initGlobalButtonHaptics();
   }, []);
 
   const { editorMode, setMultiMode } = useEditorMode();
@@ -68,8 +71,16 @@ export const EditorPage = () => {
       setPanelLeaving(false);
       setPanel("calendar");
     };
+    const showFitness = () => {
+      setPanelLeaving(false);
+      setPanel("fitness");
+    };
     window.addEventListener("sp-open-calendar", show);
-    return () => window.removeEventListener("sp-open-calendar", show);
+    window.addEventListener("sp-open-fitness", showFitness);
+    return () => {
+      window.removeEventListener("sp-open-calendar", show);
+      window.removeEventListener("sp-open-fitness", showFitness);
+    };
   }, []);
   const swipe = useRef<{ x: number; y: number } | null>(null);
 
@@ -487,6 +498,10 @@ export const EditorPage = () => {
         {panel === "dashboard" ? (
           <Suspense fallback={null}>
             <Dashboard close={closePanel} />
+          </Suspense>
+        ) : panel === "fitness" ? (
+          <Suspense fallback={null}>
+            <FitnessPage close={closePanel} />
           </Suspense>
         ) : panel === "unfinished" ? (
           <Unfinished close={closePanel} openToday={() => openPage("today")} />

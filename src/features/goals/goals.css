@@ -119,13 +119,15 @@
   gap: 6px;
 }
 .goals .goal-effective button {
-  font-size: 12px;
-  padding: 5px 10px;
+  font-size: 12.5px;
+  min-height: 36px;
+  padding: 0 12px;
   border-radius: var(--sp-radius-xs, 6px);
   border: 1px solid var(--sp-border);
   background: transparent;
   color: var(--sp-text-secondary);
   cursor: pointer;
+  box-shadow: var(--sp-btn-depth);
 }
 .goals .goal-effective button[aria-pressed="true"] {
   background: var(--sp-selected);
@@ -148,12 +150,14 @@
   color: var(--sp-text-secondary);
 }
 .goals .goal-empty-cat button {
-  font-size: 12px;
-  padding: 4px 10px;
+  font-size: 12.5px;
+  min-height: 36px;
+  padding: 0 12px;
   border-radius: var(--sp-radius-xs, 6px);
   border: 1px solid var(--sp-border);
   color: var(--sp-text);
   cursor: pointer;
+  box-shadow: var(--sp-btn-depth);
 }
 .goals .goal-empty-cat button:hover {
   background: var(--sp-hover);

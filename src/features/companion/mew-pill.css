@@ -82,7 +82,8 @@
 }
 
 .mew-pill button:active:enabled {
-  transform: scale(0.94);
+  transform: translateY(1.5px) scale(0.94);
+  transition-duration: 75ms;
 }
 
 .mew-pill button:focus-visible {
@@ -544,29 +545,32 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  min-height: 28px;
-  padding: 0 9px;
+  min-height: 30px;
+  padding: 0 11px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--sp-elevated) 85%, transparent);
+  background: color-mix(in srgb, var(--sp-elevated) 90%, transparent);
   border: 1px solid var(--sp-border);
   color: var(--sp-text);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 530;
   cursor: pointer;
   flex: none;
-  box-shadow: var(--sp-shadow-subtle);
+  box-shadow: var(--sp-btn-depth);
   transition:
     background-color var(--sp-dur-hover) var(--sp-ease-snappy),
-    transform 140ms var(--sp-ease-spring);
+    box-shadow var(--sp-dur-hover) var(--sp-ease-snappy),
+    transform 165ms var(--sp-ease-spring);
 }
 
 .mew-undo-btn:hover {
   background: var(--sp-elevated);
+  box-shadow: var(--sp-btn-depth-hover);
 }
 
 .mew-undo-btn:active {
-  transform: scale(0.94);
-  transition-duration: var(--sp-dur-press);
+  transform: translateY(1.5px) scale(0.95);
+  box-shadow: var(--sp-btn-depth-active);
+  transition-duration: 75ms;
 }
 
 /* ── PAGE SEARCH SOURCES ──────────────────────────────────────────────────── */
@@ -749,28 +753,31 @@
 }
 
 .mew-save-btn {
-  padding: 0 12px;
+  padding: 0 14px;
   min-height: 36px;
   border-radius: 10px;
   background: var(--sp-primary-button);
   color: var(--sp-primary-button-text);
   font-size: 12.5px;
-  font-weight: 550;
+  font-weight: 560;
   cursor: pointer;
   flex: none;
   box-shadow: var(--sp-shadow-btn-primary);
   transition:
     background-color var(--sp-dur-hover) var(--sp-ease-snappy),
-    transform 140ms var(--sp-ease-spring);
+    box-shadow var(--sp-dur-hover) var(--sp-ease-snappy),
+    transform 165ms var(--sp-ease-spring);
 }
 
 .mew-save-btn:hover:not(:disabled) {
   background: var(--sp-primary-button-hover);
+  transform: translateY(-0.5px);
 }
 
 .mew-save-btn:active:not(:disabled) {
-  transform: scale(0.96);
-  transition-duration: var(--sp-dur-press);
+  transform: translateY(1.5px) scale(0.96);
+  box-shadow: var(--sp-btn-primary-active);
+  transition-duration: 75ms;
 }
 
 .mew-save-btn:disabled {

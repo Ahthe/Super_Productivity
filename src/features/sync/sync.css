@@ -127,7 +127,9 @@
 .sp-dialog .sp-sync-primary:active:not(:disabled) {
   background: var(--sp-primary-button-active);
   color: var(--sp-primary-button-text);
-  transform: scale(0.97) translateY(0);
+  transform: translateY(1.5px) scale(0.968);
+  box-shadow: var(--sp-btn-primary-active);
+  transition-duration: 75ms;
 }
 
 .sp-sync-row {
@@ -433,10 +435,18 @@
   background: var(--sp-secondary-button);
   color: var(--sp-secondary-button-text);
   border: 1px solid var(--sp-border);
+  box-shadow: var(--sp-btn-depth);
 }
 
 .sp-auth-dialog .sp-btn-secondary:hover:not(:disabled) {
   background: var(--sp-secondary-button-hover);
+  box-shadow: var(--sp-btn-depth-hover);
+}
+
+.sp-auth-dialog .sp-btn-secondary:active:not(:disabled) {
+  transform: translateY(1.5px) scale(0.97);
+  box-shadow: var(--sp-btn-depth-active);
+  transition-duration: 75ms;
 }
 
 .sp-auth-dialog .sp-btn-ghost {

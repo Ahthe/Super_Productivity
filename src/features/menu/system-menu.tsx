@@ -22,6 +22,7 @@ import {
 import { useEditorMode, type EditorMode } from "../../utils/hooks/use-editor-mode";
 import { type MouseEvent as ReactMouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import {
+  BarbellIcon,
   CaretRightIcon,
   CaretLeftIcon,
   PlusIcon,
@@ -66,17 +67,17 @@ import {
 const cx = (...classes: Array<string | false | null | undefined>) => classes.filter(Boolean).join(" ");
 
 const panelClassName =
-  "cosmos-menu-panel absolute bottom-full left-0 z-30 mb-2 w-[292px] max-w-[calc(100vw-1rem)] select-none overflow-hidden p-1.5 text-[var(--sp-text-menu)] focus:outline-none";
+  "cosmos-menu-panel absolute bottom-full left-0 z-30 mb-2 w-[min(332px,calc(100vw-1rem))] max-w-[calc(100vw-1rem)] select-none overflow-hidden p-1.5 text-[var(--sp-text-menu)] focus:outline-none";
 
 const rowBaseClassName =
-  "group flex min-h-11 w-full items-center justify-between gap-3 rounded-[9px] px-2.5 py-0.5 text-left transition-[background-color,transform,color] duration-150 ease-[cubic-bezier(0.22,1.12,0.36,1)]";
+  "group flex min-h-11 w-full items-center justify-between gap-3 rounded-[9px] px-3 py-1 text-left transition-[background-color,transform,color] duration-150 ease-[cubic-bezier(0.22,1.12,0.36,1)]";
 
 const actionRowClassName = cx(
   rowBaseClassName,
-  "text-[var(--sp-text)] hover:bg-[var(--sp-hover)] active:scale-[0.98] focus:outline-none",
+  "text-[var(--sp-text)] hover:bg-[var(--sp-hover)] active:translate-y-[1px] active:scale-[0.982] active:bg-[var(--sp-active)] focus:outline-none",
 );
 
-const staticRowClassName = cx(rowBaseClassName, "text-[var(--sp-text)] hover:bg-[var(--sp-hover)]");
+const staticRowClassName = cx(rowBaseClassName, "flex-wrap gap-x-2 gap-y-1.5 py-1.5 text-[var(--sp-text)] hover:bg-[var(--sp-hover)]");
 
 const dividerClassName = "my-1.5 h-px bg-[var(--sp-border)]";
 
@@ -192,7 +193,10 @@ const ActionMenuRow = ({ label, children, icon, pressed, onClick }: MenuRowProps
     className={actionRowClassName}
     aria-pressed={pressed}
     onMouseDown={preserveEditorFocusOnMouseDown}
-    onClick={onClick}
+    onClick={() => {
+      haptic("light");
+      onClick?.();
+    }}
   >
     <MenuRowContent label={label} icon={icon}>
       {children}
@@ -214,7 +218,7 @@ const SegmentedControl = <T extends string>({
   variant?: "icon" | "text";
 }) => (
   <span
-    className="inline-flex min-h-8 shrink-0 items-center gap-0.5 rounded-[9px] border border-[color-mix(in_srgb,var(--sp-border)_70%,transparent)] bg-[var(--sp-input-bg)] p-0.5 text-[var(--sp-text-secondary)] shadow-[var(--sp-shadow-well)]"
+    className="sp-segmented inline-flex min-h-9 shrink-0 items-center gap-0.5 rounded-[10px] border border-[color-mix(in_srgb,var(--sp-border)_72%,transparent)] bg-[var(--sp-input-bg)] p-0.5 text-[var(--sp-text-secondary)] shadow-[var(--sp-shadow-well)]"
     title={ariaLabel}
   >
     {options.map((option) => {
@@ -227,16 +231,16 @@ const SegmentedControl = <T extends string>({
           aria-label={option.label}
           aria-pressed={active}
           className={cx(
-            "flex h-7 items-center justify-center rounded-[7px] text-[11.5px] font-medium leading-none transition-[background-color,color,box-shadow,transform] duration-150 ease-[cubic-bezier(0.22,1.12,0.36,1)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sp-focus-ring)] active:scale-[0.93]",
-            variant === "icon" ? "w-7" : "min-w-9 px-2",
+            "flex h-8 items-center justify-center whitespace-nowrap rounded-[8px] font-medium text-[12px] leading-none transition-[background-color,color,box-shadow,transform] duration-150 ease-[cubic-bezier(0.22,1.12,0.36,1)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sp-focus-ring)] active:translate-y-[1px] active:scale-[0.95]",
+            variant === "icon" ? "w-8" : "min-w-10 px-2.5",
             active
-              ? "bg-[var(--sp-elevated)] font-semibold text-[var(--sp-text)] shadow-[var(--sp-shadow-pill)]"
+              ? "bg-[var(--sp-elevated)] font-semibold text-[var(--sp-text)] shadow-[var(--sp-btn-depth)]"
               : "hover:bg-[var(--sp-hover)] hover:text-[var(--sp-text)]",
           )}
           onMouseDown={preserveEditorFocusOnMouseDown}
           onClick={(event) => {
             event.stopPropagation();
-            if (!active) haptic("selection");
+            haptic("selection");
             onChange(option.value);
           }}
         >
@@ -257,7 +261,7 @@ const CursorColorControl = ({
   onChange: (value: CursorColor) => void;
 }) => (
   <span
-    className="inline-flex min-h-8 shrink-0 items-center gap-0.5 rounded-[9px] border border-[color-mix(in_srgb,var(--sp-border)_70%,transparent)] bg-[var(--sp-input-bg)] p-0.5 shadow-[var(--sp-shadow-well)]"
+    className="sp-color-dots inline-flex min-h-9 shrink-0 items-center gap-0.5 rounded-[10px] border border-[color-mix(in_srgb,var(--sp-border)_72%,transparent)] bg-[var(--sp-input-bg)] p-0.5 shadow-[var(--sp-shadow-well)]"
     title="Cursor color"
   >
     {CURSOR_COLOR_OPTIONS.map((option) => {
@@ -271,13 +275,13 @@ const CursorColorControl = ({
           aria-label={color.label}
           aria-pressed={active}
           className={cx(
-            "flex size-7 items-center justify-center rounded-[7px] transition-[background-color,box-shadow,transform] duration-150 ease-[cubic-bezier(0.22,1.12,0.36,1)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sp-focus-ring)] active:scale-[0.92]",
-            active ? "bg-[var(--sp-elevated)] shadow-[var(--sp-shadow-pill)]" : "hover:bg-[var(--sp-hover)]",
+            "flex size-8 items-center justify-center rounded-[8px] transition-[background-color,box-shadow,transform] duration-150 ease-[cubic-bezier(0.22,1.12,0.36,1)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sp-focus-ring)] active:translate-y-[1px] active:scale-[0.94]",
+            active ? "bg-[var(--sp-elevated)] shadow-[var(--sp-btn-depth)]" : "hover:bg-[var(--sp-hover)]",
           )}
           onMouseDown={preserveEditorFocusOnMouseDown}
           onClick={(event) => {
             event.stopPropagation();
-            if (!active) haptic("selection");
+            haptic("selection");
             onChange(option);
           }}
         >
@@ -614,6 +618,7 @@ export const SystemMenu = ({
         className="sp-footer-btn"
         onMouseDown={preserveEditorFocusOnMouseDown}
         onClick={() => {
+          haptic("light");
           const opening = !menuOpen;
           show("");
           setShowInstallHelp(false);
@@ -678,7 +683,10 @@ export const SystemMenu = ({
                   className="system-back"
                   aria-label="Back to System"
                   onMouseDown={preserveEditorFocusOnMouseDown}
-                  onClick={() => navigate("", !isTouchInteraction())}
+                  onClick={() => {
+                    haptic("light");
+                    navigate("", !isTouchInteraction());
+                  }}
                 >
                   <CaretLeftIcon size={15} />
                   <span>{section}</span>
@@ -690,7 +698,7 @@ export const SystemMenu = ({
                 {onPage &&
                   (
                     [
-                      ["dashboard", "calendar", "goals"],
+                      ["dashboard", "calendar", "goals", "fitness"],
                       ["new", "browse", "today"],
                     ] as const
                   ).map((group) => (
@@ -700,6 +708,7 @@ export const SystemMenu = ({
                           dashboard: ChartBarIcon,
                           calendar: CalendarBlankIcon,
                           goals: TargetIcon,
+                          fitness: BarbellIcon,
                           new: PlusIcon,
                           browse: FilesIcon,
                           today: CalendarCheckIcon,
@@ -783,7 +792,10 @@ export const SystemMenu = ({
                 <Link
                   to="/landing"
                   className={actionRowClassName}
-                  onClick={() => setMenuOpen(false)}
+                  onClick={() => {
+                    haptic("light");
+                    setMenuOpen(false);
+                  }}
                 >
                   <MenuRowContent label="About">
                     <InfoIcon size={16} className="shrink-0 text-[var(--sp-text-secondary)]" />

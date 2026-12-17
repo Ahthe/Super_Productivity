@@ -57,6 +57,8 @@ const CMD_ICONS: Record<Kind, string> = {
     '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="12" height="11" rx="2"/><path d="M5 1.8v2.4M11 1.8v2.4M2 6.5h12"/></svg>',
   progress:
     '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5" opacity=".3"/><path d="M8 2.5A5.5 5.5 0 1 1 2.8 9.8"/></svg>',
+  gym:
+    '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 8h5M3.5 5.5v5M12.5 5.5v5M2 6.75v2.5M14 6.75v2.5"/></svg>',
   pomodoro:
     '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8.75" r="5.25"/><path d="M8 5.75v3l2 1.25M6.25 1.75h3.5"/></svg>',
   rain:
@@ -155,15 +157,17 @@ function createSlashTooltip(hit: NonNullable<Menu>): Tooltip {
         detail.textContent =
           k === "pomodoro"
             ? (scope?.name ?? "Focus timer")
-            : k === "rain"
-              ? "Ambient rain"
-              : k === "ambience"
-                ? "Ambient sounds"
-                : k === "deepwork"
-                  ? hit.argMinutes
-                    ? `${hit.argMinutes} min preset`
-                    : (scope?.name ?? "Focus preset")
-                  : (scope?.name ?? (k === "calendar" ? "Today" : k === "progress" ? "Choose goal" : "Overview"));
+            : k === "gym"
+              ? "Weight & calories"
+              : k === "rain"
+                ? "Ambient rain"
+                : k === "ambience"
+                  ? "Ambient sounds"
+                  : k === "deepwork"
+                    ? hit.argMinutes
+                      ? `${hit.argMinutes} min preset`
+                      : (scope?.name ?? "Focus preset")
+                    : (scope?.name ?? (k === "calendar" ? "Today" : k === "progress" ? "Choose goal" : "Overview"));
 
         button.append(main, detail);
         button.onmousedown = (e) => e.preventDefault();

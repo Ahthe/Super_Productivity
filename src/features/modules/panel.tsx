@@ -20,6 +20,9 @@ import { scheduledBlocks } from "../calendar/schedule";
 import { AmbienceCard } from "../focus/ambience-card";
 import { DeepWorkCard } from "../focus/deepwork-card";
 import { PomodoroCard } from "../focus/pomodoro-card";
+import { fitnessAtom } from "../fitness/model";
+import { SuperlogChart } from "../fitness/superlog-chart";
+import "../fitness/fitness.css";
 import "../dashboard/dashboard.css";
 
 function Agenda({ item, date, page }: { item: Module; date: string; page?: string }) {
@@ -114,6 +117,7 @@ export default function Panel({
   update: (patch: Partial<Module> | null) => void;
 }) {
   const data = useAtomValue(goalsAtom);
+  const fitnessData = useAtomValue(fitnessAtom);
   const colors = useAtomValue(categoryColorsAtom);
   const activityDocs = useAtomValue(completedActivityDocsAtom);
   const historical = useAtomValue(historicalActivityAtom);
@@ -171,15 +175,17 @@ export default function Panel({
   const headerSubtitle =
     item.kind === "pomodoro"
       ? (goal?.name ?? category?.name ?? "Focus timer")
-      : item.kind === "deepwork"
-        ? (item.argMinutes ? `${item.argMinutes} min preset` : (goal?.name ?? category?.name ?? "Focus preset"))
-        : item.kind === "rain"
-          ? "Ambient audio"
-          : item.kind === "ambience"
-            ? "Ambient sounds"
-            : missing
-              ? "Unavailable"
-              : label;
+      : item.kind === "gym"
+        ? "Weight & calories"
+        : item.kind === "deepwork"
+          ? (item.argMinutes ? `${item.argMinutes} min preset` : (goal?.name ?? category?.name ?? "Focus preset"))
+          : item.kind === "rain"
+            ? "Ambient audio"
+            : item.kind === "ambience"
+              ? "Ambient sounds"
+              : missing
+                ? "Unavailable"
+                : label;
   return (
     <LazyMotion features={domAnimation}>
       <section className="sp-panel">
@@ -238,6 +244,14 @@ export default function Panel({
             <AmbienceCard presetSound="rain" />
           ) : item.kind === "ambience" ? (
             <AmbienceCard />
+          ) : item.kind === "gym" ? (
+            <div style={{ padding: "8px 10px 10px" }}>
+              <SuperlogChart
+                data={fitnessData}
+                compact
+                onOpenFull={() => window.dispatchEvent(new CustomEvent("sp-open-fitness"))}
+              />
+            </div>
           ) : missing ? (
             selectGoal(true)
           ) : item.kind === "calendar" ? (

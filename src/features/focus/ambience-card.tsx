@@ -1,5 +1,6 @@
 import { PauseIcon, PlayIcon, SpeakerHighIcon, SpeakerSlashIcon, StopIcon } from "@phosphor-icons/react";
 import { useEffect, useId, useState } from "react";
+import { haptic } from "../../utils/haptics";
 import {
   AMBIENCE_SOUNDS,
   getAmbienceController,
@@ -71,7 +72,10 @@ export function AmbienceCard({ presetSound, inSheet = false }: AmbienceCardProps
               className="sp-focus-pill"
               aria-pressed={state.sound === option.id}
               title={option.description}
-              onClick={() => void controller.selectSound(option.id)}
+              onClick={() => {
+                haptic("selection");
+                void controller.selectSound(option.id);
+              }}
             >
               {option.name}
             </button>
@@ -84,14 +88,24 @@ export function AmbienceCard({ presetSound, inSheet = false }: AmbienceCardProps
           type="button"
           className="sp-focus-btn sp-focus-btn-primary"
           disabled={isLoading}
-          onClick={() => void controller.toggle(presetSound && !isActive ? presetSound : undefined)}
+          onClick={() => {
+            haptic("medium");
+            void controller.toggle(presetSound && !isActive ? presetSound : undefined);
+          }}
         >
           {isPlaying ? <PauseIcon size={15} weight="fill" /> : <PlayIcon size={15} weight="fill" />}
           {isPlaying ? "Pause" : isLoading ? "Starting…" : "Play"}
         </button>
 
         {isActive && (
-          <button type="button" className="sp-focus-btn" onClick={() => controller.stop()}>
+          <button
+            type="button"
+            className="sp-focus-btn"
+            onClick={() => {
+              haptic("light");
+              controller.stop();
+            }}
+          >
             <StopIcon size={15} />
             Stop
           </button>

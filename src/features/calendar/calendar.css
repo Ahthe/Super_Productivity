@@ -20,16 +20,14 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   .calendar[open] > .cal-shell {
-    animation: cal-sheet-in 200ms var(--sp-ease-spring, cubic-bezier(0.22, 1.12, 0.36, 1));
+    animation: cal-sheet-in 160ms var(--sp-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
   }
   @keyframes cal-sheet-in {
     from {
       opacity: 0;
-      transform: translateY(8px) scale(0.992);
     }
     to {
       opacity: 1;
-      transform: none;
     }
   }
 }
@@ -91,8 +89,9 @@
 .cal-shell > header button:active,
 .cal-footer button:active,
 .cal-head button:active {
-  transform: scale(0.96);
-  transition-duration: var(--sp-dur-press, 95ms);
+  transform: translateY(1.5px) scale(0.968);
+  box-shadow: var(--sp-btn-depth-active);
+  transition-duration: 75ms;
 }
 .cal-shell > header button:hover,
 .cal-footer button:hover,
@@ -116,12 +115,13 @@
 .cal-switch button[aria-pressed="true"] {
   background: var(--sp-elevated, var(--base));
   color: var(--ink);
-  box-shadow: var(--sp-shadow-pill);
+  box-shadow: var(--sp-btn-depth);
 }
 .cal-shell > header .cal-new {
   background: var(--sp-primary-button, var(--ink));
   color: var(--sp-primary-button-text, var(--base));
   font-weight: 560;
+  padding: 0 15px;
   box-shadow: var(--sp-shadow-btn-primary);
 }
 .cal-shell > header .cal-new:hover {
@@ -130,7 +130,9 @@
   transform: translateY(-0.5px);
 }
 .cal-shell > header .cal-new:active {
-  transform: scale(0.96) translateY(0);
+  transform: translateY(1.5px) scale(0.968);
+  box-shadow: var(--sp-btn-primary-active);
+  transition-duration: 75ms;
 }
 .cal-scroll,
 .cal-month {
@@ -286,16 +288,16 @@
 }
 @media (max-width: 720px) {
   .cal-shell > header {
-    gap: 2px;
+    gap: 6px;
     padding: 10px 0;
   }
   .cal-shell > header h1 {
     font-size: 18px;
   }
   .cal-shell > header button {
-    min-width: 36px;
-    min-height: 44px;
-    padding: 0 6px;
+    min-width: 40px;
+    min-height: 42px;
+    padding: 0 12px;
   }
   .cal-switch {
     margin: 0 auto 0 0;
@@ -303,9 +305,11 @@
   }
   .cal-switch button {
     flex: 1;
+    padding: 0 10px;
+    white-space: nowrap;
   }
   .cal-shell > header .cal-new {
-    padding: 0 12px;
+    padding: 0 14px;
   }
   .cal-month button {
     align-items: center;
@@ -322,13 +326,13 @@
     position: static;
   }
   .cal-footer {
-    gap: 1px;
+    gap: 6px;
   }
   .cal-footer select {
     max-width: 50%;
   }
   .cal-footer button {
-    padding: 0 5px;
+    padding: 0 12px;
   }
 }
 
@@ -599,42 +603,47 @@
 }
 @media (max-width: 720px) {
   .cal-shell {
-    padding: env(safe-area-inset-top, 0px) 9px 0;
+    padding: env(safe-area-inset-top, 0px) 12px 0;
   }
   .cal-shell > header {
-    gap: 4px 1px;
+    gap: 6px;
   }
   .cal-shell > header button {
-    min-width: 44px;
+    min-width: 40px;
+    padding: 0 11px;
   }
   .cal-shell > header h1 {
-    font-size: 16px;
+    font-size: 16.5px;
   }
   .cal-switch {
     flex: 1;
-    min-width: 70%;
+    min-width: 66%;
   }
   .cal-switch button {
-    padding: 0 4px;
+    padding: 0 9px;
+    font-size: 12.5px;
+    min-width: 0;
   }
   .cal-shell > header .cal-new {
-    margin-left: 6px;
+    margin-left: 4px;
+    padding: 0 14px;
   }
   .cal-footer {
-    gap: 4px;
+    gap: 6px;
     justify-content: space-between;
-    padding: 6px 0 max(6px, env(safe-area-inset-bottom));
+    padding: 8px 0 max(8px, env(safe-area-inset-bottom));
   }
   .cal-footer button,
   .cal-footer select {
-    font-size: 12px;
+    font-size: 12.5px;
+    padding: 0 12px;
   }
   .cal-footer select {
     max-width: 100%;
     flex: 1 1 130px;
   }
   .cal-footer button[aria-expanded] {
-    padding: 0 10px;
+    padding: 0 12px;
   }
   .cal-month {
     grid-template-rows: 32px repeat(6, minmax(54px, 1fr));
@@ -659,13 +668,14 @@
 }
 @media (max-width: 355px) {
   .cal-shell > header h1 {
-    font-size: 14px;
+    font-size: 15px;
   }
   .cal-shell > header .cal-new {
-    padding: 0 7px;
+    padding: 0 12px;
   }
   .cal-switch button {
     font-size: 12px;
+    padding: 0 8px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -808,7 +818,7 @@
   overscroll-behavior: contain;
 }
 .cal-shell .sp-dialog .sp-actions button {
-  padding: 0 10px;
+  padding: 0 14px;
 }
 .cal-shell .sp-dialog .sp-field input,
 .cal-shell .sp-dialog .sp-field select {

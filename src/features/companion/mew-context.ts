@@ -6,6 +6,7 @@ import {
   trashedDocumentsAtom,
 } from "../../utils/atoms/multi-document";
 import { timeRange } from "../calendar/schedule";
+import { buildMewFitnessSnapshot, fitnessAtom } from "../fitness/model";
 import { computeElapsedMs, computeRemainingMs, getFocusController } from "../focus/timer-engine";
 import { historicalActivityAtom } from "../goals/historical-activity";
 import { goalsAtom, progress } from "../goals/model";
@@ -26,9 +27,29 @@ export type Proposal = {
   end: string | null;
 };
 
-export type MewViewTarget = "calendar" | "dashboard" | "goals" | "unfinished" | "today" | "focus" | "deepwork";
+export type MewViewTarget =
+  | "calendar"
+  | "dashboard"
+  | "goals"
+  | "fitness"
+  | "unfinished"
+  | "today"
+  | "focus"
+  | "deepwork";
 
-export type MewAgentAction = { type: "complete_task"; query: string } | { type: "open_view"; target: MewViewTarget };
+export type MewAgentAction =
+  | { type: "complete_task"; query: string }
+  | { type: "open_view"; target: MewViewTarget }
+  | { type: "log_calories"; calories: number; label?: string; proteinG?: number; date?: string | null }
+  | {
+      type: "log_workout";
+      exercise: string;
+      weightLbs: number;
+      sets?: number;
+      reps?: number;
+      date?: string | null;
+    }
+  | { type: "log_bodyweight"; weightLbs: number; date?: string | null };
 
 export type Answer = {
   transcript: string;
@@ -49,6 +70,7 @@ const NAV_VIEWS: readonly MewViewTarget[] = [
   "calendar",
   "dashboard",
   "goals",
+  "fitness",
   "unfinished",
   "today",
   "focus",
@@ -73,7 +95,7 @@ export function classifyMewIntent(queryText?: string | null, hasSources = false)
   }
 
   if (
-    /^(?:please\s+|can you\s+|hey mew\s+|mew\s+)?(?:open|show|go to|switch to|take me to|launch|start)\s+(?:my\s+|the\s+)?(?:calendar|dashboard|goals?|unfinished(?:\s+tasks?)?|today(?:'s)?(?:\s+page)?|focus(?:\s+timer)?|pomodoro|deep\s*work)\b/.test(
+    /^(?:please\s+|can you\s+|hey mew\s+|mew\s+)?(?:open|show|go to|switch to|take me to|launch|start)\s+(?:my\s+|the\s+)?(?:calendar|dashboard|goals?|gym(?:\s+and\s+calories)?|fitness|calories?(?:\s+tracker)?|unfinished(?:\s+tasks?)?|today(?:'s)?(?:\s+page)?|focus(?:\s+timer)?|pomodoro|deep\s*work)\b/.test(
       cleaned,
     ) ||
     /\b(shortcut|cmd\+k|ctrl\+k|how do i use|where is the system menu)\b/.test(cleaned)
@@ -82,7 +104,7 @@ export function classifyMewIntent(queryText?: string | null, hasSources = false)
   }
 
   if (
-    /\b(lazy|procrastinat\w*|slack\w*|unmotivated|don'?t feel like|skip(?:ping)?\s+(?:today|tomorrow|days?)|review my day|how did i do|what did i (?:do|finish|complete)|hold me accountable|scold me|pattern|missed|what do you remember|do you remember|plan my day|what should i|how am i doing|briefing|overwhelmed|stressed|tired|anxious)\b/.test(
+    /\b(lazy|procrastinat\w*|slack\w*|unmotivated|don'?t feel like|skip(?:ping)?\s+(?:today|tomorrow|days?)|review my day|how did i do|what did i (?:do|finish|complete)|hold me accountable|scold me|pattern|missed|what do you remember|do you remember|plan my day|what should i|how am i doing|briefing|overwhelmed|stressed|tired|anxious|calories?|kcal|ate|eaten|protein|workout|lifted|bench|squat|deadlift|pounds|lbs|body\s*weight|weighed|gym progress|weight progression)\b/.test(
       cleaned,
     )
   ) {
@@ -350,6 +372,7 @@ export function contextForMew(share: boolean, opts: MewContextOptions = {}) {
 
   const hasPatterns =
     repeatedMissed.length > 0 || consecutiveLowDays >= 2 || overdueTasks.length > 0 || laggingGoals.length > 0;
+  const fitness = buildMewFitnessSnapshot(store.get(fitnessAtom), today);
   const memory = groupMemoriesByBucket(memories, opts.queryText);
   return {
     ...base,
@@ -377,6 +400,7 @@ export function contextForMew(share: boolean, opts: MewContextOptions = {}) {
           },
         }
       : {}),
+    ...(fitness ? { fitness } : {}),
     ...(focusSummary ? { focus: focusSummary } : {}),
     ...(sources.length ? { sources } : {}),
     ...(Object.keys(memory).length ? { memory } : {}),

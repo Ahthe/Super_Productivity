@@ -413,7 +413,7 @@ test("slash menu fits all desktop options and reveals keyboard selection in shor
   await page.locator(".cm-content").click();
   await page.keyboard.type("/");
   const menu = page.locator(".sp-commands");
-  await expect(menu.getByRole("option")).toHaveCount(8);
+  await expect(menu.getByRole("option")).toHaveCount(9);
   await expect.poll(() => menu.evaluate(el => el.scrollHeight - el.clientHeight)).toBe(0);
   await page.keyboard.press("Escape");
   await page.setViewportSize({ width: 390, height: 410 });
@@ -426,7 +426,7 @@ test("slash menu fits all desktop options and reveals keyboard selection in shor
   await page.keyboard.press("ArrowDown");
   await expect(selected).toContainText("Heatmap");
   await expect(selected).toBeInViewport({ ratio: 1 });
-  for (let i = 0; i < 7; i++) await page.keyboard.press("ArrowDown");
+  for (let i = 0; i < 8; i++) await page.keyboard.press("ArrowDown");
   await expect(selected).toContainText("Deep Work");
   await expect(selected).toBeInViewport({ ratio: 1 });
   await page.keyboard.press("Enter");

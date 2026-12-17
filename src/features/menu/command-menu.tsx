@@ -14,6 +14,7 @@ import { fetchGitHubIssuesTaskList } from "../integration/github/github-api";
 import { formatEditorView, useMarkdownFormatter } from "../editor/markdown/formatter/format-editor";
 import { Transaction } from "@codemirror/state";
 import {
+  BarbellIcon,
   CheckCircleIcon,
   ChartBarIcon,
   CalendarBlankIcon,
@@ -77,6 +78,7 @@ const PAGE_ICONS: Record<PageAction, typeof FileIcon> = {
   dashboard: ChartBarIcon,
   calendar: CalendarBlankIcon,
   goals: TargetIcon,
+  fitness: BarbellIcon,
   unfinished: CheckCircleIcon,
   new: PlusIcon,
   browse: FilesIcon,

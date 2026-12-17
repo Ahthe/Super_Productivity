@@ -92,13 +92,14 @@
   padding: 0;
 }
 
+.sp-dialog .sp-focus-pill,
 .sp-focus-pill {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   min-height: 36px;
-  min-width: 56px;
-  padding: 0 12px;
+  min-width: 58px;
+  padding: 0 14px;
   border-radius: 9px;
   border: 1px solid var(--sp-border);
   background: var(--sp-menu);
@@ -106,23 +107,27 @@
   font-size: 13.5px;
   font-weight: 520;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   cursor: pointer;
+  box-shadow: var(--sp-btn-depth);
   transition:
     background-color var(--sp-dur-hover, 130ms) var(--sp-ease-snappy, ease-out),
     border-color var(--sp-dur-hover, 130ms) var(--sp-ease-snappy, ease-out),
     color var(--sp-dur-hover, 130ms) var(--sp-ease-snappy, ease-out),
     box-shadow var(--sp-dur-hover, 130ms) var(--sp-ease-snappy, ease-out),
-    transform 150ms var(--sp-ease-spring, ease-out);
+    transform 165ms var(--sp-ease-spring, ease-out);
 }
 
 .sp-focus-pill:hover {
   background: var(--sp-hover);
   border-color: var(--sp-border-strong);
+  box-shadow: var(--sp-btn-depth-hover);
 }
 
 .sp-focus-pill:active {
-  transform: scale(0.955);
-  transition-duration: var(--sp-dur-press, 95ms);
+  transform: translateY(1.5px) scale(0.965);
+  box-shadow: var(--sp-btn-depth-active);
+  transition-duration: 75ms;
 }
 
 .sp-focus-pill[aria-pressed="true"] {
@@ -216,32 +221,36 @@
   gap: 8px;
 }
 
+.sp-dialog .sp-focus-btn,
 .sp-focus-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 7px;
   min-height: 38px;
-  padding: 0 14px;
+  padding: 0 16px;
   border-radius: 9px;
   border: 1px solid var(--sp-border);
   background: var(--sp-menu);
   color: var(--sp-text);
   font-size: 13.5px;
   font-weight: 530;
+  white-space: nowrap;
   cursor: pointer;
+  box-shadow: var(--sp-btn-depth);
   transition:
     background-color var(--sp-dur-hover, 130ms) var(--sp-ease-snappy, ease-out),
     border-color var(--sp-dur-hover, 130ms) var(--sp-ease-snappy, ease-out),
     color var(--sp-dur-hover, 130ms) var(--sp-ease-snappy, ease-out),
     box-shadow var(--sp-dur-hover, 130ms) var(--sp-ease-snappy, ease-out),
     opacity var(--sp-dur-hover, 130ms) var(--sp-ease-snappy, ease-out),
-    transform 150ms var(--sp-ease-spring, ease-out);
+    transform 165ms var(--sp-ease-spring, ease-out);
 }
 
 .sp-focus-btn:active:not(:disabled) {
-  transform: scale(0.96);
-  transition-duration: var(--sp-dur-press, 95ms);
+  transform: translateY(1.5px) scale(0.965);
+  box-shadow: var(--sp-btn-depth-active);
+  transition-duration: 75ms;
 }
 
 .sp-focus-btn:disabled {
@@ -277,10 +286,18 @@
   transform: translateY(-0.5px);
 }
 
+.sp-dialog .sp-focus-btn-primary:active:not(:disabled),
+.sp-focus-btn.sp-focus-btn-primary:active:not(:disabled) {
+  transform: translateY(1.5px) scale(0.965);
+  box-shadow: var(--sp-btn-primary-active);
+  transition-duration: 75ms;
+}
+
 .sp-dialog .sp-focus-btn-quiet,
 .sp-focus-btn.sp-focus-btn-quiet {
   border-color: transparent;
   background: transparent;
+  box-shadow: none;
   color: var(--sp-text-secondary);
 }
 
@@ -302,9 +319,10 @@
   background: var(--sp-danger-soft);
 }
 
+.sp-dialog .sp-focus-btn-icon,
 .sp-focus-btn-icon {
-  min-width: 36px;
-  padding: 0 8px;
+  min-width: 38px;
+  padding: 0 10px;
 }
 
 .sp-focus-btn-icon[aria-pressed="true"] {
@@ -530,20 +548,21 @@
 }
 
 .sp-focus-sheet-tab {
-  min-height: 32px;
-  padding: 0 13px;
+  min-height: 34px;
+  padding: 0 14px;
   border: 0;
   border-radius: 7px;
   background: transparent;
   color: var(--sp-text-secondary);
   font-size: 13px;
   font-weight: 520;
+  white-space: nowrap;
   cursor: pointer;
   transition:
     background-color var(--sp-dur-hover, 130ms) var(--sp-ease-snappy, ease),
     color var(--sp-dur-hover, 130ms) var(--sp-ease-snappy, ease),
     box-shadow var(--sp-dur-hover, 130ms) var(--sp-ease-snappy, ease),
-    transform 150ms var(--sp-ease-spring, ease);
+    transform 165ms var(--sp-ease-spring, ease);
 }
 
 .sp-focus-sheet-tab:hover:not([aria-pressed="true"]) {
@@ -551,15 +570,15 @@
 }
 
 .sp-focus-sheet-tab:active {
-  transform: scale(0.955);
-  transition-duration: var(--sp-dur-press, 95ms);
+  transform: translateY(1px) scale(0.96);
+  transition-duration: 75ms;
 }
 
 .sp-focus-sheet-tab[aria-pressed="true"] {
   background: var(--sp-elevated);
   color: var(--sp-text);
   font-weight: 600;
-  box-shadow: var(--sp-shadow-pill);
+  box-shadow: var(--sp-btn-depth);
 }
 
 @media (max-width: 639px), (pointer: coarse) {

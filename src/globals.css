@@ -41,6 +41,7 @@
   button,
   [role="button"] {
     cursor: pointer;
+    touch-action: manipulation;
   }
 }
 
@@ -91,17 +92,17 @@
   justify-content: center;
   gap: 6px;
   min-height: 36px;
-  padding: 0 14px;
+  padding: 0 15px;
   border-radius: 10px;
-  border: 1px solid color-mix(in srgb, var(--sp-border) 78%, transparent);
-  background: color-mix(in srgb, var(--sp-menu) 86%, transparent);
+  border: 1px solid color-mix(in srgb, var(--sp-border-strong) 75%, transparent);
+  background: color-mix(in srgb, var(--sp-menu) 90%, transparent);
   color: var(--sp-text);
   font-size: var(--sp-text-footer, 13px);
-  font-weight: 520;
+  font-weight: 530;
   letter-spacing: -0.01em;
   white-space: nowrap;
   user-select: none;
-  box-shadow: var(--sp-shadow-subtle);
+  box-shadow: var(--sp-btn-depth);
   backdrop-filter: blur(16px) saturate(155%);
   -webkit-backdrop-filter: blur(16px) saturate(155%);
   transition:
@@ -109,20 +110,20 @@
     border-color var(--sp-dur-hover) var(--sp-ease-snappy),
     color var(--sp-dur-hover) var(--sp-ease-snappy),
     box-shadow var(--sp-dur-hover) var(--sp-ease-snappy),
-    transform 150ms var(--sp-ease-spring);
+    transform 165ms var(--sp-ease-spring);
 }
 
 .sp-footer-btn:hover {
   background: var(--sp-elevated);
   border-color: var(--sp-border-strong);
-  box-shadow: var(--sp-shadow-pill);
+  box-shadow: var(--sp-btn-depth-hover);
   transform: translateY(-0.5px);
 }
 
 .sp-footer-btn:active {
-  transform: scale(0.96) translateY(0);
-  box-shadow: none;
-  transition-duration: var(--sp-dur-press);
+  transform: translateY(1.5px) scale(0.968);
+  box-shadow: var(--sp-btn-depth-active);
+  transition-duration: 75ms;
 }
 
 .sp-footer-btn:focus-visible {
@@ -301,8 +302,9 @@
   background: var(--sp-hover);
 }
 .system-back:active {
-  transform: scale(0.98);
-  transition-duration: var(--sp-dur-press);
+  transform: translateY(1px) scale(0.978);
+  background: var(--sp-active);
+  transition-duration: 75ms;
 }
 
 .system-storage {
@@ -323,11 +325,21 @@
 }
 
 @media (pointer: coarse) {
-  .system-view button,
+  .system-view > button,
+  .system-view > div > button,
+  .system-view > a,
   .system-back,
   .sp-companion-btn {
     min-height: 44px;
     min-width: 44px;
+  }
+  .system-view .sp-segmented button {
+    min-height: 36px;
+    min-width: 36px;
+  }
+  .system-view .sp-color-dots button {
+    min-height: 34px;
+    min-width: 34px;
   }
   .system-view span[title] {
     height: auto;
@@ -398,32 +410,36 @@
   justify-content: center;
   width: 100%;
   min-height: var(--sp-target-min, 40px);
+  padding: 0 14px;
   margin-top: 8px;
   border-radius: var(--sp-radius-sm);
-  border: 1px solid color-mix(in srgb, var(--sp-border) 75%, transparent);
+  border: 1px solid color-mix(in srgb, var(--sp-border-strong) 78%, transparent);
   background: var(--sp-secondary-button);
   color: var(--sp-secondary-button-text);
   font-size: var(--sp-text-action, 14px);
-  font-weight: 520;
+  font-weight: 530;
   cursor: pointer;
   position: relative;
+  box-shadow: var(--sp-btn-depth);
   transition:
     background-color var(--sp-dur-hover) var(--sp-ease-snappy),
     border-color var(--sp-dur-hover) var(--sp-ease-snappy),
     color var(--sp-dur-hover) var(--sp-ease-snappy),
     box-shadow var(--sp-dur-hover) var(--sp-ease-snappy),
     opacity var(--sp-dur-hover) var(--sp-ease-snappy),
-    transform 140ms var(--sp-ease-spring);
+    transform 165ms var(--sp-ease-spring);
 }
 
 .system-storage :is(button, label, select):hover:not(:disabled) {
   background: var(--sp-secondary-button-hover);
   border-color: var(--sp-border-strong);
+  box-shadow: var(--sp-btn-depth-hover);
 }
 
 .system-storage :is(button, label):active:not(:disabled) {
-  transform: scale(0.975);
-  transition-duration: var(--sp-dur-press);
+  transform: translateY(1.5px) scale(0.975);
+  box-shadow: var(--sp-btn-depth-active);
+  transition-duration: 75ms;
 }
 
 @media (pointer: coarse) {

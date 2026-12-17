@@ -253,6 +253,13 @@ export class AdaptiveVad {
       this.interimText = cleaned;
       this.interimUpdatedAt = nowMs;
       this.interimFinal = isFinal;
+      // If browser SpeechRecognition heard real words while the OS analyser was momentarily muted/suspended
+      // (common right after returning from background on mobile), still treat speech as active!
+      if (!this.hasSpeech) {
+        this.hasSpeech = true;
+        this.speechStartedAt = Math.max(this.startedAt ?? 0, nowMs - this.minSpeechMs);
+      }
+      this.lastVoiceAt = nowMs;
     }
   }
 
@@ -444,16 +451,21 @@ export class MewVoicePlayer {
 
   /**
    * Call synchronously inside a user click/tap handler to unlock Web Audio on iOS Safari & Chrome.
+   * Recreates the AudioContext if iOS transitioned it to `"interrupted"` while backgrounded.
    */
   public unlock(): void {
     const Ctor = getAudioContextCtor();
     if (!Ctor) return;
     try {
-      if (!this.ctx || this.ctx.state === "closed") {
+      const state = this.ctx?.state as string | undefined;
+      if (!this.ctx || state === "closed" || state === "interrupted") {
+        if (this.ctx && state !== "closed") {
+          void this.ctx.close().catch(() => {});
+        }
         this.ctx = new Ctor();
       }
-      if (this.ctx.state === "suspended") {
-        void this.ctx.resume();
+      if (this.ctx.state !== "running") {
+        void this.ctx.resume().catch(() => {});
       }
       const silent = this.ctx.createBuffer(1, 1, 22050);
       const src = this.ctx.createBufferSource();
@@ -547,10 +559,14 @@ export class MewVoicePlayer {
     const Ctor = getAudioContextCtor();
     if (Ctor) {
       try {
-        if (!this.ctx || this.ctx.state === "closed") {
+        const ctxState = this.ctx?.state as string | undefined;
+        if (!this.ctx || ctxState === "closed" || ctxState === "interrupted") {
+          if (this.ctx && ctxState !== "closed") {
+            void this.ctx.close().catch(() => {});
+          }
           this.ctx = new Ctor();
         }
-        if (this.ctx.state === "suspended") {
+        if (this.ctx.state !== "running") {
           const resumed = await Promise.race([
             this.ctx
               .resume()
@@ -806,6 +822,22 @@ export function startSmartVoiceTurn(callbacks: SmartVoiceTurnCallbacks): SmartVo
   let activeVad: AdaptiveVad | null = null;
   let settledStop = false;
 
+  // Create & resume monitor AudioContext SYNCHRONOUSLY inside the user tap gesture
+  // BEFORE awaiting getUserMedia — prevents iOS/Android from suspending the analyser
+  // after returning from background!
+  const EarlyAudioCtxCtor = getAudioContextCtor();
+  if (EarlyAudioCtxCtor) {
+    try {
+      const ctx = new EarlyAudioCtxCtor();
+      monitorCtx = ctx;
+      if (ctx.state !== "running") {
+        void ctx.resume().catch(() => {});
+      }
+    } catch {
+      monitorCtx = null;
+    }
+  }
+
   const stopCaptions = () => {
     const cap = captionSession;
     captionSession = null;
@@ -924,7 +956,31 @@ export function startSmartVoiceTurn(callbacks: SmartVoiceTurnCallbacks): SmartVo
     }
   };
 
-  const acquireMic = async (): Promise<MediaStream> => {
+  const waitForUnmutedTrack = async (track: MediaStreamTrack, timeoutMs = 750): Promise<boolean> => {
+    if (track.readyState !== "live") return false;
+    if (!track.muted) return true;
+    return await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        track.removeEventListener("unmute", onUnmute);
+        track.removeEventListener("ended", onEnded);
+        resolve(ok);
+      };
+      const onUnmute = () => done(true);
+      const onEnded = () => done(false);
+      const timer = setTimeout(() => done(track.readyState === "live" && !track.muted), timeoutMs);
+      track.addEventListener("unmute", onUnmute);
+      track.addEventListener("ended", onEnded);
+    });
+  };
+
+  const requestFreshStream = async (plain = false): Promise<MediaStream> => {
+    if (plain) {
+      return await navigator.mediaDevices.getUserMedia({ audio: true });
+    }
     try {
       return await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -942,6 +998,21 @@ export function startSmartVoiceTurn(callbacks: SmartVoiceTurnCallbacks): SmartVo
     }
   };
 
+  const acquireMic = async (): Promise<MediaStream> => {
+    const first = await requestFreshStream(false);
+    const firstTrack = first.getAudioTracks()[0];
+    // After returning from mobile background, the OS can hand back an ended or muted track
+    // on the first getUserMedia call. Wait briefly for hardware unmute or re-acquire fresh.
+    if (firstTrack && (firstTrack.readyState === "ended" || firstTrack.muted)) {
+      const becameLive = await waitForUnmutedTrack(firstTrack, 750);
+      if (!becameLive && !aborted) {
+        for (const t of first.getTracks()) t.stop();
+        return await requestFreshStream(true);
+      }
+    }
+    return first;
+  };
+
   void acquireMic()
     .then((micStream) => {
       if (aborted) {
@@ -949,6 +1020,18 @@ export function startSmartVoiceTurn(callbacks: SmartVoiceTurnCallbacks): SmartVo
         return;
       }
       stream = micStream;
+      const primaryTrack = micStream.getAudioTracks()[0];
+      if (primaryTrack) {
+        primaryTrack.addEventListener(
+          "ended",
+          () => {
+            if (!aborted && !finishing) {
+              finishNow();
+            }
+          },
+          { once: true },
+        );
+      }
 
       try {
         const mimeType = pickRecorderMimeType();
@@ -971,12 +1054,12 @@ export function startSmartVoiceTurn(callbacks: SmartVoiceTurnCallbacks): SmartVo
           const wasNoSpeech = commitAsNoSpeech;
           cleanupMedia();
           if (aborted) return;
-          if (wasNoSpeech) {
+          if (wasNoSpeech && !capturedInterim.trim()) {
             callbacks.onNoSpeech();
             return;
           }
           const blob = new Blob(pieces, { type: capturedType });
-          if (!blob.size) {
+          if (!blob.size && !capturedInterim.trim()) {
             callbacks.onNoSpeech();
             return;
           }
@@ -994,9 +1077,15 @@ export function startSmartVoiceTurn(callbacks: SmartVoiceTurnCallbacks): SmartVo
         const Ctor = getAudioContextCtor();
         if (Ctor) {
           try {
-            const ctx = new Ctor();
-            monitorCtx = ctx;
-            if (ctx.state === "suspended") {
+            const existingState = monitorCtx?.state as string | undefined;
+            if (!monitorCtx || existingState === "closed" || existingState === "interrupted") {
+              if (monitorCtx && existingState !== "closed") {
+                void monitorCtx.close().catch(() => {});
+              }
+              monitorCtx = new Ctor();
+            }
+            const ctx = monitorCtx;
+            if (ctx.state !== "running") {
               void ctx.resume().catch(() => {});
             }
             const source = ctx.createMediaStreamSource(micStream);
@@ -1030,11 +1119,17 @@ export function startSmartVoiceTurn(callbacks: SmartVoiceTurnCallbacks): SmartVo
 
             const tick = (now: number) => {
               if (aborted || finishing) return;
+              // If iOS/Android suspended the monitor AudioContext despite gesture unlock,
+              // keep trying to resume and never falsely trigger RMS-only no_speech abort.
+              const ctxRunning = ctx.state === "running";
+              if (!ctxRunning) {
+                void ctx.resume().catch(() => {});
+              }
               analyser.getByteTimeDomainData(samples);
-              const rms = computeRmsFromTimeDomain(samples);
+              const rms = ctxRunning ? computeRmsFromTimeDomain(samples) : 0;
               callbacks.onLevel(Math.min(1, rms * 5.8));
 
-              if (autoVad) {
+              if (autoVad && (ctxRunning || vad.speaking)) {
                 const action = vad.step(rms, now);
                 if (action === "commit") {
                   finishNow();

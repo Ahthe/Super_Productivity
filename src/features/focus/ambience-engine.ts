@@ -11,6 +11,7 @@ export type AmbienceSoundOption = {
 
 export const AMBIENCE_SOUNDS: readonly AmbienceSoundOption[] = [
   { id: "rain", name: "Rain", description: "Steady soft rainfall" },
+  { id: "rain_fire", name: "Fire & Rain", description: "Cozy fireplace crackle layered with steady rain" },
   { id: "brown", name: "Brown noise", description: "Deep warm low-frequency hush" },
   { id: "fireplace", name: "Fireplace", description: "Quiet hearth rumble and crackle" },
   { id: "forest", name: "Forest", description: "Gentle wind through leaves" },
@@ -37,7 +38,13 @@ const FADE_IN_SECONDS = 0.22;
 const FADE_OUT_SECONDS = 0.16;
 
 function isValidSoundId(value: unknown): value is AmbienceSoundId {
-  return value === "rain" || value === "brown" || value === "fireplace" || value === "forest";
+  return (
+    value === "rain" ||
+    value === "rain_fire" ||
+    value === "brown" ||
+    value === "fireplace" ||
+    value === "forest"
+  );
 }
 
 export function clampVolume(value: number): number {
@@ -219,7 +226,10 @@ export class AmbienceController {
     this.emitOverride("play", options?.internal);
 
     try {
-      if (!this.ctx || this.ctx.state === "closed") {
+      if (!this.ctx || this.ctx.state === "closed" || (this.ctx.state as string) === "interrupted") {
+        if (this.ctx && this.ctx.state !== "closed") {
+          void this.ctx.close().catch(() => undefined);
+        }
         const created = this.createContext();
         if (!created) {
           this.setState({ status: "stopped", error: "Audio playback is unavailable in this browser." });

@@ -110,6 +110,7 @@ export const pageCommands = {
   dashboard: "Dashboard",
   calendar: "Calendar",
   goals: "Manage goals",
+  fitness: "Gym & Calories",
   unfinished: "Review unfinished",
   new: "New page",
   browse: "Browse pages",

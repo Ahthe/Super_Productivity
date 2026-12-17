@@ -14,7 +14,7 @@ export const MAX_TRANSCRIPT_LENGTH = 4000;
 export const MAX_TITLE_LENGTH = 240;
 export const MAX_CLARIFICATION_LENGTH = 500;
 export const MAX_TASKS = 25;
-export const MAX_ACTIONS = 4;
+export const MAX_ACTIONS = 8;
 
 export const ALLOWED_MEMORY_BUCKETS = [
   "preferences",
@@ -29,6 +29,7 @@ export const ALLOWED_VIEW_TARGETS = [
   "calendar",
   "dashboard",
   "goals",
+  "fitness",
   "unfinished",
   "today",
   "focus",
@@ -39,7 +40,17 @@ export type AllowedViewTarget = (typeof ALLOWED_VIEW_TARGETS)[number];
 
 export type MewAgentAction =
   | { type: "complete_task"; query: string }
-  | { type: "open_view"; target: AllowedViewTarget };
+  | { type: "open_view"; target: AllowedViewTarget }
+  | { type: "log_calories"; calories: number; label?: string; proteinG?: number; date?: string | null }
+  | {
+      type: "log_workout";
+      exercise: string;
+      weightLbs: number;
+      sets?: number;
+      reps?: number;
+      date?: string | null;
+    }
+  | { type: "log_bodyweight"; weightLbs: number; date?: string | null };
 
 export type MewCaptureInput =
   | {
@@ -262,6 +273,52 @@ function sanitizeActions(rawActions: unknown): MewAgentAction[] {
       if (VIEW_SET.has(target)) {
         actions.push({ type: "open_view", target: target as AllowedViewTarget });
       }
+    } else if (rec.type === "log_calories") {
+      const cal = typeof rec.calories === "number" ? Math.round(rec.calories) : Number.NaN;
+      if (Number.isFinite(cal) && cal >= 1 && cal <= 15000) {
+        const label =
+          typeof rec.label === "string" && rec.label.trim()
+            ? rec.label.replace(/\s+/g, " ").trim().slice(0, 80)
+            : undefined;
+        const proteinRaw = typeof rec.proteinG === "number" ? Math.round(rec.proteinG) : Number.NaN;
+        const proteinG = Number.isFinite(proteinRaw) && proteinRaw >= 1 && proteinRaw <= 600 ? proteinRaw : undefined;
+        const date = isValidIsoDate(rec.date) ? rec.date : null;
+        actions.push({
+          type: "log_calories",
+          calories: cal,
+          ...(label ? { label } : {}),
+          ...(proteinG ? { proteinG } : {}),
+          ...(date ? { date } : {}),
+        });
+      }
+    } else if (rec.type === "log_workout" && typeof rec.exercise === "string") {
+      const exercise = rec.exercise.replace(/\s+/g, " ").trim().slice(0, 64);
+      const weightLbs = typeof rec.weightLbs === "number" ? Math.round(rec.weightLbs * 10) / 10 : Number.NaN;
+      if (exercise && Number.isFinite(weightLbs) && weightLbs >= 0 && weightLbs <= 2000) {
+        const setsRaw = typeof rec.sets === "number" ? Math.round(rec.sets) : Number.NaN;
+        const repsRaw = typeof rec.reps === "number" ? Math.round(rec.reps) : Number.NaN;
+        const sets = Number.isFinite(setsRaw) && setsRaw >= 1 && setsRaw <= 50 ? setsRaw : 3;
+        const reps = Number.isFinite(repsRaw) && repsRaw >= 1 && repsRaw <= 500 ? repsRaw : 8;
+        const date = isValidIsoDate(rec.date) ? rec.date : null;
+        actions.push({
+          type: "log_workout",
+          exercise,
+          weightLbs,
+          sets,
+          reps,
+          ...(date ? { date } : {}),
+        });
+      }
+    } else if (rec.type === "log_bodyweight") {
+      const weightLbs = typeof rec.weightLbs === "number" ? Math.round(rec.weightLbs * 10) / 10 : Number.NaN;
+      if (Number.isFinite(weightLbs) && weightLbs >= 40 && weightLbs <= 800) {
+        const date = isValidIsoDate(rec.date) ? rec.date : null;
+        actions.push({
+          type: "log_bodyweight",
+          weightLbs,
+          ...(date ? { date } : {}),
+        });
+      }
     }
   }
   return actions;
@@ -408,9 +465,20 @@ export const GEMINI_RESPONSE_SCHEMA = {
       items: {
         type: "OBJECT",
         properties: {
-          type: { type: "STRING", enum: ["complete_task", "open_view"] },
+          type: {
+            type: "STRING",
+            enum: ["complete_task", "open_view", "log_calories", "log_workout", "log_bodyweight"],
+          },
           query: { type: "STRING", nullable: true },
           target: { type: "STRING", nullable: true, enum: [...ALLOWED_VIEW_TARGETS] },
+          calories: { type: "NUMBER", nullable: true, description: "Calories eaten (kcal) for log_calories." },
+          proteinG: { type: "NUMBER", nullable: true, description: "Optional grams of protein for log_calories." },
+          label: { type: "STRING", nullable: true, description: "Optional short meal label for log_calories." },
+          exercise: { type: "STRING", nullable: true, description: "Exercise name for log_workout (e.g. Bench Press)." },
+          weightLbs: { type: "NUMBER", nullable: true, description: "Weight in pounds (lbs) for log_workout or log_bodyweight." },
+          sets: { type: "NUMBER", nullable: true, description: "Number of sets for log_workout (default 3)." },
+          reps: { type: "NUMBER", nullable: true, description: "Reps per set for log_workout (default 8)." },
+          date: { type: "STRING", nullable: true, description: "Optional YYYY-MM-DD date if logging for a specific day." },
         },
         required: ["type"],
       },

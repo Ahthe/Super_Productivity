@@ -3,13 +3,14 @@ import { tags } from "../goals/model";
 import { parseTasks } from "../goals/parse";
 
 export const registry: Record<
-  "heatmap" | "dashboard" | "calendar" | "progress" | "pomodoro" | "rain" | "ambience" | "deepwork",
+  "heatmap" | "dashboard" | "calendar" | "progress" | "gym" | "pomodoro" | "rain" | "ambience" | "deepwork",
   { name: string; aliases: string[]; ephemeral?: boolean; acceptsMinutes?: boolean }
 > = {
   heatmap: { name: "Heatmap", aliases: ["activity"] },
   dashboard: { name: "Dashboard", aliases: ["stats"] },
   calendar: { name: "Calendar", aliases: ["agenda"] },
   progress: { name: "Goal progress", aliases: ["goal"] },
+  gym: { name: "Gym & Calories", aliases: ["fitness", "calories", "workout", "weight"] },
   pomodoro: { name: "Pomodoro", aliases: ["focus", "timer"], ephemeral: true },
   rain: { name: "Rain", aliases: [], ephemeral: true },
   ambience: { name: "Ambience", aliases: ["sound", "sounds", "noise"], ephemeral: true },

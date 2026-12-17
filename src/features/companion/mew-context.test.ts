@@ -143,4 +143,9 @@ describe("Mew intent-scoped progressive context slicing", () => {
     expect(patterns.consecutiveLowDays).toBe(2);
     expect(patterns.overdueTasks?.length).toBe(2);
   });
+
+  it("routes gym/calorie logging to coaching and opening gym tracker to navigation", () => {
+    expect(classifyMewIntent("I ate around 1800 calories today and benched 185 pounds")).toBe("coaching");
+    expect(classifyMewIntent("Open my gym and calories tracker")).toBe("navigation");
+  });
 });

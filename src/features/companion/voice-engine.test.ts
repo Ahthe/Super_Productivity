@@ -1,7 +1,11 @@
-import { describe, expect, it } from "vitest";
-import { AdaptiveVad, computeRmsFromTimeDomain, computeSmartSilenceWindowMs } from "./voice-engine";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AdaptiveVad, computeRmsFromTimeDomain, computeSmartSilenceWindowMs, MewVoicePlayer } from "./voice-engine";
 
 describe("Mew Voice Engine — RMS & Adaptive VAD", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it("computes accurate RMS from 8-bit unsigned time-domain PCM", () => {
     // Pure silence is centered at 128 -> RMS = 0
     const silence = new Uint8Array(256).fill(128);
@@ -52,6 +56,48 @@ describe("Mew Voice Engine — RMS & Adaptive VAD", () => {
     expect(vad.step(0.006, 3000)).toBe("continue");
     expect(vad.step(0.006, 5100)).toBe("no_speech");
     expect(vad.speaking).toBe(false);
+  });
+
+  it("detects speech via live interim captions even if OS analyser RMS stays at zero after resume", () => {
+    const vad = new AdaptiveVad({
+      calibrationMs: 200,
+      minSpeechMs: 300,
+      silenceAfterSpeechMs: 1200,
+      noSpeechTimeoutMs: 5000,
+    });
+    expect(vad.step(0, 0)).toBe("continue");
+    expect(vad.step(0, 250)).toBe("continue");
+    vad.updateInterim("I ate 1800 calories today.", 600, true);
+    expect(vad.speaking).toBe(true);
+    expect(vad.step(0, 1700)).toBe("commit");
+  });
+
+  it("recreates interrupted AudioContext on unlock after app backgrounding", () => {
+    let created = 0;
+    const closed = vi.fn().mockResolvedValue(undefined);
+    const resume = vi.fn().mockResolvedValue(undefined);
+    class FakeAudioContext {
+      state = "running";
+      destination = {};
+      constructor() {
+        created++;
+      }
+      close = closed;
+      resume = resume;
+      createBuffer = () => ({});
+      createBufferSource = () => ({ buffer: null, connect: vi.fn(), start: vi.fn() });
+    }
+    vi.stubGlobal("window", { AudioContext: FakeAudioContext });
+
+    const player = new MewVoicePlayer();
+    player.unlock();
+    expect(created).toBe(1);
+
+    // Simulate iOS backgrounding marking the AudioContext "interrupted"
+    (player as unknown as { ctx: { state: string } }).ctx.state = "interrupted";
+    player.unlock();
+    expect(closed).toHaveBeenCalledTimes(1);
+    expect(created).toBe(2);
   });
 
   it("does not falsely commit on a tiny transient click shorter than minSpeechMs", () => {

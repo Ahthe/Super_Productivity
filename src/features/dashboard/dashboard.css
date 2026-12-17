@@ -96,8 +96,9 @@
 .dashboard nav button:active,
 .dash-selection button:active,
 .as-history button:active {
-  transform: scale(0.96);
-  transition-duration: var(--sp-dur-press, 95ms);
+  transform: translateY(1.5px) scale(0.965);
+  box-shadow: var(--sp-btn-depth-active);
+  transition-duration: 75ms;
 }
 @media (pointer: coarse) {
   .dashboard main > header button,
@@ -164,7 +165,7 @@
 .dash-selection button[aria-pressed="true"] {
   color: var(--background);
   background: var(--foreground);
-  box-shadow: 0 2px 10px color-mix(in srgb, var(--foreground) 18%, transparent);
+  box-shadow: var(--sp-shadow-btn-primary);
 }
 .dash-selection {
   margin: -6px 0 12px;

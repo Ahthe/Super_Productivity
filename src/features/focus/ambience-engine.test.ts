@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { AmbienceController, clampVolume } from "./ambience-engine";
+import { AmbienceController, clampVolume, soundLabel } from "./ambience-engine";
 import { FOCUS_STORAGE_KEYS } from "./types";
 
 function installMemoryStorage(): void {
@@ -208,5 +208,27 @@ describe("Phase 8B — Ambient sounds controller", () => {
     expect(await ctrl.play("forest")).toBe(false);
     expect(ctrl.getSnapshot().status).toBe("stopped");
     expect(fake.sources[0].stop).toHaveBeenCalled();
+  });
+
+  it("supports the combined Fire & Rain soundscape and persists selection", async () => {
+    const fake = createFakeAudioContext();
+    const loadBuffer = vi.fn(async () => ({}) as AudioBuffer);
+    const ctrl = new AmbienceController({
+      scopeId: "amb-rain-fire",
+      createContext: () => fake.ctx,
+      loadBuffer,
+    });
+    expect(soundLabel("rain_fire")).toBe("Fire & Rain");
+    expect(await ctrl.play("rain_fire")).toBe(true);
+    expect(ctrl.getSnapshot().sound).toBe("rain_fire");
+    expect(loadBuffer).toHaveBeenCalledWith(fake.ctx, "rain_fire");
+
+    const restored = new AmbienceController({
+      scopeId: "amb-rain-fire",
+      createContext: () => fake.ctx,
+      loadBuffer,
+    });
+    expect(restored.getSnapshot().sound).toBe("rain_fire");
+    expect(restored.getSnapshot().status).toBe("stopped");
   });
 });

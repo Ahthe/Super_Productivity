@@ -189,6 +189,17 @@ function generateForestChannel(totalSamples: number, sampleRate: number, seed: n
   return out;
 }
 
+function generateRainFireChannel(totalSamples: number, sampleRate: number, seed: number): Float32Array {
+  const rain = generateRainChannel(totalSamples, sampleRate, seed + 17);
+  const fire = generateFireplaceChannel(totalSamples, sampleRate, seed + 211);
+  const out = new Float32Array(totalSamples);
+  for (let i = 0; i < totalSamples; i++) {
+    // Cozy cabin balance: soft steady rainfall outside + warm hearth crackle inside
+    out[i] = rain[i] * 0.64 + fire[i] * 0.78;
+  }
+  return out;
+}
+
 export function synthesizeAmbienceBuffer(ctx: AudioContext, sound: AmbienceSoundId): AudioBuffer {
   const sampleRate = ctx.sampleRate || 44100;
   const loopSamples = Math.floor(LOOP_SECONDS * sampleRate);
@@ -197,12 +208,13 @@ export function synthesizeAmbienceBuffer(ctx: AudioContext, sound: AmbienceSound
 
   const generator = {
     rain: generateRainChannel,
+    rain_fire: generateRainFireChannel,
     brown: generateBrownChannel,
     fireplace: generateFireplaceChannel,
     forest: generateForestChannel,
   }[sound];
 
-  const seedBase = { rain: 101, brown: 202, fireplace: 303, forest: 404 }[sound];
+  const seedBase = { rain: 101, rain_fire: 505, brown: 202, fireplace: 303, forest: 404 }[sound];
   const rawLeft = generator(totalSamples, sampleRate, seedBase);
   const rawRight = generator(totalSamples, sampleRate, seedBase + 997);
 

@@ -8,7 +8,7 @@
   display: grid;
   gap: 2px;
   width: min(296px, calc(100vw - 24px));
-  max-height: min(60dvh, 412px);
+  max-height: min(64dvh, 456px);
   overflow-y: auto;
   overscroll-behavior: contain;
   background-color: color-mix(in srgb, var(--sp-menu, #ffffff) 96%, transparent);

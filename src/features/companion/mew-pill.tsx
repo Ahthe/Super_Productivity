@@ -20,6 +20,7 @@ import { activeDocumentIndexAtom, documentsAtom } from "../../utils/atoms/multi-
 import { haptic } from "../../utils/haptics";
 import { usePrefersReducedMotion } from "../../utils/hooks/use-cursor-motion";
 import { timeRange } from "../calendar/schedule";
+import { logBodyWeightEntry, logCalorieEntry, logWorkoutEntry } from "../fitness/model";
 import { goalsAtom } from "../goals/model";
 import { dateKey } from "../pages/navigation";
 import { accountIdFromScope, isAccountScope, scope } from "../sync/scope";
@@ -51,7 +52,12 @@ import {
   taskLine,
 } from "./mew-context";
 import { retrieve } from "./retrieve";
-import { MewVoicePlayer, type SmartVoiceTurnHandle, startSmartVoiceTurn } from "./voice-engine";
+import {
+  MewVoicePlayer,
+  resetCaptionsSessionState,
+  type SmartVoiceTurnHandle,
+  startSmartVoiceTurn,
+} from "./voice-engine";
 import "./mew-pill.css";
 
 const LiveCat = lazy(() => import("./batcat-live-svg").catch(() => ({ default: BatcatStaticSvg })));
@@ -168,6 +174,7 @@ const VIEW_LABELS: Record<MewViewTarget, string> = {
   calendar: "Calendar",
   dashboard: "Dashboard",
   goals: "Goals",
+  fitness: "Gym & Calories",
   unfinished: "Unfinished tasks",
   today: "Today",
   focus: "Focus timer",
@@ -362,17 +369,60 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
     el.scrollTo({ top: el.scrollHeight, behavior: reduced ? "auto" : "smooth" });
   }, [turns, interim, reduced]);
 
-  // Pause mic/speech cleanly if browser tab is backgrounded
+  // Cleanly tear down & recycle audio hardware across app backgrounding / resume so
+  // returning to an existing conversation NEVER gets stuck on an interrupted AudioContext
+  // or muted OS microphone session ("No speech detected").
   useEffect(() => {
-    function hide() {
-      if (document.hidden && (speech.current || clip.current || smartTurn.current || mode === "speaking")) {
-        abortAllAudioAndNetwork();
-        setMode(signedIn ? "ready" : "review");
-        if (!signedIn) setNotice("Microphone stopped while the app was in the background.");
+    const resetAudioHardware = () => {
+      abortAllAudioAndNetwork();
+      playerRef.current?.dispose();
+      playerRef.current = null;
+      resetCaptionsSessionState();
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        const wasActive = Boolean(
+          speech.current || clip.current || smartTurn.current || requestCtrl.current || mode !== "ready",
+        );
+        resetAudioHardware();
+        if (wasActive) {
+          setMode(signedIn ? "ready" : "review");
+          if (!signedIn) setNotice("Microphone stopped while the app was in the background.");
+        }
+      } else {
+        // Returning to foreground: ensure zero stale audio contexts or dead handles linger
+        playerRef.current?.dispose();
+        playerRef.current = null;
+        resetCaptionsSessionState();
+        if (
+          !smartTurn.current &&
+          !requestCtrl.current &&
+          (mode === "starting" || mode === "listening" || mode === "speaking")
+        ) {
+          setMode(signedIn ? "ready" : "review");
+        }
       }
-    }
-    document.addEventListener("visibilitychange", hide);
-    return () => document.removeEventListener("visibilitychange", hide);
+    };
+
+    const onPageHide = () => {
+      resetAudioHardware();
+    };
+
+    const onPageShow = () => {
+      playerRef.current?.dispose();
+      playerRef.current = null;
+      resetCaptionsSessionState();
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("pageshow", onPageShow);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pageshow", onPageShow);
+    };
   }, [mode, signedIn]);
 
   // Safety timeouts for signed-out dictation or stuck connecting states
@@ -578,16 +628,30 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
       if (payload.audioBlob) {
         const encoded = await encodeAudioForMew(payload.audioBlob);
         if (signal.aborted) return;
+        const interimFallback = payload.interimText?.trim() ?? "";
         if (!encoded) {
-          requestCtrl.current = null;
-          setMode("ready");
-          setNotice("Didn’t catch that — tap the orb to speak again.");
-          return;
-        }
-
-        // Fast-path: single round-trip audio + assistant + inline neural TTS!
-        // Only do a quick pre-transcribe if "Search my pages" is enabled AND we have no local interim words to index locally.
-        if (prefs.search && !payload.interimText?.trim()) {
+          if (interimFallback) {
+            sources = prefs.search ? retrieve(store.get(documentsAtom), interimFallback) : [];
+            requestBody = {
+              text: interimFallback,
+              locale,
+              timeZone,
+              localDate,
+              wantAudio: prefs.voice,
+              assistant: {
+                ...contextForMew(prefs.share, { queryText: interimFallback, memories: notes, sources }),
+                recent: recentRef.current,
+              },
+            };
+          } else {
+            playerRef.current?.dispose();
+            playerRef.current = null;
+            requestCtrl.current = null;
+            setMode("ready");
+            setNotice("Didn’t catch that — tap the orb to speak again.");
+            return;
+          }
+        } else if (prefs.search && !interimFallback) {
           const { data: txData, error: txErr } = await client.functions.invoke<Answer>("mew-capture", {
             signal,
             body: {
@@ -602,6 +666,8 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
           if (txErr || typeof txData?.transcript !== "string") throw txErr ?? new Error("Transcription unavailable");
           const spoken = txData.transcript.trim();
           if (!spoken) {
+            playerRef.current?.dispose();
+            playerRef.current = null;
             requestCtrl.current = null;
             setMode("ready");
             setNotice("Didn’t catch that — tap the orb to speak again.");
@@ -620,8 +686,8 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
             },
           };
         } else {
-          if (prefs.search && payload.interimText?.trim()) {
-            sources = retrieve(store.get(documentsAtom), payload.interimText.trim());
+          if (prefs.search && interimFallback) {
+            sources = retrieve(store.get(documentsAtom), interimFallback);
           }
           requestBody = {
             audioBase64: encoded.audioBase64,
@@ -631,7 +697,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
             localDate,
             wantAudio: prefs.voice,
             assistant: {
-              ...contextForMew(prefs.share, { queryText: payload.interimText, memories: notes, sources }),
+              ...contextForMew(prefs.share, { queryText: interimFallback || undefined, memories: notes, sources }),
               recent: recentRef.current,
             },
           };
@@ -663,16 +729,45 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
         };
       }
 
-      const { data, error } = await client.functions.invoke<Answer>("mew-capture", {
+      let { data, error } = await client.functions.invoke<Answer>("mew-capture", {
         signal,
         body: requestBody,
       });
-      clearTimeout(networkTimer);
       if (signal.aborted) return;
       if (error || !data || !Array.isArray(data.tasks)) throw error ?? new Error("Invalid response");
 
+      // If audio came back empty (e.g., transient OS mic mute after returning from background)
+      // but live captions already captured real speech, transparently retry with the text!
+      const fallbackCaption = payload.audioBlob ? payload.interimText?.trim() ?? "" : "";
+      if (!data.transcript?.trim() && fallbackCaption) {
+        sources = prefs.search ? retrieve(store.get(documentsAtom), fallbackCaption) : [];
+        const retry = await client.functions.invoke<Answer>("mew-capture", {
+          signal,
+          body: {
+            text: fallbackCaption,
+            locale,
+            timeZone,
+            localDate,
+            wantAudio: prefs.voice,
+            assistant: {
+              ...contextForMew(prefs.share, { queryText: fallbackCaption, memories: notes, sources }),
+              recent: recentRef.current,
+            },
+          },
+        });
+        if (signal.aborted) return;
+        if (!retry.error && retry.data && Array.isArray(retry.data.tasks)) {
+          data = retry.data;
+          error = retry.error;
+        }
+      }
+      clearTimeout(networkTimer);
+
       const transcript = data.transcript?.trim() ?? "";
       if (!transcript) {
+        // Recycle AudioContext so the next orb tap starts with a completely clean audio session
+        playerRef.current?.dispose();
+        playerRef.current = null;
         requestCtrl.current = null;
         setMode("ready");
         setNotice("No speech detected. Tap the orb to try again.");
@@ -770,6 +865,49 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
                 label: `Opened ${VIEW_LABELS[action.target]}`,
               });
             }
+          } else if (action.type === "log_calories") {
+            const res = logCalorieEntry({
+              calories: action.calories,
+              proteinG: action.proteinG,
+              label: action.label,
+              date: action.date,
+            });
+            badges.push({
+              id: crypto.randomUUID(),
+              kind: "added",
+              label: `Logged ${res.entry.calories.toLocaleString()} kcal`,
+              detail: [res.entry.label, res.entry.proteinG ? `${res.entry.proteinG}g protein` : "", res.entry.date]
+                .filter(Boolean)
+                .join(" · "),
+              undo: res.undo,
+            });
+          } else if (action.type === "log_workout") {
+            const res = logWorkoutEntry({
+              exercise: action.exercise,
+              weightLbs: action.weightLbs,
+              sets: action.sets,
+              reps: action.reps,
+              date: action.date,
+            });
+            badges.push({
+              id: crypto.randomUUID(),
+              kind: "added",
+              label: `Logged ${res.entry.exercise} · ${res.entry.weightLbs} lbs`,
+              detail: `${res.entry.sets}×${res.entry.reps} · ${res.entry.date}`,
+              undo: res.undo,
+            });
+          } else if (action.type === "log_bodyweight") {
+            const res = logBodyWeightEntry({
+              weightLbs: action.weightLbs,
+              date: action.date,
+            });
+            badges.push({
+              id: crypto.randomUUID(),
+              kind: "added",
+              label: `Logged body weight · ${res.entry.weightLbs} lbs`,
+              detail: res.entry.date,
+              undo: res.undo,
+            });
           }
         }
       }
