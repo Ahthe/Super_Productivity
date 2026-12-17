@@ -301,7 +301,7 @@ export function contextForMew(share: boolean, opts: MewContextOptions = {}) {
     .sort((a, b) => (b.dateKey ?? "").localeCompare(a.dateKey ?? ""))
     .slice(0, 7);
 
-  const recentDays = pastDatedDocs.slice(0, 5).map((d) => {
+  const recentDays = pastDatedDocs.slice(0, 3).map((d) => {
     const docTasks = d.tasks ?? [];
     const doneCount = Math.max(docTasks.filter((t) => t.checked).length, Object.keys(d.completed ?? {}).length);
     const missedList = docTasks.filter((t) => !t.checked && t.title.trim()).map((t) => t.title.trim().slice(0, 72));
@@ -309,7 +309,7 @@ export function contextForMew(share: boolean, opts: MewContextOptions = {}) {
       date: d.dateKey as string,
       done: doneCount,
       open: missedList.length,
-      ...(missedList.length ? { missed: missedList.slice(0, 5) } : {}),
+      ...(missedList.length ? { missed: missedList.slice(0, 4) } : {}),
     };
   });
 
@@ -379,12 +379,29 @@ export function contextForMew(share: boolean, opts: MewContextOptions = {}) {
     repeatedMissed.length > 0 || consecutiveLowDays >= 2 || overdueTasks.length > 0 || laggingGoals.length > 0;
   const fitness = buildMewFitnessSnapshot(store.get(fitnessAtom), today);
   const memory = groupMemoriesByBucket(memories, opts.queryText);
+  const wantsFullSchedule =
+    /\b(schedule|calendar|free|busy|slot|time|block|fit|move|reschedule|week|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|plan|capacity|overload)\b/i.test(
+      opts.queryText ?? "",
+    );
+  const compactAvailability = opts.availability
+    ? wantsFullSchedule
+      ? opts.availability
+      : {
+          manualCalendarAvailable: opts.availability.manualCalendarAvailable,
+          days: opts.availability.days.slice(0, 2),
+        }
+    : undefined;
+  const upcoming = open
+    .filter((t) => t.date && t.date > today)
+    .sort((a, b) => (a.date ?? "").localeCompare(b.date ?? ""))
+    .slice(0, 4);
+  const sample = [...todays.slice(0, 10), ...older.slice(0, 3), ...open.filter((t) => !t.date).slice(0, 2)];
   return {
     ...base,
-    ...(opts.availability ? { availability: opts.availability } : {}),
+    ...(compactAvailability ? { availability: compactAvailability } : {}),
     activeDate: activeDoc?.dateKey,
-    categories,
-    goals,
+    ...(categories.length ? { categories } : {}),
+    ...(goals.length ? { goals } : {}),
     todayOpen: todays.length,
     nextOpenBlock: todays.find((t) => (timeRange(t.task)?.start ?? -1) > now.getHours() * 60 + now.getMinutes())?.task,
     ongoingOpenBlock: todays.find((t) => {
@@ -396,11 +413,8 @@ export function contextForMew(share: boolean, opts: MewContextOptions = {}) {
     ...(todayDoneTasks.length ? { todayDoneTasks } : {}),
     olderOpen: older.length,
     undatedOpen: open.filter((t) => !t.date).length,
-    upcoming: open
-      .filter((t) => t.date && t.date > today)
-      .sort((a, b) => (a.date ?? "").localeCompare(b.date ?? ""))
-      .slice(0, 6),
-    sample: [...todays.slice(0, 20), ...older.slice(0, 5), ...open.filter((t) => !t.date).slice(0, 3)],
+    ...(upcoming.length ? { upcoming } : {}),
+    ...(sample.length ? { sample } : {}),
     ...(recentDays.length ? { recentDays } : {}),
     ...(hasPatterns
       ? {

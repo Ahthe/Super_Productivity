@@ -1172,7 +1172,7 @@ test("18. validates and sanitizes gym workout, calorie, bodyweight, and fitness 
   ]);
 });
 
-test("19. sets model-appropriate thinkingConfig, retries cleanly on 400 rejection, and keeps coaching prompt compact", async () => {
+test("19. sets model-appropriate thinkingConfig, caches fallback on 400, skips thought parts, and keeps coaching prompt compact", async () => {
   const capturedConfigs: Array<Record<string, unknown>> = [];
   let capturedPromptLen = 0;
 
@@ -1187,16 +1187,19 @@ test("19. sets model-appropriate thinkingConfig, retries cleanly on 400 rejectio
     };
     capturedConfigs.push(body.generationConfig ?? {});
     capturedPromptLen = body.systemInstruction?.parts?.[0]?.text?.length ?? 0;
-    // Simulate a model variant rejecting thinkingConfig on the first try -> must auto-retry without it!
-    if (capturedConfigs.length === 1 && body.generationConfig?.thinkingConfig) {
-      return new Response(JSON.stringify({ error: { message: "thinkingLevel not supported" } }), { status: 400 });
+    // Simulate a Gemini 3 model rejecting MINIMAL -> must step down to LOW, cache it, and skip thought parts!
+    if ((body.generationConfig?.thinkingConfig as { thinkingLevel?: string } | undefined)?.thinkingLevel === "MINIMAL") {
+      return new Response(JSON.stringify({ error: { message: "thinkingLevel MINIMAL not supported" } }), { status: 400 });
     }
     return new Response(
       JSON.stringify({
         candidates: [
           {
             content: {
-              parts: [{ text: JSON.stringify({ transcript: "Hey Mew", reply: "Assalamu alaykum! Ready when you are.", tasks: [], clarification: null }) }],
+              parts: [
+                { thought: true, text: "Let me check the user's tasks and formulate a brief reply." },
+                { text: JSON.stringify({ transcript: "Hey Mew", reply: "Assalamu alaykum! Ready when you are.", tasks: [], clarification: null }) },
+              ],
             },
           },
         ],
@@ -1221,8 +1224,8 @@ test("19. sets model-appropriate thinkingConfig, retries cleanly on 400 rejectio
       }),
     });
 
-  // Gemini 3.x uses thinkingLevel: "LOW" and falls back cleanly if a variant returns 400
-  const res3 = await handleMewCapture(
+  // First turn on gemini-3.5-flash-lite tries MINIMAL -> steps down to LOW and succeeds while skipping thought part
+  const res3a = await handleMewCapture(
     makeReq(),
     {
       SUPABASE_URL: "https://example.supabase.co",
@@ -1233,12 +1236,29 @@ test("19. sets model-appropriate thinkingConfig, retries cleanly on 400 rejectio
     { fetchImpl: mockFetch, rateLimiter: new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 100 }) },
   );
 
-  assert.equal(res3.status, 200);
+  assert.equal(res3a.status, 200);
+  assert.ok(res3a.headers.get("Server-Timing")?.includes("llm;dur="));
   assert.equal(capturedConfigs.length, 2);
-  assert.deepEqual(capturedConfigs[0].thinkingConfig, { thinkingLevel: "LOW" });
-  assert.equal(capturedConfigs[0].maxOutputTokens, 1024);
-  assert.equal(capturedConfigs[1].thinkingConfig, undefined);
+  assert.deepEqual(capturedConfigs[0].thinkingConfig, { thinkingLevel: "MINIMAL" });
+  assert.equal(capturedConfigs[0].maxOutputTokens, 4096);
+  assert.deepEqual(capturedConfigs[1].thinkingConfig, { thinkingLevel: "LOW" });
   assert.ok(capturedPromptLen < 8500, `coaching prompt should stay compact for fast TTFT, got ${capturedPromptLen}`);
+
+  // Second turn on the SAME model uses cached LOW immediately with ZERO 400 probe!
+  capturedConfigs.length = 0;
+  const res3b = await handleMewCapture(
+    makeReq(),
+    {
+      SUPABASE_URL: "https://example.supabase.co",
+      SUPABASE_ANON_KEY: "anon-key",
+      GEMINI_API_KEY: "test-gemini-key",
+      GEMINI_MODEL: "gemini-3.5-flash-lite",
+    },
+    { fetchImpl: mockFetch, rateLimiter: new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 100 }) },
+  );
+  assert.equal(res3b.status, 200);
+  assert.equal(capturedConfigs.length, 1);
+  assert.deepEqual(capturedConfigs[0].thinkingConfig, { thinkingLevel: "LOW" });
 
   // Gemini 2.5 Flash uses thinkingBudget: 0
   capturedConfigs.length = 0;

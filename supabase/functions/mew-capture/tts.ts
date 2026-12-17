@@ -152,7 +152,7 @@ async function synthesizeWithFishAudio(
     text,
     format: "mp3",
     latency: "balanced",
-    mp3_bitrate: 128,
+    mp3_bitrate: 64,
     ...(referenceId ? { reference_id: referenceId } : {}),
   };
 
@@ -286,6 +286,10 @@ async function callGeminiTtsModel(
   }
 }
 
+// Isolate-level cache of Gemini TTS model IDs that returned 404/400 so we never waste
+// a second round-trip probing an unavailable preview model.
+const unavailableGeminiTtsModels = new Set<string>();
+
 async function synthesizeWithGeminiTts(
   text: string,
   locale: string,
@@ -294,27 +298,33 @@ async function synthesizeWithGeminiTts(
   timeoutMs: number,
 ): Promise<TtsResult | null> {
   const apiKey = (env.GEMINI_API_KEY ?? "").trim();
-  if (!apiKey) return null;
+  if (!apiKey || timeoutMs < 1000) return null;
 
   const rawModel = (env.GEMINI_TTS_MODEL ?? DEFAULT_GEMINI_TTS_MODEL).trim();
-  const primaryModel = MODEL_ID_RE.test(rawModel) ? rawModel : DEFAULT_GEMINI_TTS_MODEL;
+  const requestedModel = MODEL_ID_RE.test(rawModel) ? rawModel : DEFAULT_GEMINI_TTS_MODEL;
+  const primaryModel = unavailableGeminiTtsModels.has(requestedModel) ? FALLBACK_GEMINI_TTS_MODEL : requestedModel;
   const rawVoice = (env.GEMINI_TTS_VOICE ?? DEFAULT_GEMINI_TTS_VOICE).trim();
   const voiceName = VOICE_NAME_RE.test(rawVoice) ? rawVoice : DEFAULT_GEMINI_TTS_VOICE;
 
+  const startedAt = Date.now();
   const first = await callGeminiTtsModel(primaryModel, text, locale, voiceName, apiKey, fetchImpl, timeoutMs);
   if (first.ok) return first.result;
 
   if (first.retryableModel && primaryModel !== FALLBACK_GEMINI_TTS_MODEL) {
-    const second = await callGeminiTtsModel(
-      FALLBACK_GEMINI_TTS_MODEL,
-      text,
-      locale,
-      voiceName,
-      apiKey,
-      fetchImpl,
-      timeoutMs,
-    );
-    if (second.ok) return second.result;
+    unavailableGeminiTtsModels.add(primaryModel);
+    const remainingMs = timeoutMs - Math.max(0, Date.now() - startedAt);
+    if (remainingMs >= 1000) {
+      const second = await callGeminiTtsModel(
+        FALLBACK_GEMINI_TTS_MODEL,
+        text,
+        locale,
+        voiceName,
+        apiKey,
+        fetchImpl,
+        remainingMs,
+      );
+      if (second.ok) return second.result;
+    }
   }
 
   return null;
@@ -323,23 +333,30 @@ async function synthesizeWithGeminiTts(
 /**
  * Synthesizes natural neural speech for Mew's reply.
  * Tries Fish Audio first (when configured), then Gemini Native TTS (reusing `GEMINI_API_KEY`).
- * Returns `null` cleanly on timeout or error so the client can fall back to browser speech.
+ * Enforces a bounded total wall-clock budget so slow/unavailable TTS never stalls a conversation turn.
  */
 export async function synthesizeMewSpeech(
   rawText: string,
   locale: string,
   env: TtsEnv,
   fetchImpl: typeof fetch = fetch,
+  opts?: { maxTotalMs?: number },
 ): Promise<TtsResult | null> {
   const text = sanitizeSpokenText(rawText);
   if (!text) return null;
 
-  const timeoutMs = parseTtsTimeoutMs(env.MEW_TTS_TIMEOUT_MS);
+  const configuredTimeout = parseTtsTimeoutMs(env.MEW_TTS_TIMEOUT_MS);
+  const totalBudgetMs = opts?.maxTotalMs ? Math.min(configuredTimeout, opts.maxTotalMs) : configuredTimeout;
+  const startedAt = Date.now();
 
   if ((env.FISH_AUDIO_API_KEY ?? "").trim()) {
-    const fish = await synthesizeWithFishAudio(text, env, fetchImpl, timeoutMs);
+    const fishTimeout = Math.min(totalBudgetMs, 3500);
+    const fish = await synthesizeWithFishAudio(text, env, fetchImpl, fishTimeout);
     if (fish) return fish;
   }
 
-  return await synthesizeWithGeminiTts(text, locale, env, fetchImpl, timeoutMs);
+  const remainingMs = totalBudgetMs - Math.max(0, Date.now() - startedAt);
+  if (remainingMs < 1200) return null;
+
+  return await synthesizeWithGeminiTts(text, locale, env, fetchImpl, remainingMs);
 }

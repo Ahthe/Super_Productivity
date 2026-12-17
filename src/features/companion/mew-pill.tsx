@@ -764,13 +764,14 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
         };
       }
 
+      const turnStartedAt = Date.now();
       let { data, error } = await client.functions.invoke<Answer>("mew-capture", {
         signal,
         body: requestBody,
       });
       if (signal.aborted) return;
       // Transparently refresh JWT & retry once on 401 so returning to an existing conversation never breaks
-      const invokeStatus = (error as { context?: Response } | null)?.context?.status;
+      let invokeStatus = (error as { context?: Response } | null)?.context?.status;
       if (invokeStatus === 401) {
         const refreshed = await client.auth.refreshSession().catch(() => null);
         if (!signal.aborted && refreshed?.data?.session?.access_token) {
@@ -780,6 +781,23 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
           });
           data = retryAuth.data;
           error = retryAuth.error;
+          invokeStatus = (error as { context?: Response } | null)?.context?.status;
+        }
+      }
+      // Retry once transparently on transient 502/503 upstream hiccups if we still have plenty of time
+      if (
+        !signal.aborted &&
+        (invokeStatus === 502 || invokeStatus === 503) &&
+        Date.now() - turnStartedAt < 10_000
+      ) {
+        await new Promise((r) => setTimeout(r, 300));
+        if (!signal.aborted) {
+          const retryTransient = await client.functions.invoke<Answer>("mew-capture", {
+            signal,
+            body: requestBody,
+          });
+          data = retryTransient.data;
+          error = retryTransient.error;
         }
       }
       if (signal.aborted) return;
@@ -1047,8 +1065,8 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
 
       recentRef.current = [
         ...recentRef.current,
-        { question: transcript.slice(0, 450), reply: replyText.slice(0, 350) },
-      ].slice(-8);
+        { question: transcript.slice(0, 320), reply: replyText.slice(0, 260) },
+      ].slice(-5);
 
       const turnId = crypto.randomUUID();
       const newTurn: ConversationTurn = {

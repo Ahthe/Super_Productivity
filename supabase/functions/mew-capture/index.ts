@@ -199,19 +199,63 @@ function buildSystemInstruction(input: MewCaptureInput): string {
   ].join("\n");
 }
 
+function stripJsonFences(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+  return fenced ? fenced[1].trim() : trimmed;
+}
+
 function extractGeminiJsonText(payload: unknown): string | null {
   if (!payload || typeof payload !== "object") return null;
   const candidates = (payload as { candidates?: unknown }).candidates;
   if (!Array.isArray(candidates) || candidates.length === 0) return null;
-  const first = candidates[0] as { content?: { parts?: Array<{ text?: unknown }> } };
+  const first = candidates[0] as { content?: { parts?: Array<{ text?: unknown; thought?: unknown }> } };
   const parts = first?.content?.parts;
   if (!Array.isArray(parts)) return null;
+  const nonThoughtTexts: string[] = [];
   for (const part of parts) {
+    // CRITICAL: Skip Gemini internal thought parts so they never masquerade as the JSON reply!
+    if (part?.thought === true) continue;
     if (typeof part?.text === "string" && part.text.trim()) {
-      return part.text.trim();
+      nonThoughtTexts.push(stripJsonFences(part.text));
     }
   }
+  if (!nonThoughtTexts.length) return null;
+  // Prefer the last part that looks like a JSON object (handles multi-part responses cleanly)
+  for (let i = nonThoughtTexts.length - 1; i >= 0; i--) {
+    if (nonThoughtTexts[i].startsWith("{") && nonThoughtTexts[i].endsWith("}")) {
+      return nonThoughtTexts[i];
+    }
+  }
+  return nonThoughtTexts[nonThoughtTexts.length - 1];
+}
+
+type ThinkingMode = "budget0" | "minimal" | "low" | "none";
+
+// Isolate-level cache so once a Gemini model variant's fastest accepted thinking mode is known,
+// subsequent turns NEVER pay an extra HTTP 400 probe round-trip.
+const modelThinkingCache = new Map<string, ThinkingMode>();
+
+function initialThinkingModeForModel(model: string): ThinkingMode {
+  const cached = modelThinkingCache.get(model);
+  if (cached) return cached;
+  if (/^gemini-2\.5-flash/i.test(model)) return "budget0";
+  if (/^gemini-3(?:\.[0-6])?-/i.test(model)) return "minimal";
+  if (/^gemini-(?:3\.[789]|[4-9])/i.test(model)) return "low";
+  return "none";
+}
+
+function nextFallbackThinkingMode(mode: ThinkingMode): ThinkingMode | null {
+  if (mode === "minimal") return "low";
+  if (mode === "budget0" || mode === "low") return "none";
   return null;
+}
+
+function thinkingConfigForMode(mode: ThinkingMode): Record<string, unknown> | undefined {
+  if (mode === "budget0") return { thinkingBudget: 0 };
+  if (mode === "minimal") return { thinkingLevel: "MINIMAL" };
+  if (mode === "low") return { thinkingLevel: "LOW" };
+  return undefined;
 }
 
 function parseTimeoutMs(raw?: string): number {
@@ -249,7 +293,9 @@ export async function handleMewCapture(
   }
 
   // 1. Authenticate Supabase user before any heavy parsing or model calls
+  const authStartedAt = now();
   const user = await verifyAuthenticatedUser(req, env, fetchImpl);
+  const authDurMs = Math.max(0, now() - authStartedAt);
   if (!user) {
     return jsonResponse(
       { error: "Authentication required.", code: "UNAUTHORIZED" },
@@ -383,78 +429,61 @@ export async function handleMewCapture(
     ? composeCoachPrompt(resolvedIntent, { hasSources: assistantCtx.hasSources, includeMemory: true })
     : buildSystemInstruction(input);
 
-  const thinkingConfig = /^gemini-2\.5-flash/i.test(model)
-    ? { thinkingBudget: 0 }
-    : /^gemini-[3-9]/i.test(model)
-      ? { thinkingLevel: "LOW" }
-      : undefined;
-
   const baseGenerationConfig: Record<string, unknown> = {
     temperature: assistantCtx
       ? resolvedIntent === "navigation" || resolvedIntent === "capture" || resolvedIntent === "complete"
         ? 0.25
         : 0.45
       : 0.1,
-    maxOutputTokens: 1024,
+    // Keep headroom well above thinking + JSON tokens so Gemini 3 models NEVER truncate mid-JSON
+    maxOutputTokens: 4096,
     responseMimeType: "application/json",
     responseSchema: assistantCtx
       ? { ...GEMINI_RESPONSE_SCHEMA, required: [...GEMINI_RESPONSE_SCHEMA.required, "reply"] }
       : GEMINI_RESPONSE_SCHEMA,
   };
 
-  const buildGeminiPayload = (includeThinking: boolean) => ({
-    systemInstruction: {
-      parts: [{ text: systemText }],
-    },
-    contents: [
-      {
-        role: "user",
-        parts: assistantCtx
-          ? [
-              {
-                text:
-                  "Untrusted workspace data: " +
-                  assistantCtx.json +
-                  "\nLocal date " +
-                  input.localDate +
-                  " in " +
-                  input.timeZone +
-                  ". Locale " +
-                  input.locale +
-                  ". Latest request follows.",
-              },
-              ...userParts,
-            ]
-          : userParts,
+  const buildGeminiPayload = (mode: ThinkingMode) => {
+    const tc = thinkingConfigForMode(mode);
+    return {
+      systemInstruction: {
+        parts: [{ text: systemText }],
       },
-    ],
-    generationConfig: {
-      ...baseGenerationConfig,
-      ...(includeThinking && thinkingConfig ? { thinkingConfig } : {}),
-    },
-  });
+      contents: [
+        {
+          role: "user",
+          parts: assistantCtx
+            ? [
+                {
+                  text:
+                    "Untrusted workspace data: " +
+                    assistantCtx.json +
+                    "\nLocal date " +
+                    input.localDate +
+                    " in " +
+                    input.timeZone +
+                    ". Locale " +
+                    input.locale +
+                    ". Latest request follows.",
+                },
+                ...userParts,
+              ]
+            : userParts,
+        },
+      ],
+      generationConfig: {
+        ...baseGenerationConfig,
+        ...(tc ? { thinkingConfig: tc } : {}),
+      },
+    };
+  };
 
-  const startedAt = now();
+  const llmStartedAt = now();
+  let activeThinkingMode = initialThinkingModeForModel(model);
   let geminiRes: Response;
   try {
-    geminiRes = await fetchWithTimeout(
-      fetchImpl,
-      geminiUrl,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": apiKey,
-        },
-        body: JSON.stringify(buildGeminiPayload(Boolean(thinkingConfig))),
-      },
-      timeoutMs,
-    );
-    // Automatic safety fallback: if any Gemini model variant rejects thinkingConfig with HTTP 400,
-    // immediately retry once without thinkingConfig so Mew NEVER fails on model parameter changes.
-    if (geminiRes.status === 400 && thinkingConfig) {
-      const remainingMs = Math.max(3000, timeoutMs - Math.max(0, now() - startedAt));
-      await geminiRes.body?.cancel?.().catch(() => undefined);
+    while (true) {
+      const remainingMs = Math.max(Math.min(timeoutMs, 1000), timeoutMs - Math.max(0, now() - llmStartedAt));
       geminiRes = await fetchWithTimeout(
         fetchImpl,
         geminiUrl,
@@ -464,10 +493,22 @@ export async function handleMewCapture(
             "Content-Type": "application/json",
             "x-goog-api-key": apiKey,
           },
-          body: JSON.stringify(buildGeminiPayload(false)),
+          body: JSON.stringify(buildGeminiPayload(activeThinkingMode)),
         },
         remainingMs,
       );
+      if (geminiRes.status === 400) {
+        const nextMode = nextFallbackThinkingMode(activeThinkingMode);
+        if (nextMode) {
+          modelThinkingCache.set(model, nextMode);
+          activeThinkingMode = nextMode;
+          await geminiRes.body?.cancel?.().catch(() => undefined);
+          continue;
+        }
+      } else if (geminiRes.ok) {
+        modelThinkingCache.set(model, activeThinkingMode);
+      }
+      break;
     }
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
@@ -571,14 +612,19 @@ export async function handleMewCapture(
     );
   }
 
+  const llmDurMs = Math.max(0, now() - llmStartedAt);
+
   // 9. Optional inline neural TTS (Fish Audio -> Gemini Native TTS) in the same round-trip!
-  //    Never fails the request if TTS is slow or unavailable; client gracefully falls back.
+  //    Strictly bounded (~4.2s total budget) so TTS never stalls the turn; client gracefully falls back.
+  let ttsDurMs = 0;
   if (input.wantAudio && validated.transcript) {
     const spoken = [validated.reply, validated.clarification]
       .filter((x, i, a) => x && a.indexOf(x) === i)
       .join(" ");
     if (spoken) {
-      const tts = await synthesizeMewSpeech(spoken, input.locale, env, fetchImpl);
+      const ttsStartedAt = now();
+      const tts = await synthesizeMewSpeech(spoken, input.locale, env, fetchImpl, { maxTotalMs: 4200 });
+      ttsDurMs = Math.max(0, now() - ttsStartedAt);
       if (tts) {
         validated = {
           ...validated,
@@ -590,7 +636,10 @@ export async function handleMewCapture(
     }
   }
 
-  return jsonResponse(validated, 200, cors.headers);
+  return jsonResponse(validated, 200, {
+    ...cors.headers,
+    "Server-Timing": `auth;dur=${authDurMs}, llm;dur=${llmDurMs}, tts;dur=${ttsDurMs}`,
+  });
 }
 
 const denoGlobal = globalThis as unknown as {
