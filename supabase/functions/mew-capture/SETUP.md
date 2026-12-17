@@ -9,8 +9,8 @@ Authenticated Supabase Edge Function that turns short voice clips (or fallback t
 ## 1. Verified Gemini Model & Audio Support (`ai.google.dev`)
 
 - **Recommended stable audio-capable models** (configured via `GEMINI_MODEL` secret so you can switch models without redeploying):
-  - `gemini-2.5-flash` (default) — strong multimodal audio understanding and structured JSON accuracy.
-  - `gemini-2.5-flash-lite` — lowest-cost stable multimodal audio option.
+  - `gemini-3.5-flash-lite` (default) — Google's official replacement for deprecated `gemini-2.5-flash`; low-latency multimodal audio understanding and structured JSON output ($0.30 / 1M input including audio, $2.50 / 1M output; free tier available).
+  - `gemini-3.8-flash` — heavier flagship Flash option if you ever want higher reasoning capacity.
 - **Audio MIME types supported by `mew-capture`** (all verified against Gemini API inline audio docs, <20 MB total request limit; capped at **2.5 MiB decoded audio** here):
   - Browser WebM/Opus (`audio/webm`, `audio/webm;codecs=opus`) → codec parameters stripped, forwarded as `audio/webm`.
   - Browser MP4/AAC (`audio/mp4`, `audio/mp4;codecs=mp4a.40.2`, `audio/m4a`, `audio/x-m4a`) → converted in-memory to raw ADTS `audio/aac` when an `mp4a/esds` track is present, otherwise forwarded as `audio/m4a`.
@@ -28,8 +28,8 @@ Authenticated Supabase Edge Function that turns short voice clips (or fallback t
   - Cost: **$0** with per-project RPM/RPD caps visible in Google AI Studio → Rate Limits.
   - **Privacy trade-off:** On the free tier, Google may use submitted prompts/audio to improve its products.
 - **Paid tier (Pay-as-you-go — data is NOT used to train Google models):**
-  - `gemini-2.5-flash-lite`: **$0.30 / 1M audio input tokens**, **$0.10 / 1M text input tokens**, **$0.40 / 1M output tokens** → ~100 voice captures/month costs **under $0.05/month**.
-  - `gemini-2.5-flash`: **$0.30 / 1M text input tokens**, **$2.50 / 1M output tokens** (plus audio input rate per AI Studio billing table) → ~100 voice captures/month typically costs **under $0.25/month**.
+  - `gemini-3.5-flash-lite`: **$0.30 / 1M input tokens (text/image/video/audio)**, **$2.50 / 1M output tokens** → ~100 voice captures/month typically costs **under $0.25/month**.
+  - `gemini-3.8-flash`: **$0.75 / 1M input** ($1.50 starting Jan 1, 2027), **$3.75 / 1M output** ($7.50 starting Jan 1, 2027).
 - **Recommended safety controls before enabling billing:**
   1. Set a **monthly budget alert** ($2–$3) in Google Cloud Billing.
   2. Keep `mew-capture`'s built-in per-user rate limit (**12 requests/minute**) and **2.5 MiB audio cap** active.
@@ -45,7 +45,7 @@ Never paste `GEMINI_API_KEY` into chat, Git, or Vercel `VITE_*` variables. Confi
    ```bash
    npx supabase secrets set \
      GEMINI_API_KEY="YOUR_GEMINI_API_KEY" \
-     GEMINI_MODEL="gemini-2.5-flash" \
+     GEMINI_MODEL="gemini-3.5-flash-lite" \
      --remote=uemwddcmftfumbhwbuxs
    ```
    *(Verify `ALLOWED_ORIGINS` is already set to `https://super-productivity-sigma.vercel.app`.)*

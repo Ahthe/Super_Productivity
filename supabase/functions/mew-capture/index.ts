@@ -26,7 +26,7 @@ import {
 } from "./schema.ts";
 
 export const MAX_RAW_BODY_BYTES = 4 * 1024 * 1024; // 4 MiB JSON body cap
-export const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
+export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 export const DEFAULT_UPSTREAM_TIMEOUT_MS = 15_000;
 export const DEFAULT_AUTH_TIMEOUT_MS = 5_000;
 
@@ -391,6 +391,12 @@ export async function handleMewCapture(
     );
   }
   if (!geminiRes.ok) {
+    // Do not log the response itself. It can contain credentials and user content.
+    const failure = await geminiRes.json().catch(() => null);
+    const detail = String(failure?.error?.message ?? "");
+    const reason = /api.key/i.test(detail) ? "key" : /schema/i.test(detail) ? "schema" :
+      /model/i.test(detail) ? "model" : /location/i.test(detail) ? "region" : "other";
+    console.warn("mew-provider", geminiRes.status, reason);
     const code = geminiRes.status === 401 || geminiRes.status === 403 ? "SERVICE_UNCONFIGURED" : "UPSTREAM_ERROR";
     const status = code === "SERVICE_UNCONFIGURED" ? 503 : 502;
     return jsonResponse(
@@ -420,6 +426,7 @@ export async function handleMewCapture(
 
   const textPayload = extractGeminiJsonText(rawGemini);
   if (!textPayload) {
+    console.warn("mew-provider empty");
     return jsonResponse(
       { error: "Model returned an empty response.", code: "INVALID_MODEL_OUTPUT" },
       502,
@@ -431,6 +438,7 @@ export async function handleMewCapture(
   try {
     parsedModelJson = JSON.parse(textPayload);
   } catch {
+    console.warn("mew-provider invalid-json");
     return jsonResponse(
       { error: "Model output was not valid JSON.", code: "INVALID_MODEL_OUTPUT" },
       502,
@@ -442,6 +450,7 @@ export async function handleMewCapture(
     const validated = validateModelOutput(parsedModelJson);
     return jsonResponse(validated, 200, cors.headers);
   } catch (err) {
+    console.warn("mew-provider invalid-structure");
     if (err instanceof InputValidationError) {
       return jsonResponse({ error: err.message, code: err.code }, err.status, cors.headers);
     }
