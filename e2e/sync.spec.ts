@@ -181,6 +181,13 @@ function createMockSupabaseServer() {
       return;
     }
 
+    // This fixture starts with no Google connection or subscribed device.
+    if (req.method === "GET" && ["/rest/v1/google_calendar_connections", "/rest/v1/push_subscriptions"].includes(url.pathname)) {
+      if (!authUserFromReq(req)) send(res, 401, { message: "Authentication required" });
+      else send(res, 200, []);
+      return;
+    }
+
     // PostgREST RPC endpoints (all enforce JWT owner isolation!)
     if (url.pathname.startsWith("/rest/v1/rpc/") && req.method === "POST") {
       const auth = authUserFromReq(req);
@@ -202,7 +209,7 @@ function createMockSupabaseServer() {
           private: true, minutes: null, documents: [], calendarBlocks: [] });
         return;
       }
-      if (url.pathname === "/rest/v1/rpc/sp_commit_schedule") {
+      if (url.pathname === "/rest/v1/rpc/sp_commit_schedule" || url.pathname === "/rest/v1/rpc/sp_unregister_push_subscription") {
         send(res, 200, true);
         return;
       }
