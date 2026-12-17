@@ -118,14 +118,54 @@ async function fetchWithTimeout(
   }
 }
 
+const AUTH_CACHE_TTL_MS = 30_000;
+const AUTH_CACHE_MAX_ENTRIES = 128;
+const verifiedAuthCache = new Map<string, { userId: string; expiresAtMs: number }>();
+
+function readJwtExpMs(token: string): number | null {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return null;
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    const payload = JSON.parse(atob(padded)) as { exp?: unknown };
+    return typeof payload.exp === "number" && Number.isFinite(payload.exp) ? payload.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+async function sha256Hex(value: string): Promise<string | null> {
+  try {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return null;
+  }
+}
+
 async function verifyAuthenticatedUser(
   req: Request,
   env: MewCaptureEnv,
   fetchImpl: typeof fetch,
+  nowMs: number,
+  allowCache: boolean,
 ): Promise<{ id: string } | null> {
   const auth = req.headers.get("authorization") ?? "";
   const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
   if (!token || !env.SUPABASE_URL || !env.SUPABASE_ANON_KEY) return null;
+
+  const jwtExpMs = readJwtExpMs(token);
+  if (jwtExpMs !== null && jwtExpMs <= nowMs) return null;
+
+  const cacheKey = allowCache ? await sha256Hex(`${env.SUPABASE_URL}\0${token}`) : null;
+  if (cacheKey) {
+    const cached = verifiedAuthCache.get(cacheKey);
+    if (cached && cached.expiresAtMs > nowMs) {
+      return { id: cached.userId };
+    }
+    if (cached) verifiedAuthCache.delete(cacheKey);
+  }
 
   try {
     const res = await fetchWithTimeout(
@@ -142,7 +182,20 @@ async function verifyAuthenticatedUser(
     );
     if (!res.ok) return null;
     const user = (await res.json()) as { id?: unknown };
-    return typeof user.id === "string" && user.id.trim() ? { id: user.id.trim() } : null;
+    const id = typeof user.id === "string" && user.id.trim() ? user.id.trim() : null;
+    if (!id) return null;
+
+    if (cacheKey) {
+      const capExp = jwtExpMs !== null ? Math.min(nowMs + AUTH_CACHE_TTL_MS, jwtExpMs - 5_000) : nowMs + AUTH_CACHE_TTL_MS;
+      if (capExp > nowMs) {
+        if (verifiedAuthCache.size >= AUTH_CACHE_MAX_ENTRIES) {
+          const oldest = verifiedAuthCache.keys().next().value;
+          if (oldest) verifiedAuthCache.delete(oldest);
+        }
+        verifiedAuthCache.set(cacheKey, { userId: id, expiresAtMs: capExp });
+      }
+    }
+    return { id };
   } catch {
     return null;
   }
@@ -294,7 +347,7 @@ export async function handleMewCapture(
 
   // 1. Authenticate Supabase user before any heavy parsing or model calls
   const authStartedAt = now();
-  const user = await verifyAuthenticatedUser(req, env, fetchImpl);
+  const user = await verifyAuthenticatedUser(req, env, fetchImpl, authStartedAt, !deps.fetchImpl);
   const authDurMs = Math.max(0, now() - authStartedAt);
   if (!user) {
     return jsonResponse(
@@ -426,7 +479,11 @@ export async function handleMewCapture(
     ? assistantCtx.intent ?? (input.kind === "text" ? inferEdgeIntent(input.text, assistantCtx.hasSources) : "coaching")
     : null;
   const systemText = assistantCtx && resolvedIntent
-    ? composeCoachPrompt(resolvedIntent, { hasSources: assistantCtx.hasSources, includeMemory: true })
+    ? composeCoachPrompt(resolvedIntent, {
+        hasSources: assistantCtx.hasSources,
+        includeMemory: true,
+        queryText: input.kind === "text" ? input.text : undefined,
+      })
     : buildSystemInstruction(input);
 
   const baseGenerationConfig: Record<string, unknown> = {

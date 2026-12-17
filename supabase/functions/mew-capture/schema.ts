@@ -50,7 +50,9 @@ export type MewAgentAction =
       reps?: number;
       date?: string | null;
     }
-  | { type: "log_bodyweight"; weightLbs: number; date?: string | null };
+  | { type: "log_bodyweight"; weightLbs: number; date?: string | null }
+  | { type: "start_focus"; minutes: number; label?: string }
+  | { type: "log_goal"; goal: string; amount: number; date?: string | null };
 
 export type MewCaptureInput =
   | {
@@ -319,6 +321,31 @@ function sanitizeActions(rawActions: unknown): MewAgentAction[] {
           ...(date ? { date } : {}),
         });
       }
+    } else if (rec.type === "start_focus") {
+      const rawMin = typeof rec.minutes === "number" ? Math.round(rec.minutes) : 25;
+      if (Number.isFinite(rawMin) && rawMin >= 1 && rawMin <= 180) {
+        const label =
+          typeof rec.label === "string" && rec.label.trim()
+            ? rec.label.replace(/\s+/g, " ").trim().slice(0, 80)
+            : undefined;
+        actions.push({
+          type: "start_focus",
+          minutes: rawMin,
+          ...(label ? { label } : {}),
+        });
+      }
+    } else if (rec.type === "log_goal" && typeof rec.goal === "string") {
+      const goal = rec.goal.replace(/\s+/g, " ").trim().replace(/^#/, "").slice(0, 64);
+      const amount = typeof rec.amount === "number" ? Math.round(rec.amount * 100) / 100 : Number.NaN;
+      if (goal && Number.isFinite(amount) && amount > 0 && amount <= 1_000_000) {
+        const date = isValidIsoDate(rec.date) ? rec.date : null;
+        actions.push({
+          type: "log_goal",
+          goal,
+          amount,
+          ...(date ? { date } : {}),
+        });
+      }
     }
   }
   return actions;
@@ -467,17 +494,28 @@ export const GEMINI_RESPONSE_SCHEMA = {
         properties: {
           type: {
             type: "STRING",
-            enum: ["complete_task", "open_view", "log_calories", "log_workout", "log_bodyweight"],
+            enum: [
+              "complete_task",
+              "open_view",
+              "log_calories",
+              "log_workout",
+              "log_bodyweight",
+              "start_focus",
+              "log_goal",
+            ],
           },
           query: { type: "STRING", nullable: true },
           target: { type: "STRING", nullable: true, enum: [...ALLOWED_VIEW_TARGETS] },
           calories: { type: "NUMBER", nullable: true, description: "Calories eaten (kcal) for log_calories." },
           proteinG: { type: "NUMBER", nullable: true, description: "Optional grams of protein for log_calories." },
-          label: { type: "STRING", nullable: true, description: "Optional short meal label for log_calories." },
+          label: { type: "STRING", nullable: true, description: "Optional short label for log_calories or start_focus." },
           exercise: { type: "STRING", nullable: true, description: "Exercise name for log_workout (e.g. Bench Press)." },
           weightLbs: { type: "NUMBER", nullable: true, description: "Weight in pounds (lbs) for log_workout or log_bodyweight." },
           sets: { type: "NUMBER", nullable: true, description: "Number of sets for log_workout (default 3)." },
           reps: { type: "NUMBER", nullable: true, description: "Reps per set for log_workout (default 8)." },
+          minutes: { type: "NUMBER", nullable: true, description: "Focus timer duration in minutes (1-180) for start_focus." },
+          goal: { type: "STRING", nullable: true, description: "Existing supplied goal alias or name for log_goal." },
+          amount: { type: "NUMBER", nullable: true, description: "Positive numeric amount completed for log_goal." },
           date: { type: "STRING", nullable: true, description: "Optional YYYY-MM-DD date if logging for a specific day." },
         },
         required: ["type"],

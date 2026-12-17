@@ -9,7 +9,10 @@ import {
   classifyMewIntent,
   completeTaskInWorkspace,
   contextForMew,
+  logGoalProgressFromMew,
+  startFocusFromMew,
 } from "./mew-context";
+import { getFocusController } from "../focus/timer-engine";
 
 describe("Mew intent-scoped progressive context slicing", () => {
   beforeEach(() => {
@@ -263,5 +266,86 @@ describe("Mew intent-scoped progressive context slicing", () => {
     const updated = store.get(documentsAtom).find((d) => d.id === todayDoc.id);
     expect(updated?.content).toBe("- [ ] Morning walk\n- [ ] Call dentist\n- [ ] Read 10 pages");
     expect(updated?.tasks?.some((t) => t.id === "task-read")).toBe(true);
+  });
+
+  it("starts focus timers safely without clobbering active sessions and undoes only its own session", () => {
+    const controller = getFocusController();
+    controller.cancel();
+
+    const started = startFocusFromMew(15, "Software applications");
+    expect(started.ok).toBe(true);
+    expect(started.minutes).toBe(15);
+    expect(controller.getSnapshot().session?.status).toBe("running");
+    expect(controller.getSnapshot().session?.taskTitle).toBe("Software applications");
+
+    // Second start while already running must NOT overwrite the active session
+    const blocked = startFocusFromMew(45, "Other task");
+    expect(blocked.ok).toBe(false);
+    expect(blocked.alreadyRunning).toBe(true);
+    expect(controller.getSnapshot().session?.plannedMinutes).toBe(15);
+
+    // 1-tap Undo cancels the started session cleanly
+    expect(started.undo()).toBe(true);
+    expect(controller.getSnapshot().session).toBeNull();
+    // Re-undo is idempotent
+    expect(started.undo()).toBe(false);
+  });
+
+  it("logs numeric goal progress unambiguously with surgical 1-tap undo and rejects invalid/ambiguous targets", () => {
+    const store = getDefaultStore();
+    store.set(goalsAtom, {
+      categories: [{ id: "c1", name: "Gym", alias: "gym" }],
+      goals: [
+        {
+          id: "g-walk",
+          categoryId: "c1",
+          name: "Walking",
+          alias: "walking",
+          method: "Quantity",
+          unit: "steps",
+          weekly: 35000,
+        },
+        {
+          id: "g-quran",
+          categoryId: "c1",
+          name: "Read Quran",
+          alias: "quran",
+          method: "Quantity",
+          unit: "pages",
+          weekly: 30,
+        },
+        {
+          id: "g-old",
+          categoryId: "c1",
+          name: "Archived Goal",
+          alias: "archived",
+          method: "Quantity",
+          unit: "pts",
+          archived: true,
+        },
+      ],
+      entries: [],
+    });
+
+    // Logs cleanly by alias (with or without #)
+    const logged = logGoalProgressFromMew("#walking", 6500, "2026-12-17");
+    expect(logged.ok).toBe(true);
+    expect(logged.goalName).toBe("Walking");
+    expect(logged.unit).toBe("steps");
+    expect(store.get(goalsAtom).entries).toHaveLength(1);
+
+    // Subsequent entry survives undo of the first entry!
+    const second = logGoalProgressFromMew("Read Quran", 5, "2026-12-17");
+    expect(second.ok).toBe(true);
+    expect(store.get(goalsAtom).entries).toHaveLength(2);
+
+    expect(logged.undo()).toBe(true);
+    expect(store.get(goalsAtom).entries).toHaveLength(1);
+    expect(store.get(goalsAtom).entries[0]?.goalId).toBe("g-quran");
+
+    // Rejects archived, unknown, and non-positive amounts cleanly
+    expect(logGoalProgressFromMew("archived", 10).ok).toBe(false);
+    expect(logGoalProgressFromMew("nonexistent", 10).ok).toBe(false);
+    expect(logGoalProgressFromMew("walking", 0).ok).toBe(false);
   });
 });

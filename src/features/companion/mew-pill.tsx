@@ -50,7 +50,9 @@ import {
   addProposalsWithUndo,
   completeTaskInWorkspace,
   contextForMew,
+  logGoalProgressFromMew,
   type MewViewTarget,
+  startFocusFromMew,
   taskLine,
 } from "./mew-context";
 import { retrieve } from "./retrieve";
@@ -1012,6 +1014,42 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
               detail: res.entry.date,
               undo: res.undo,
             });
+          } else if (action.type === "start_focus") {
+            const res = startFocusFromMew(action.minutes, action.label);
+            if (res.ok && res.minutes) {
+              badges.push({
+                id: crypto.randomUUID(),
+                kind: "opened",
+                label: `Started ${res.minutes}m Focus`,
+                detail: res.label,
+                undo: res.undo,
+              });
+            } else if (res.alreadyRunning) {
+              badges.push({
+                id: crypto.randomUUID(),
+                kind: "warning",
+                label: "Focus timer already active",
+                detail: "Finish or pause your current session first.",
+              });
+            }
+          } else if (action.type === "log_goal") {
+            const res = logGoalProgressFromMew(action.goal, action.amount, action.date);
+            if (res.ok && res.goalName) {
+              badges.push({
+                id: crypto.randomUUID(),
+                kind: "added",
+                label: `Logged ${res.amount?.toLocaleString()} ${res.unit ?? ""} · ${res.goalName}`.trim(),
+                detail: res.date,
+                undo: res.undo,
+              });
+            } else if (res.ambiguous) {
+              badges.push({
+                id: crypto.randomUUID(),
+                kind: "warning",
+                label: "Multiple goals matched",
+                detail: `Specify which goal for “${action.goal}”.`,
+              });
+            }
           }
         }
       }

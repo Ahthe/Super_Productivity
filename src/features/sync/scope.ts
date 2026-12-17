@@ -142,6 +142,9 @@ export async function purgeAccountWorkspace(userId: string): Promise<void> {
     for (const key of SCOPED_LOCAL_KEYS) {
       localStorage.removeItem(scoped(key, id));
     }
+    // Also purge owner-scoped Mew memory mirror & same-day chat session (cloud memories stay safe in Supabase)
+    localStorage.removeItem(`sp:mew:memory:v2:${userId}`);
+    localStorage.removeItem(`sp:mew:session:v1:${userId}`);
     const extra: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);

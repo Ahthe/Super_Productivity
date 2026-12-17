@@ -503,9 +503,13 @@ describe("Phase 6 offline-first sync engine, outbox & migration", () => {
     expect(await bPages.get("pages", "guest-doc-1")).toBeUndefined();
     bPages.close();
 
-    // Purging Account A on sign-out removes Account A's private data while leaving Guest untouched
+    // Purging Account A on sign-out removes Account A's private data (including Mew memory & chat) while leaving Guest untouched
+    localStorage.setItem(`sp:mew:memory:v2:${userA}`, JSON.stringify([{ slot: 1, note: "Secret pref", revision: "r1" }]));
+    localStorage.setItem(`sp:mew:session:v1:${userA}`, JSON.stringify({ date: "2026-12-17", turns: [] }));
     await purgeAccountWorkspace(userA);
     expect(localStorage.getItem(scoped("sp:guest:goals", userScope(userA)))).toBeNull();
+    expect(localStorage.getItem(`sp:mew:memory:v2:${userA}`)).toBeNull();
+    expect(localStorage.getItem(`sp:mew:session:v1:${userA}`)).toBeNull();
     expect(localStorage.getItem(scoped("sp:guest:goals", guest))).not.toBeNull();
   });
 

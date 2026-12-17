@@ -1,5 +1,8 @@
-import { timeCoach } from "./coaching/time.ts";
+import { accountability } from "./coaching/accountability.ts";
+import { daily } from "./coaching/daily.ts";
 import { salah } from "./coaching/salah.ts";
+import { timeCoach } from "./coaching/time.ts";
+import { wellbeing } from "./coaching/wellbeing.ts";
 import { COACHING_PROMPT } from "./coaching.ts";
 import { CORE_VOICE_PROMPT } from "./core-voice.ts";
 import { MEMORY_POLICY_PROMPT } from "./memory-policy.ts";
@@ -82,15 +85,29 @@ export function inferEdgeIntent(text?: string | null, hasSources = false): MewIn
 export interface ComposePromptOptions {
   hasSources?: boolean;
   includeMemory?: boolean;
+  queryText?: string;
 }
+
+const PURE_GREETING_RE =
+  /^(?:(?:hey|hi|hello|yo|salam|salaam|assalam(?:u)?\s*alaykum|as-?salamu\s*alaykum)\s*(?:mew)?[!,.\s]*)+(?:how\s+(?:are\s+you|is\s+everything|was\s+it|are\s+things|you\s+doing)(?:\s+today)?[?!.\s]*)?$/i;
+
+const FITNESS_ONLY_RE =
+  /\b(calories?|kcal|ate|eaten|protein|workout|lifted|bench|squat|deadlift|pounds|lbs|kg|body\s*weight|weighed|gym progress|weight progression)\b/i;
+
+const COACHING_BROAD_RE =
+  /\b(lazy|procrastinat\w*|slack\w*|scold|accountable|review my day|plan my day|briefing|schedule|calendar|salah|fajr|dhuhr|asr|maghrib|isha|prayer|career|job|application|journal|muhasabah|overwhelmed|tired|sad|stressed)\b/i;
+
+const FOCUS_START_RE =
+  /^(?:please\s+|can you\s+|hey mew[, ]+)?(?:start|set|begin|launch)\s+(?:a\s+)?(?:\d{1,3}\s*(?:min|minute|minutes|hr|hour)\s+)?(?:focus(?:\s+timer)?|pomodoro|deep\s*work|sprint)\b/i;
 
 /**
  * Progressive prompt composer: loads ONLY the domain modules needed for the
- * detected intent, eliminating context rot and reducing TTFT tokens on simple turns.
+ * detected intent & sub-topic, slashing TTFT tokens while keeping full coaching depth.
  */
 export function composeCoachPrompt(intent: MewIntent = "coaching", opts: ComposePromptOptions = {}): string {
   const hasSources = opts.hasSources === true;
   const includeMemory = opts.includeMemory !== false;
+  const cleanedQuery = (opts.queryText ?? "").trim();
   const parts: string[] = [CORE_VOICE_PROMPT];
 
   switch (intent) {
@@ -111,9 +128,20 @@ export function composeCoachPrompt(intent: MewIntent = "coaching", opts: Compose
       break;
     case "coaching":
     default:
-      parts.push(COACHING_PROMPT, timeCoach, SCHEDULING_PROMPT, NAVIGATION_PROMPT);
-      if (includeMemory) parts.push(MEMORY_POLICY_PROMPT);
-      if (hasSources) parts.push(NOTES_SEARCH_PROMPT);
+      // Query-scoped fast slices (only when text/caption is known; uncaptioned audio & tests get full suite)
+      if (cleanedQuery && !hasSources && FOCUS_START_RE.test(cleanedQuery)) {
+        parts.push(SCHEDULING_PROMPT, NAVIGATION_PROMPT);
+      } else if (cleanedQuery && !hasSources && PURE_GREETING_RE.test(cleanedQuery)) {
+        parts.push(accountability, daily);
+        if (includeMemory) parts.push(MEMORY_POLICY_PROMPT);
+      } else if (cleanedQuery && !hasSources && FITNESS_ONLY_RE.test(cleanedQuery) && !COACHING_BROAD_RE.test(cleanedQuery)) {
+        parts.push(wellbeing, SCHEDULING_PROMPT);
+        if (includeMemory) parts.push(MEMORY_POLICY_PROMPT);
+      } else {
+        parts.push(COACHING_PROMPT, timeCoach, SCHEDULING_PROMPT, NAVIGATION_PROMPT);
+        if (includeMemory) parts.push(MEMORY_POLICY_PROMPT);
+        if (hasSources) parts.push(NOTES_SEARCH_PROMPT);
+      }
       break;
   }
 

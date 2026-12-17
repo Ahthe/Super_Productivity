@@ -33,3 +33,23 @@ it("requires an ordinal when both pages have identical labels", () => {
   expect(pick(options, "Walk with Mom")).toBeUndefined();
   expect(pick(options, "two")?.page).toBe("b");
 });
+
+it("falls back to recent overdue dated pages (last 7 days) and matches common word inflections", () => {
+  const yesterdayDoc = {
+    id: "y1",
+    content: "- [ ] Submit AWS application",
+    dateKey: "2026-12-16",
+    tasks: [{ id: "t-aws", from: 0, title: "Submit AWS application", checked: false }],
+  } as Document;
+  const staleDoc = {
+    id: "old1",
+    content: "- [ ] Submit AWS application",
+    dateKey: "2026-12-01",
+    tasks: [{ id: "t-old", from: 0, title: "Submit AWS application", checked: false }],
+  } as Document;
+
+  const hits = choices([doc, yesterdayDoc, staleDoc], "a", today, "AWS applications");
+  expect(hits).toHaveLength(1);
+  expect(hits[0]?.id).toBe("t-aws");
+  expect(hits[0]?.label).toContain("2026-12-16");
+});

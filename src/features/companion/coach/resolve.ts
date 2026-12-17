@@ -1,5 +1,18 @@
 import type { Document } from "../../../utils/atoms/multi-document";
 export type Candidate = { id: string; page: string; title: string; from: number; label: string };
+
+function stemToken(word: string): string {
+  if (word === "running") return "run";
+  if (word === "walking") return "walk";
+  if (word === "studying") return "study";
+  if (word === "reading") return "read";
+  if (word === "writing") return "write";
+  if (word === "applying") return "apply";
+  if (word.length > 4 && word.endsWith("ies")) return `${word.slice(0, -3)}y`;
+  if (word.length > 4 && word.endsWith("s") && !word.endsWith("ss")) return word.slice(0, -1);
+  return word;
+}
+
 function tokens(value: string) {
   return (
     value
@@ -8,30 +21,57 @@ function tokens(value: string) {
       .match(/[\p{L}\p{N}]+/gu) ?? []
   )
     .filter((s) => !["my", "the", "a", "as", "task", "please"].includes(s))
-    .map((s) => (s === "running" ? "run" : s === "walking" ? "walk" : s));
+    .map(stemToken);
 }
+
+function sevenDaysBefore(isoDate: string): string {
+  const [y, m, d] = isoDate.split("-").map(Number);
+  if (!y || !m || !d) return "";
+  const dt = new Date(Date.UTC(y, m - 1, d - 7));
+  return dt.toISOString().slice(0, 10);
+}
+
+function collectCandidates(pages: Document[], activeId: string, today: string, terms: string[]): Candidate[] {
+  return pages.flatMap((p) =>
+    (p.tasks ?? [])
+      .filter((t) => !t.checked && terms.every((w) => tokens(t.title).includes(w)))
+      .map((t) => ({
+        id: t.id,
+        page: p.id,
+        title: t.title,
+        from: t.from,
+        label:
+          t.title +
+          " (" +
+          (p.id === activeId ? "current page" : p.dateKey === today ? "today" : (p.dateKey ?? "recent page")) +
+          ", line " +
+          p.content.slice(0, t.from).split("\n").length +
+          ")",
+      })),
+  );
+}
+
 export function choices(docs: Document[], activeId: string, today: string, query: string) {
   const terms = tokens(query);
   if (!terms.length) return [];
-  return docs
-    .filter((p) => !p.trashedAt && (p.id === activeId || p.dateKey === today))
-    .flatMap((p) =>
-      (p.tasks ?? [])
-        .filter((t) => !t.checked && terms.every((w) => tokens(t.title).includes(w)))
-        .map((t) => ({
-          id: t.id,
-          page: p.id,
-          title: t.title,
-          from: t.from,
-          label:
-            t.title +
-            " (" +
-            (p.id === activeId ? "current page" : "today") +
-            ", line " +
-            p.content.slice(0, t.from).split("\n").length +
-            ")",
-        })),
-    );
+  // Priority 1: Active page and today's page (exact priority preserved)
+  const primaryPages = docs.filter((p) => !p.trashedAt && (p.id === activeId || p.dateKey === today));
+  const primary = collectCandidates(primaryPages, activeId, today, terms);
+  if (primary.length > 0) return primary;
+
+  // Priority 2: Fallback to recent overdue dated pages (last 7 days) so users can check off overdue tasks by voice
+  const cutoff = sevenDaysBefore(today);
+  const recentOverduePages = docs
+    .filter(
+      (p) =>
+        !p.trashedAt &&
+        p.id !== activeId &&
+        Boolean(p.dateKey) &&
+        (p.dateKey as string) < today &&
+        (!cutoff || (p.dateKey as string) >= cutoff),
+    )
+    .sort((a, b) => (b.dateKey ?? "").localeCompare(a.dateKey ?? ""));
+  return collectCandidates(recentOverduePages, activeId, today, terms);
 }
 export function clarify(list: Candidate[]) {
   if (!list.length) return "I couldn’t find that open task on this page or today’s page. Nothing was checked off.";

@@ -5,6 +5,7 @@ import {
   isSilentPcmWav,
   prepareAudioPayload,
 } from "./audio.ts";
+import { composeCoachPrompt } from "./coach.ts";
 import {
   handleMewCapture,
   type MewCaptureEnv,
@@ -1295,4 +1296,41 @@ test("19. sets model-appropriate thinkingConfig, caches fallback on 400, skips t
   );
   assert.equal(res25.status, 200);
   assert.deepEqual(capturedConfigs[0].thinkingConfig, { thinkingBudget: 0 });
+});
+
+test("20. validates and sanitizes start_focus and log_goal actions with strict bounds", () => {
+  const sanitized = validateModelOutput({
+    transcript: "Start a 20 minute focus timer on applications and log 6500 steps for walking",
+    reply: "Bismillah, 20-minute focus timer started and 6,500 steps logged for Walking.",
+    tasks: [],
+    actions: [
+      { type: "start_focus", minutes: 20, label: "Job applications" },
+      { type: "start_focus", minutes: 0 },
+      { type: "start_focus", minutes: 500 },
+      { type: "log_goal", goal: "#walking", amount: 6500, date: "2026-12-17" },
+      { type: "log_goal", goal: "walking", amount: -10 },
+      { type: "log_goal", goal: "walking", amount: 9_999_999 },
+    ],
+    clarification: null,
+  });
+
+  assert.deepEqual(sanitized.actions, [
+    { type: "start_focus", minutes: 20, label: "Job applications" },
+    { type: "log_goal", goal: "walking", amount: 6500, date: "2026-12-17" },
+  ]);
+});
+
+test("21. query-scoped prompt slicing shrinks greetings, fitness logs, and focus starts while keeping full coaching for reviews", () => {
+  const full = composeCoachPrompt("coaching");
+  const greeting = composeCoachPrompt("coaching", { queryText: "Hey Mew, how are you today?" });
+  const fitness = composeCoachPrompt("coaching", { queryText: "I ate 1800 calories and benched 185 pounds" });
+  const focus = composeCoachPrompt("coaching", { queryText: "Start a 15 minute focus timer" });
+  const accountability = composeCoachPrompt("coaching", { queryText: "I feel lazy today, review my day" });
+
+  assert.ok(greeting.length < full.length * 0.65, `greeting prompt should shrink, got ${greeting.length} vs ${full.length}`);
+  assert.ok(fitness.length < full.length * 0.6, `fitness prompt should shrink, got ${fitness.length} vs ${full.length}`);
+  assert.ok(focus.length < full.length * 0.55, `focus prompt should shrink, got ${focus.length} vs ${full.length}`);
+  assert.equal(accountability.length, full.length, "broad accountability/review queries must retain full coaching prompt");
+  assert.ok(fitness.includes("Fitness and energy"));
+  assert.ok(focus.includes("start_focus"));
 });

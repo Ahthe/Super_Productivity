@@ -50,7 +50,9 @@ export type MewAgentAction =
       reps?: number;
       date?: string | null;
     }
-  | { type: "log_bodyweight"; weightLbs: number; date?: string | null };
+  | { type: "log_bodyweight"; weightLbs: number; date?: string | null }
+  | { type: "start_focus"; minutes: number; label?: string }
+  | { type: "log_goal"; goal: string; amount: number; date?: string | null };
 
 export type Answer = {
   transcript: string;
@@ -156,9 +158,26 @@ export function contextForMew(share: boolean, opts: MewContextOptions = {}) {
   const queryLower = (opts.queryText ?? "").toLowerCase();
   const wantsAppGuide = /\b(shortcut|command|cmd\+k|ctrl\+k|how do i|where is|system menu)\b/.test(queryLower);
 
+  const hour = now.getHours();
+  const dayPhase =
+    hour < 5
+      ? "late_night"
+      : hour < 8
+        ? "dawn"
+        : hour < 12
+          ? "morning"
+          : hour < 15
+            ? "midday"
+            : hour < 18
+              ? "afternoon"
+              : hour < 22
+                ? "evening"
+                : "late_night";
+
   const base = {
     intent,
     time: now.toTimeString().slice(0, 5),
+    dayPhase,
     activePage: activeDoc ? pageTitle(activeDoc) : undefined,
     ...(wantsAppGuide
       ? {
@@ -797,4 +816,119 @@ export function completeTaskInWorkspace(
   }
 
   return { ok: false, undo: noop };
+}
+
+export type StartFocusResult = {
+  ok: boolean;
+  alreadyRunning?: boolean;
+  minutes?: number;
+  label?: string;
+  undo: () => boolean;
+};
+
+/**
+ * Starts a Focus timer from an explicit Mew voice/text request.
+ * Never overwrites an already-running or paused focus session; returns a surgical 1-tap Undo handler.
+ */
+export function startFocusFromMew(minutes: number, label?: string): StartFocusResult {
+  const noop = () => false;
+  const clamped = Math.round(Number(minutes));
+  if (!Number.isFinite(clamped) || clamped < 1 || clamped > 180) {
+    return { ok: false, undo: noop };
+  }
+  const controller = getFocusController();
+  const current = controller.getSnapshot().session;
+  if (current && (current.status === "running" || current.status === "paused")) {
+    return { ok: false, alreadyRunning: true, undo: noop };
+  }
+  const cleanLabel = label?.trim().slice(0, 80) || undefined;
+  const started = controller.start(clamped, cleanLabel ? { taskTitle: cleanLabel } : undefined);
+  if (!started) return { ok: false, undo: noop };
+  const sessionId = started.id;
+  let undone = false;
+  return {
+    ok: true,
+    minutes: clamped,
+    label: cleanLabel,
+    undo: () => {
+      if (undone) return false;
+      const latest = controller.getSnapshot().session;
+      if (!latest || latest.id !== sessionId) return false;
+      controller.cancel();
+      undone = true;
+      return true;
+    },
+  };
+}
+
+export type LogGoalResult = {
+  ok: boolean;
+  ambiguous?: boolean;
+  goalName?: string;
+  unit?: string;
+  amount?: number;
+  date?: string;
+  undo: () => boolean;
+};
+
+/**
+ * Logs numeric progress toward a uniquely matched active goal in `goalsAtom`
+ * (automatically synced to Supabase cloud and reflected on the Dashboard) with 1-tap Undo.
+ */
+export function logGoalProgressFromMew(goalQuery: string, amount: number, date?: string | null): LogGoalResult {
+  const noop = () => false;
+  const cleaned = goalQuery.trim().replace(/^#/, "").toLowerCase();
+  const safeAmount = Math.round(Number(amount) * 100) / 100;
+  if (!cleaned || !Number.isFinite(safeAmount) || safeAmount <= 0 || safeAmount > 1_000_000) {
+    return { ok: false, undo: noop };
+  }
+  const store = getDefaultStore();
+  const data = store.get(goalsAtom);
+  const activeGoals = data.goals.filter((g) => !g.archived);
+
+  // 1. Exact alias or exact name match
+  let matches = activeGoals.filter(
+    (g) => g.alias.toLowerCase() === cleaned || g.name.toLowerCase() === cleaned,
+  );
+  // 2. Fallback to substring / token match only when no exact match exists
+  if (matches.length === 0) {
+    matches = activeGoals.filter(
+      (g) =>
+        g.alias.toLowerCase().includes(cleaned) ||
+        g.name.toLowerCase().includes(cleaned) ||
+        cleaned.includes(g.alias.toLowerCase()) ||
+        cleaned.includes(g.name.toLowerCase()),
+    );
+  }
+  if (matches.length === 0) return { ok: false, undo: noop };
+  if (matches.length > 1) return { ok: false, ambiguous: true, undo: noop };
+
+  const target = matches[0];
+  const entryDate =
+    typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date.trim()) ? date.trim() : dateKey(new Date());
+  const entryId = crypto.randomUUID();
+  store.set(goalsAtom, (prev) => ({
+    ...prev,
+    entries: [...prev.entries, { id: entryId, goalId: target.id, date: entryDate, amount: safeAmount }],
+  }));
+
+  let undone = false;
+  return {
+    ok: true,
+    goalName: target.name,
+    unit: target.unit,
+    amount: safeAmount,
+    date: entryDate,
+    undo: () => {
+      if (undone) return false;
+      let removed = false;
+      store.set(goalsAtom, (prev) => {
+        if (!prev.entries.some((e) => e.id === entryId)) return prev;
+        removed = true;
+        return { ...prev, entries: prev.entries.filter((e) => e.id !== entryId) };
+      });
+      if (removed) undone = true;
+      return removed;
+    },
+  };
 }
