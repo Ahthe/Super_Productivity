@@ -1,3 +1,4 @@
+import { weightText, type WeightUnit } from "./insights";
 import { useMemo, useState } from "react";
 import { haptic } from "../../utils/haptics";
 import { dateKey } from "../pages/navigation";
@@ -7,6 +8,7 @@ import { type FitnessData, SUPERLOG_PALETTE } from "./types";
 export type SuperlogChartMode = "combined" | "lifts" | "calories";
 
 type SuperlogChartProps = {
+  unit?: WeightUnit;
   data: FitnessData;
   compact?: boolean;
   onOpenFull?: () => void;
@@ -18,17 +20,14 @@ const GHOST_BARS = [42, 36, 52, 46, 58, 49, 64, 54, 60, 68, 56, 72, 62, 76, 68, 
   height: h,
 }));
 
-export function SuperlogChart({ data, compact = false, onOpenFull }: SuperlogChartProps) {
+export function SuperlogChart({ data, unit = "lbs", compact = false, onOpenFull }: SuperlogChartProps) {
   const [mode, setMode] = useState<SuperlogChartMode>("combined");
   const [days, setDays] = useState<14 | 20 | 30>(compact ? 14 : 20);
   const [selectedLift, setSelectedLift] = useState<string>("__top__");
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
 
   const today = dateKey(new Date());
-  const analytics = useMemo(
-    () => buildFitnessAnalytics(data, today, days, mode),
-    [data, today, days, mode],
-  );
+  const analytics = useMemo(() => buildFitnessAnalytics(data, today, days, mode), [data, today, days, mode]);
 
   const hasData = analytics.buckets.some((b) => b.stackTotal > 0 || b.bodyWeightLbs !== null);
   const maxStack = useMemo(() => {
@@ -52,15 +51,15 @@ export function SuperlogChart({ data, compact = false, onOpenFull }: SuperlogCha
       if (selectedLift === "__body__") {
         if (bucket.bodyWeightLbs !== null) {
           value = bucket.bodyWeightLbs;
-          label = `${bucket.bodyWeightLbs} lbs body`;
+          label = `${weightText(bucket.bodyWeightLbs, unit)} body`;
         }
       } else if (selectedLift === "__top__") {
         if (bucket.topLiftLbs !== null && bucket.topLiftLbs > 0) {
           value = bucket.topLiftLbs;
-          label = `${bucket.topLiftExercise}: ${bucket.topLiftLbs} lbs`;
+          label = `${bucket.topLiftExercise}: ${weightText(bucket.topLiftLbs, unit)}`;
         } else if (bucket.bodyWeightLbs !== null) {
           value = bucket.bodyWeightLbs;
-          label = `${bucket.bodyWeightLbs} lbs body`;
+          label = `${weightText(bucket.bodyWeightLbs, unit)} body`;
         }
       } else {
         const match = bucket.workouts
@@ -68,7 +67,7 @@ export function SuperlogChart({ data, compact = false, onOpenFull }: SuperlogCha
           .reduce((m, w) => Math.max(m, w.weightLbs), 0);
         if (match > 0) {
           value = match;
-          label = `${match} lbs`;
+          label = `${weightText(match, unit)}`;
         }
       }
       if (value !== null) raw.push({ index, value, label });
@@ -85,17 +84,15 @@ export function SuperlogChart({ data, compact = false, onOpenFull }: SuperlogCha
       // Keep progression curve gracefully in the upper 14%..74% band of the graph
       yPct: 72 - ((p.value - minV) / span) * 52,
     }));
-  }, [analytics.buckets, mode, selectedLift]);
+  }, [analytics.buckets, mode, selectedLift, unit]);
 
   const activeBucket =
     activeIndex !== null
       ? analytics.buckets[activeIndex]
-      : [...analytics.buckets].reverse().find((b) => b.stackTotal > 0 || b.bodyWeightLbs !== null) ?? null;
+      : ([...analytics.buckets].reverse().find((b) => b.stackTotal > 0 || b.bodyWeightLbs !== null) ?? null);
 
   const targetLinePct =
-    mode === "calories"
-      ? Math.max(6, Math.min(92, (analytics.calorieTarget / maxStack) * 100))
-      : null;
+    mode === "calories" ? Math.max(6, Math.min(92, (analytics.calorieTarget / maxStack) * 100)) : null;
 
   return (
     <section
@@ -108,7 +105,7 @@ export function SuperlogChart({ data, compact = false, onOpenFull }: SuperlogCha
             {mode === "combined"
               ? "Weight progression & calories"
               : mode === "lifts"
-                ? "Lift weight progression (lbs)"
+                ? "Lift weight progression (" + unit + ")"
                 : "Daily calorie intake (kcal)"}
           </h2>
           {!compact && analytics.lifts.length > 0 && mode !== "calories" && (
@@ -124,10 +121,10 @@ export function SuperlogChart({ data, compact = false, onOpenFull }: SuperlogCha
               <option value="__top__">Top lift trend</option>
               {analytics.lifts.slice(0, 8).map((l) => (
                 <option key={l.exercise} value={l.exercise.toLowerCase()}>
-                  {l.exercise} ({l.latestLbs} lbs)
+                  {l.exercise} ({weightText(l.latestLbs, unit)})
                 </option>
               ))}
-              {analytics.latestBodyWeightLbs !== null && <option value="__body__">Body weight (lbs)</option>}
+              {analytics.latestBodyWeightLbs !== null && <option value="__body__">Body weight ({unit})</option>}
             </select>
           )}
         </div>
@@ -200,7 +197,7 @@ export function SuperlogChart({ data, compact = false, onOpenFull }: SuperlogCha
                   <i style={{ background: SUPERLOG_PALETTE[0] }} />
                   {activeBucket.workouts
                     .slice(0, 3)
-                    .map((w) => `${w.exercise} ${w.weightLbs} lbs (${w.sets}×${w.reps})`)
+                    .map((w) => `${w.exercise} ${weightText(w.weightLbs, unit)} (${w.sets}×${w.reps})`)
                     .join(" · ")}
                 </span>
               )}
@@ -213,7 +210,7 @@ export function SuperlogChart({ data, compact = false, onOpenFull }: SuperlogCha
               {activeBucket.bodyWeightLbs !== null && (
                 <span className="sl-chip">
                   <i style={{ background: SUPERLOG_PALETTE[1] }} />
-                  {activeBucket.bodyWeightLbs} lbs body
+                  {weightText(activeBucket.bodyWeightLbs, unit)} body
                 </span>
               )}
             </div>
@@ -245,11 +242,7 @@ export function SuperlogChart({ data, compact = false, onOpenFull }: SuperlogCha
 
         {/* Calorie target rule when viewing Calories mode */}
         {targetLinePct !== null && (
-          <div
-            className="sl-target-line"
-            style={{ bottom: `${targetLinePct}%` }}
-            aria-hidden="true"
-          >
+          <div className="sl-target-line" style={{ bottom: `${targetLinePct}%` }} aria-hidden="true">
             <span>{analytics.calorieTarget.toLocaleString()} kcal goal</span>
           </div>
         )}
@@ -313,12 +306,7 @@ export function SuperlogChart({ data, compact = false, onOpenFull }: SuperlogCha
 
         {/* Weight Progression Trend Polyline Overlay (inside the same single graph!) */}
         {hasData && progressionPoints.length >= 2 && (
-          <svg
-            className="sl-trend-svg"
-            viewBox="0 0 100 100"
-            preserveAspectRatio="none"
-            aria-hidden="true"
-          >
+          <svg className="sl-trend-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
             <polyline
               fill="none"
               stroke="var(--sl-trend-stroke)"

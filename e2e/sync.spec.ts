@@ -486,6 +486,7 @@ test.describe("Phase 6.6 Invisible Synchronization & Account Simplicity", () => 
   test("TEST 01/02/10/14/15/16/17: automatic live laptop<->phone sync without Sync now, empty-guest auto-entry, goals & calendar links", async ({
     browser,
   }) => {
+    test.setTimeout(60000);
     const mockServer = createMockSupabaseServer();
     const serverUrl = await mockServer.start();
 

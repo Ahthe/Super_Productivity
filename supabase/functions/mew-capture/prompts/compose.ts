@@ -1,3 +1,5 @@
+import { timeCoach } from "./coaching/time.ts";
+import { salah } from "./coaching/salah.ts";
 import { COACHING_PROMPT } from "./coaching.ts";
 import { CORE_VOICE_PROMPT } from "./core-voice.ts";
 import { MEMORY_POLICY_PROMPT } from "./memory-policy.ts";
@@ -100,7 +102,7 @@ export function composeCoachPrompt(intent: MewIntent = "coaching", opts: Compose
       if (includeMemory) parts.push(MEMORY_POLICY_PROMPT);
       break;
     case "capture":
-      parts.push(SCHEDULING_PROMPT);
+      parts.push(SCHEDULING_PROMPT, salah, timeCoach);
       if (includeMemory) parts.push(MEMORY_POLICY_PROMPT);
       break;
     case "notes":
@@ -109,7 +111,7 @@ export function composeCoachPrompt(intent: MewIntent = "coaching", opts: Compose
       break;
     case "coaching":
     default:
-      parts.push(COACHING_PROMPT, SCHEDULING_PROMPT, NAVIGATION_PROMPT);
+      parts.push(COACHING_PROMPT, timeCoach, SCHEDULING_PROMPT, NAVIGATION_PROMPT);
       if (includeMemory) parts.push(MEMORY_POLICY_PROMPT);
       if (hasSources) parts.push(NOTES_SEARCH_PROMPT);
       break;

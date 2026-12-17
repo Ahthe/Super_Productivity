@@ -408,8 +408,7 @@ export const EditorPage = () => {
                       const activeView = getEditorView();
                       if (!activeView?.dom.isConnected || activeView.state.readOnly) return false;
                       const doc = activeView.state.doc;
-                      const targets = new Set(lines.map((l) => `- [ ] ${l}`));
-                      const remaining = [...targets];
+                      const remaining = lines.map((l) => `- [ ] ${l}`);
                       const changes: { from: number; to: number }[] = [];
                       // Scan from the bottom up so we remove the most recently added matching lines cleanly
                       for (let lineNo = doc.lines; lineNo >= 1 && remaining.length > 0; lineNo--) {
@@ -426,7 +425,7 @@ export const EditorPage = () => {
                       activeView.dispatch({ changes, userEvent: "delete.mewUndo" });
                       return true;
                     },
-                    completeLine: (query) => {
+                    completeLine: (query,target) => {
                       const activeView = getEditorView();
                       if (!activeView?.dom.isConnected || activeView.state.readOnly) return null;
                       const doc = activeView.state.doc;
@@ -436,6 +435,7 @@ export const EditorPage = () => {
                         .filter((w) => w.length > 1);
                       for (let lineNo = 1; lineNo <= doc.lines; lineNo++) {
                         const line = doc.line(lineNo);
+                        if(target && line.from!==target.from)continue;
                         const match = /^(\s*[-*]\s)\[ \](\s+)(.+)$/.exec(line.text);
                         if (!match) continue;
                         const bodyLower = match[3].toLowerCase();

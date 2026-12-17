@@ -1,3 +1,4 @@
+import type { Candidate } from "./coach/resolve";
 import { getDefaultStore } from "jotai";
 import {
   activeDocumentIndexAtom,
@@ -136,6 +137,7 @@ export function classifyMewIntent(queryText?: string | null, hasSources = false)
 }
 
 export type MewContextOptions = {
+  availability?: import("./coach/capacity").Availability;
   intent?: MewIntent;
   queryText?: string;
   memories?: MewMemoryItem[];
@@ -207,6 +209,7 @@ export function contextForMew(share: boolean, opts: MewContextOptions = {}) {
     const memory = groupMemoriesByBucket(memories, opts.queryText);
     return {
       ...base,
+      ...(opts.availability ? { availability: opts.availability } : {}),
       activeDate: activeDoc?.dateKey,
       categories,
       goalAliases,
@@ -257,8 +260,12 @@ export function contextForMew(share: boolean, opts: MewContextOptions = {}) {
         alias: g.alias.slice(0, 36),
         unit: g.unit.slice(0, 24),
         category: data.categories.find((c) => c.id === g.categoryId)?.alias.slice(0, 36),
-        weekly: weeklyTarget ? ([progress(g, data, docs, "weekly", now, history), weeklyTarget] as [number, number]) : undefined,
-        monthly: monthlyTarget ? ([progress(g, data, docs, "monthly", now, history), monthlyTarget] as [number, number]) : undefined,
+        weekly: weeklyTarget
+          ? ([progress(g, data, docs, "weekly", now, history), weeklyTarget] as [number, number])
+          : undefined,
+        monthly: monthlyTarget
+          ? ([progress(g, data, docs, "monthly", now, history), monthlyTarget] as [number, number])
+          : undefined,
       };
     });
 
@@ -296,13 +303,8 @@ export function contextForMew(share: boolean, opts: MewContextOptions = {}) {
 
   const recentDays = pastDatedDocs.slice(0, 5).map((d) => {
     const docTasks = d.tasks ?? [];
-    const doneCount = Math.max(
-      docTasks.filter((t) => t.checked).length,
-      Object.keys(d.completed ?? {}).length,
-    );
-    const missedList = docTasks
-      .filter((t) => !t.checked && t.title.trim())
-      .map((t) => t.title.trim().slice(0, 72));
+    const doneCount = Math.max(docTasks.filter((t) => t.checked).length, Object.keys(d.completed ?? {}).length);
+    const missedList = docTasks.filter((t) => !t.checked && t.title.trim()).map((t) => t.title.trim().slice(0, 72));
     return {
       date: d.dateKey as string,
       done: doneCount,
@@ -312,9 +314,10 @@ export function contextForMew(share: boolean, opts: MewContextOptions = {}) {
   });
 
   // Detect tasks repeatedly left unchecked across multiple dated days (including today's still-open tasks)
+  const since = dateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6));
   const missedDaySets = new Map<string, { label: string; dates: Set<string> }>();
   for (const d of docs) {
-    if (d.trashedAt || !d.dateKey || d.dateKey > today) continue;
+    if (d.trashedAt || !d.dateKey || d.dateKey < since || d.dateKey > today) continue;
     for (const t of d.tasks ?? []) {
       if (t.checked || !t.title.trim()) continue;
       const key = normalizeTaskForPattern(t.title);
@@ -349,7 +352,9 @@ export function contextForMew(share: boolean, opts: MewContextOptions = {}) {
   const dow = now.getDay(); // 0=Sun..6=Sat
   const daysIntoWeek = dow === 0 ? 7 : dow;
   const laggingGoals = goals
-    .filter((g) => g.weekly && daysIntoWeek >= 3 && g.weekly[1] > 0 && g.weekly[0] / g.weekly[1] < (daysIntoWeek / 7) * 0.65)
+    .filter(
+      (g) => g.weekly && daysIntoWeek >= 3 && g.weekly[1] > 0 && g.weekly[0] / g.weekly[1] < (daysIntoWeek / 7) * 0.65,
+    )
     .slice(0, 4)
     .map((g) => ({ name: g.name, done: g.weekly?.[0] ?? 0, target: g.weekly?.[1] ?? 0, period: "weekly" as const }));
 
@@ -376,10 +381,17 @@ export function contextForMew(share: boolean, opts: MewContextOptions = {}) {
   const memory = groupMemoriesByBucket(memories, opts.queryText);
   return {
     ...base,
+    ...(opts.availability ? { availability: opts.availability } : {}),
     activeDate: activeDoc?.dateKey,
     categories,
     goals,
     todayOpen: todays.length,
+    nextOpenBlock: todays.find((t) => (timeRange(t.task)?.start ?? -1) > now.getHours() * 60 + now.getMinutes())?.task,
+    ongoingOpenBlock: todays.find((t) => {
+      const block = timeRange(t.task);
+      const minute = now.getHours() * 60 + now.getMinutes();
+      return block && block.start <= minute && minute < block.end;
+    })?.task,
     todayDone: Math.max(tasks.filter((t) => t.checked && t.date === today).length, todayDoneTasks.length),
     ...(todayDoneTasks.length ? { todayDoneTasks } : {}),
     olderOpen: older.length,
@@ -441,9 +453,112 @@ export type AddProposalsResult = {
   undo: () => boolean;
 };
 
+type AddedPageUndoRecord = {
+  docId: string;
+  wasCreated: boolean;
+  taskIds: string[];
+  lines: string[];
+};
+
+function omitRecordKeys<T>(record: Record<string, T> | undefined, ids: Set<string>): Record<string, T> | undefined {
+  if (!record) return undefined;
+  let changed = false;
+  const next: Record<string, T> = {};
+  for (const [k, v] of Object.entries(record)) {
+    if (ids.has(k)) {
+      changed = true;
+      continue;
+    }
+    next[k] = v;
+  }
+  if (!changed) return record;
+  return Object.keys(next).length ? next : undefined;
+}
+
+function lineIndexForOffset(lines: string[], offset: number): number {
+  let cursor = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const end = cursor + lines[i].length;
+    if (offset >= cursor && offset <= end) return i;
+    cursor = end + 1;
+  }
+  return -1;
+}
+
+function removeTasksFromDocumentById(
+  doc: Document,
+  taskIds: string[],
+  fallbackLines: string[],
+): { changed: boolean; nextDoc: Document } {
+  const lines = doc.content.split("\n");
+  const removeIndices = new Set<number>();
+  const removedIds = new Set<string>();
+
+  if (doc.tasks && doc.tasks.length > 0 && taskIds.length > 0) {
+    for (const id of taskIds) {
+      const task = doc.tasks.find((t) => t.id === id);
+      if (!task) continue;
+      const idx = lineIndexForOffset(lines, task.from);
+      if (idx !== -1 && !removeIndices.has(idx)) {
+        removeIndices.add(idx);
+        removedIds.add(id);
+      }
+    }
+  } else if (!doc.tasks && fallbackLines.length > 0) {
+    // Only fall back to exact line matching when task ID metadata is absent
+    const remaining = fallbackLines.map((l) => `- [ ] ${l}`);
+    for (let i = lines.length - 1; i >= 0 && remaining.length > 0; i--) {
+      const match = remaining.indexOf(lines[i]);
+      if (match === -1) continue;
+      remaining.splice(match, 1);
+      removeIndices.add(i);
+    }
+  }
+
+  if (removeIndices.size === 0) {
+    return { changed: false, nextDoc: doc };
+  }
+
+  const nextContent = lines.filter((_, idx) => !removeIndices.has(idx)).join("\n");
+  const survivingSeed: Document = {
+    ...doc,
+    tasks: doc.tasks ? doc.tasks.filter((t) => !removedIds.has(t.id)) : undefined,
+  };
+  const nextTasks = reconcile(survivingSeed, nextContent);
+  const nextCompleted = omitRecordKeys(doc.completed, removedIds);
+  const nextScheduleDates = omitRecordKeys(doc.scheduleDates, removedIds);
+  const nextScheduleInstants = omitRecordKeys(doc.scheduleInstants, removedIds);
+  const nextRetainedBlocks = omitRecordKeys(doc.retainedBlocks, removedIds);
+
+  return {
+    changed: true,
+    nextDoc: {
+      ...doc,
+      content: nextContent,
+      tasks: nextTasks,
+      completed: nextCompleted,
+      scheduleDates: nextScheduleDates,
+      scheduleInstants: nextScheduleInstants,
+      retainedBlocks: nextRetainedBlocks,
+      lastModified: Date.now(),
+      version: crypto.randomUUID(),
+    },
+  };
+}
+
+function isPageEmptyAfterUndo(doc: Document): boolean {
+  return (
+    doc.content.trim() === "" &&
+    !doc.title?.trim() &&
+    !(doc.modules?.length ?? 0) &&
+    Object.keys(doc.completed ?? {}).length === 0
+  );
+}
+
 /**
  * Immediately inserts unambiguous tasks into the active or target dated pages
- * and returns a clean reversible `undo()` handler for 1-tap rollback.
+ * and returns a surgical, permanent-ID reversible `undo()` handler that never
+ * overwrites or deletes subsequent edits or remote changes.
  */
 export function addProposalsWithUndo(
   items: { line: string; date: string | null }[],
@@ -465,52 +580,87 @@ export function addProposalsWithUndo(
     groups.set(key, [...(groups.get(key) ?? []), item.line]);
   }
   const updates: Document[] = [];
-  const snapshots = new Map<string, Document | null>();
+  const undoRecords = new Map<string, AddedPageUndoRecord>();
   const local = groups.get(current.dateKey ?? "");
   for (const [date, lines] of groups) {
     const doc = date ? docs.find((d) => d.dateKey === date) : current;
     const source = doc ?? { id: crypto.randomUUID(), dateKey: date, content: "", lastModified: Date.now() };
+    const existingIds = new Set((source.tasks ?? []).map((t) => t.id));
     const content =
       source.content +
       (source.content && !source.content.endsWith("\n") ? "\n" : "") +
       lines.map((l) => `- [ ] ${l}`).join("\n");
     const tasks = reconcile(source, content);
     if (tasks.length !== (source.tasks?.length ?? 0) + lines.length) return { ok: false, undo: noop };
+    const addedTaskIds = tasks.filter((t) => !existingIds.has(t.id)).map((t) => t.id);
     if (source.id !== current.id) {
-      snapshots.set(source.id, doc ? { ...doc } : null);
+      undoRecords.set(source.id, {
+        docId: source.id,
+        wasCreated: !doc,
+        taskIds: addedTaskIds,
+        lines: [...lines],
+      });
       updates.push({ ...source, content, tasks, lastModified: Date.now(), version: crypto.randomUUID() });
     }
   }
+  const beforeLocalIds = new Set((current.tasks ?? []).map((t) => t.id));
   if (local && !add(local.join("\n- [ ] "))) return { ok: false, undo: noop };
+  const afterLocalDoc = store.get(documentsAtom).find((d) => d.id === current.id);
+  const localAddedTaskIds = local
+    ? (afterLocalDoc?.tasks ?? []).filter((t) => !beforeLocalIds.has(t.id)).map((t) => t.id)
+    : [];
+
   if (updates.length)
     store.set(documentsAtom, (latest) => [
       ...latest.map((doc) => updates.find((u) => u.id === doc.id) ?? doc),
       ...updates.filter((u) => !latest.some((doc) => doc.id === u.id)),
     ]);
 
+  let undone = false;
   const undo = () => {
+    if (undone) return false;
     let reverted = false;
-    if (local && removeLocalLines) {
-      reverted = removeLocalLines(local) || reverted;
+    if (local) {
+      const latestDocs = store.get(documentsAtom);
+      const activeDoc = latestDocs[store.get(activeDocumentIndexAtom)];
+      if (activeDoc?.id === current.id && removeLocalLines) {
+        reverted = removeLocalLines(local) || reverted;
+      } else if (localAddedTaskIds.length > 0) {
+        store.set(documentsAtom, (latest) =>
+          latest.map((doc) => {
+            if (doc.id !== current.id) return doc;
+            const res = removeTasksFromDocumentById(doc, localAddedTaskIds, local);
+            if (res.changed) reverted = true;
+            return res.nextDoc;
+          }),
+        );
+      }
     }
-    if (updates.length) {
+    if (undoRecords.size > 0) {
       store.set(documentsAtom, (latest) => {
         const next: Document[] = [];
         for (const doc of latest) {
-          if (!snapshots.has(doc.id)) {
+          const rec = undoRecords.get(doc.id);
+          if (!rec) {
             next.push(doc);
             continue;
           }
-          const orig = snapshots.get(doc.id);
-          if (orig) {
-            next.push({ ...orig, lastModified: Date.now(), version: crypto.randomUUID() });
+          const res = removeTasksFromDocumentById(doc, rec.taskIds, rec.lines);
+          if (!res.changed) {
+            next.push(doc);
+            continue;
           }
-          // If the dated page was freshly created solely for this task, remove it cleanly
           reverted = true;
+          // Only drop a newly-created page if NO subsequent tasks, notes, or modules remain on it
+          if (rec.wasCreated && isPageEmptyAfterUndo(res.nextDoc)) {
+            continue;
+          }
+          next.push(res.nextDoc);
         }
         return next;
       });
     }
+    if (reverted) undone = true;
     return reverted;
   };
 
@@ -525,20 +675,23 @@ export type CompleteTaskResult = {
 
 /**
  * Matches an open checkbox task on the active page (via editor hook) or today's page
- * and marks it completed (`- [x]`), returning a 1-tap Undo handler.
+ * and marks it completed (`- [x]`), returning a surgical permanent-ID 1-tap Undo handler.
  */
 export function completeTaskInWorkspace(
   query: string,
-  completeInEditor?: (query: string) => { title: string; undo: () => boolean } | null,
+  completeInEditor?: (query: string, target?: Candidate) => { title: string; undo: () => boolean } | null,
+  target?: Candidate,
 ): CompleteTaskResult {
   const noop = () => false;
   const cleaned = query.trim().toLowerCase();
   if (!cleaned) return { ok: false, undo: noop };
 
-  if (completeInEditor) {
-    const hit = completeInEditor(cleaned);
+  const activeStore = getDefaultStore();
+  const active = activeStore.get(documentsAtom)[activeStore.get(activeDocumentIndexAtom)];
+  if (completeInEditor && (!target || active?.id === target.page)) {
+    const hit = completeInEditor(cleaned, target);
     if (hit) {
-      window.dispatchEvent(new CustomEvent("sp-task-completed"));
+      if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("sp-task-completed"));
       return { ok: true, matchedTitle: hit.title, undo: hit.undo };
     }
   }
@@ -546,25 +699,37 @@ export function completeTaskInWorkspace(
   const store = getDefaultStore();
   const docs = store.get(documentsAtom);
   const today = dateKey(new Date());
-  const candidates = docs.filter((d) => !d.trashedAt && d.dateKey === today);
+  const candidates = target
+    ? docs.filter((d) => !d.trashedAt && d.id === target.page)
+    : docs.filter((d) => !d.trashedAt && d.dateKey === today);
   const terms = cleaned.split(/\s+/).filter((w) => w.length > 1);
 
   for (const doc of candidates) {
+    if (target && doc.id !== target.page) continue;
     const lines = doc.content.split("\n");
-    const matchIdx = lines.findIndex((line) => {
+    const expectedLine = target ? doc.content.slice(0, target.from).split("\n").length - 1 : -1;
+    const matchIdx = lines.findIndex((line, index) => {
+      if (target && expectedLine !== index) return false;
       const m = /^(\s*[-*]\s)\[ \](\s+)(.+)$/.exec(line);
       if (!m) return false;
       const lower = m[3].toLowerCase();
       return lower.includes(cleaned) || (terms.length > 0 && terms.every((t) => lower.includes(t)));
     });
     if (matchIdx === -1) continue;
+    let matchOffset = 0;
+    for (let i = 0; i < matchIdx; i++) matchOffset += lines[i].length + 1;
+
     const origLine = lines[matchIdx];
+    const completedLine = origLine.replace(/^(\s*[-*]\s)\[ \]/, "$1[x]");
     const nextLines = [...lines];
-    nextLines[matchIdx] = origLine.replace(/^(\s*[-*]\s)\[ \]/, "$1[x]");
+    nextLines[matchIdx] = completedLine;
     const nextContent = nextLines.join("\n");
     const nextTasks = reconcile(doc, nextContent);
     const title = origLine.replace(/^\s*[-*]\s\[ \]\s+/, "").trim();
-    const origSnapshot = { ...doc };
+    const matchedTask =
+      (target?.id ? nextTasks.find((t) => t.id === target.id) : undefined) ??
+      nextTasks.find((t) => t.from === matchOffset);
+    const taskId = matchedTask?.id ?? null;
 
     store.set(documentsAtom, (latest) =>
       latest.map((d) =>
@@ -573,18 +738,45 @@ export function completeTaskInWorkspace(
           : d,
       ),
     );
-    window.dispatchEvent(new CustomEvent("sp-task-completed"));
+    if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("sp-task-completed"));
 
+    let undone = false;
     return {
       ok: true,
       matchedTitle: title,
       undo: () => {
+        if (undone) return false;
+        let reverted = false;
         store.set(documentsAtom, (latest) =>
-          latest.map((d) =>
-            d.id === doc.id ? { ...origSnapshot, lastModified: Date.now(), version: crypto.randomUUID() } : d,
-          ),
+          latest.map((d) => {
+            if (d.id !== doc.id) return d;
+            const latestLines = d.content.split("\n");
+            let idx = -1;
+            if (taskId && d.tasks?.length) {
+              const found = d.tasks.find((t) => t.id === taskId);
+              if (found) idx = lineIndexForOffset(latestLines, found.from);
+            } else if (!d.tasks) {
+              idx = latestLines.indexOf(completedLine);
+            }
+            if (idx === -1 || !/^(\s*[-*]\s)\[[xX]\]/.test(latestLines[idx])) return d;
+            const updatedLines = [...latestLines];
+            updatedLines[idx] = updatedLines[idx].replace(/^(\s*[-*]\s)\[[xX]\]/, "$1[ ]");
+            const revertedContent = updatedLines.join("\n");
+            const revertedTasks = reconcile(d, revertedContent);
+            const nextCompleted = taskId ? omitRecordKeys(d.completed, new Set([taskId])) : d.completed;
+            reverted = true;
+            return {
+              ...d,
+              content: revertedContent,
+              tasks: revertedTasks,
+              completed: nextCompleted,
+              lastModified: Date.now(),
+              version: crypto.randomUUID(),
+            };
+          }),
         );
-        return true;
+        if (reverted) undone = true;
+        return reverted;
       },
     };
   }

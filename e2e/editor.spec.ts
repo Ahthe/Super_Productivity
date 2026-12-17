@@ -201,7 +201,7 @@ test.describe("Editor Page", () => {
     const modifier = await page.evaluate(() => (/mac/i.test(navigator.userAgent) ? "Meta" : "Control"));
     await page.keyboard.press(`${modifier}+k`);
     await expect(dialog).toBeVisible();
-    await expect(dialog).toHaveClass(/opacity-100/);
+    await expect(dialog).toHaveCSS("opacity", "1");
 
     // close
     await page.keyboard.press(`${modifier}+k`);
@@ -221,7 +221,7 @@ test.describe("Editor Page", () => {
 
     // Dialog should now be visible
     await expect(dialog).toBeVisible();
-    await expect(dialog).toHaveClass(/opacity-100/);
+    await expect(dialog).toHaveCSS("opacity", "1");
 
     await expect(page.locator('input[placeholder="Type a command or search..."]')).toBeFocused();
     await page.keyboard.press("Escape");

@@ -1,12 +1,30 @@
 import { getDefaultStore } from "jotai";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { activeDocumentIndexAtom, type Document, documentsAtom } from "../../utils/atoms/multi-document";
 import { goalsAtom } from "../goals/model";
 import { dateKey } from "../pages/navigation";
 import { formatMemoryNote, type MewMemoryItem } from "./memory-utils";
-import { classifyMewIntent, contextForMew } from "./mew-context";
+import {
+  addProposalsWithUndo,
+  classifyMewIntent,
+  completeTaskInWorkspace,
+  contextForMew,
+} from "./mew-context";
 
 describe("Mew intent-scoped progressive context slicing", () => {
+  beforeEach(() => {
+    const ls = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => ls.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        ls.set(k, v);
+      },
+      removeItem: (k: string) => {
+        ls.delete(k);
+      },
+    });
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
   });
@@ -147,5 +165,103 @@ describe("Mew intent-scoped progressive context slicing", () => {
   it("routes gym/calorie logging to coaching and opening gym tracker to navigation", () => {
     expect(classifyMewIntent("I ate around 1800 calories today and benched 185 pounds")).toBe("coaching");
     expect(classifyMewIntent("Open my gym and calories tracker")).toBe("navigation");
+  });
+
+  it("reverses only the exact added task by permanent ID on Undo without deleting subsequent work or pages", () => {
+    const store = getDefaultStore();
+    const today = "2026-12-17";
+    const tomorrow = "2026-12-18";
+    const todayDoc: Document = {
+      id: "doc-today",
+      dateKey: today,
+      content: "- [ ] Existing today task",
+      lastModified: Date.now(),
+    };
+    store.set(documentsAtom, [todayDoc]);
+    store.set(activeDocumentIndexAtom, 0);
+
+    // 1. Add "Walk" tomorrow (creates tomorrow's page)
+    const first = addProposalsWithUndo([{ line: "Walk", date: tomorrow }], todayDoc.id, () => true);
+    expect(first.ok).toBe(true);
+
+    // 2. Add "Second" tomorrow (appends to tomorrow's newly-created page)
+    const second = addProposalsWithUndo([{ line: "Second", date: tomorrow }], todayDoc.id, () => true);
+    expect(second.ok).toBe(true);
+
+    const beforeUndo = store.get(documentsAtom).find((d) => d.dateKey === tomorrow);
+    expect(beforeUndo?.content).toBe("- [ ] Walk\n- [ ] Second");
+    const secondTaskId = beforeUndo?.tasks?.find((t) => t.title === "Second")?.id;
+    expect(secondTaskId).toBeTruthy();
+
+    // 3. Undo ONLY the first addition — tomorrow's page and "Second" (with its permanent ID) MUST survive!
+    expect(first.undo()).toBe(true);
+    const afterFirstUndo = store.get(documentsAtom).find((d) => d.dateKey === tomorrow);
+    expect(afterFirstUndo).toBeDefined();
+    expect(afterFirstUndo?.content).toBe("- [ ] Second");
+    expect(afterFirstUndo?.tasks).toHaveLength(1);
+    expect(afterFirstUndo?.tasks?.[0]?.id).toBe(secondTaskId);
+
+    // Re-invoking undo is idempotent and does not touch surviving tasks
+    expect(first.undo()).toBe(false);
+    expect(store.get(documentsAtom).find((d) => d.dateKey === tomorrow)?.content).toBe("- [ ] Second");
+
+    // 4. Adding a single task to a brand-new date and undoing when nothing else was added cleanly removes the empty page
+    const dayAfter = "2026-12-19";
+    const solo = addProposalsWithUndo([{ line: "Only task", date: dayAfter }], todayDoc.id, () => true);
+    expect(solo.ok).toBe(true);
+    expect(store.get(documentsAtom).some((d) => d.dateKey === dayAfter)).toBe(true);
+    expect(solo.undo()).toBe(true);
+    expect(store.get(documentsAtom).some((d) => d.dateKey === dayAfter)).toBe(false);
+  });
+
+  it("reverses only the completed task checkbox by permanent ID without erasing later edits", () => {
+    const store = getDefaultStore();
+    const today = dateKey(new Date());
+    const todayDoc: Document = {
+      id: "doc-complete-today",
+      dateKey: today,
+      content: "- [ ] Morning walk\n- [ ] Call dentist",
+      tasks: [
+        { id: "task-walk", title: "Morning walk", from: 0, done: false, tags: [] } as never,
+        { id: "task-dentist", title: "Call dentist", from: 19, done: false, tags: [] } as never,
+      ],
+      lastModified: Date.now(),
+    };
+    const otherDoc: Document = {
+      id: "doc-notes",
+      title: "Notes",
+      content: "Scratchpad",
+      lastModified: Date.now(),
+    };
+    store.set(documentsAtom, [otherDoc, todayDoc]);
+    store.set(activeDocumentIndexAtom, 0);
+
+    const res = completeTaskInWorkspace("morning walk");
+    expect(res.ok).toBe(true);
+    expect(store.get(documentsAtom).find((d) => d.id === todayDoc.id)?.content).toBe(
+      "- [x] Morning walk\n- [ ] Call dentist",
+    );
+
+    // Simulate another edit/device adding a new task to today's page AFTER the completion
+    store.set(documentsAtom, (latest) =>
+      latest.map((d) =>
+        d.id === todayDoc.id
+          ? {
+              ...d,
+              content: `${d.content}\n- [ ] Read 10 pages`,
+              tasks: [
+                ...(d.tasks ?? []),
+                { id: "task-read", title: "Read 10 pages", from: d.content.length + 1, done: false, tags: [] } as never,
+              ],
+            }
+          : d,
+      ),
+    );
+
+    // Undo the completion — ONLY "Morning walk" flips back to [ ], and "Read 10 pages" survives intact!
+    expect(res.undo()).toBe(true);
+    const updated = store.get(documentsAtom).find((d) => d.id === todayDoc.id);
+    expect(updated?.content).toBe("- [ ] Morning walk\n- [ ] Call dentist\n- [ ] Read 10 pages");
+    expect(updated?.tasks?.some((t) => t.id === "task-read")).toBe(true);
   });
 });

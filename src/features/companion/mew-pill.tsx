@@ -1,3 +1,5 @@
+import { capacity, readManualBlocks } from "./coach/capacity";
+import { choices, clarify, pick, completionQuery, type Candidate } from "./coach/resolve";
 import {
   ArrowCounterClockwiseIcon,
   ArrowSquareOutIcon,
@@ -207,7 +209,7 @@ export type MewCaptureProps = {
   destination: string;
   add: (text: string) => boolean;
   removeLines?: (lines: string[]) => boolean;
-  completeLine?: (query: string) => { title: string; undo: () => boolean } | null;
+  completeLine?: (query: string, target?: Candidate) => { title: string; undo: () => boolean } | null;
   openView?: (target: MewViewTarget) => boolean;
   dismiss: () => void;
 };
@@ -232,6 +234,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
   const followUpTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const recentRef = useRef<{ question: string; reply: string }[]>([]);
   const resumeRef = useRef(false);
+  const awaiting = useRef<Candidate[]>([]);
   const committedRef = useRef(false);
   const mountedRef = useRef(true);
 
@@ -477,7 +480,13 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
   async function saveMemoryDirect(
     noteText: string,
     requestedBucket?: MemoryBucket,
-  ): Promise<{ ok: boolean; synced?: boolean; bucket?: MemoryBucket; displayText?: string; undo?: () => Promise<boolean> }> {
+  ): Promise<{
+    ok: boolean;
+    synced?: boolean;
+    bucket?: MemoryBucket;
+    displayText?: string;
+    undo?: () => Promise<boolean>;
+  }> {
     if (!owner) return { ok: false };
     const res = await saveMewMemory(owner, noteText, requestedBucket, () => resolveOptionalClient(owner));
     if (mountedRef.current) {
@@ -618,6 +627,8 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
         ? await loadMewMemories(owner, async () => client)
         : { items: savedMemories, synced: false };
       const notes = loadedMem.items;
+      const manual = prefs.share ? await readManualBlocks() : null;
+      const availability = prefs.share ? capacity(store.get(documentsAtom), manual, notes).snapshot() : undefined;
       if (signal.aborted) return;
       setSavedMemories(notes);
       setMemorySynced(loadedMem.synced);
@@ -639,7 +650,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
               localDate,
               wantAudio: prefs.voice,
               assistant: {
-                ...contextForMew(prefs.share, { queryText: interimFallback, memories: notes, sources }),
+                ...contextForMew(prefs.share, { availability, queryText: interimFallback, memories: notes, sources }),
                 recent: recentRef.current,
               },
             };
@@ -681,7 +692,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
             localDate,
             wantAudio: prefs.voice,
             assistant: {
-              ...contextForMew(prefs.share, { queryText: spoken, memories: notes, sources }),
+              ...contextForMew(prefs.share, { availability, queryText: spoken, memories: notes, sources }),
               recent: recentRef.current,
             },
           };
@@ -697,7 +708,12 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
             localDate,
             wantAudio: prefs.voice,
             assistant: {
-              ...contextForMew(prefs.share, { queryText: interimFallback || undefined, memories: notes, sources }),
+              ...contextForMew(prefs.share, {
+                availability,
+                queryText: interimFallback || undefined,
+                memories: notes,
+                sources,
+              }),
               recent: recentRef.current,
             },
           };
@@ -723,7 +739,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
           localDate,
           wantAudio: prefs.voice,
           assistant: {
-            ...contextForMew(prefs.share, { queryText: cleanedText, memories: notes, sources }),
+            ...contextForMew(prefs.share, { availability, queryText: cleanedText, memories: notes, sources }),
             recent: recentRef.current,
           },
         };
@@ -738,7 +754,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
 
       // If audio came back empty (e.g., transient OS mic mute after returning from background)
       // but live captions already captured real speech, transparently retry with the text!
-      const fallbackCaption = payload.audioBlob ? payload.interimText?.trim() ?? "" : "";
+      const fallbackCaption = payload.audioBlob ? (payload.interimText?.trim() ?? "") : "";
       if (!data.transcript?.trim() && fallbackCaption) {
         sources = prefs.search ? retrieve(store.get(documentsAtom), fallbackCaption) : [];
         const retry = await client.functions.invoke<Answer>("mew-capture", {
@@ -750,7 +766,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
             localDate,
             wantAudio: prefs.voice,
             assistant: {
-              ...contextForMew(prefs.share, { queryText: fallbackCaption, memories: notes, sources }),
+              ...contextForMew(prefs.share, { availability, queryText: fallbackCaption, memories: notes, sources }),
               recent: recentRef.current,
             },
           },
@@ -763,7 +779,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
       }
       clearTimeout(networkTimer);
 
-      const transcript = data.transcript?.trim() ?? "";
+      const transcript = payload.text?.trim() || data.transcript?.trim() || "";
       if (!transcript) {
         // Recycle AudioContext so the next orb tap starts with a completely clean audio session
         playerRef.current?.dispose();
@@ -778,6 +794,18 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
       const badges: ExecutedBadge[] = [];
       let openedFullscreenView = false;
 
+      let completionReply = "";
+      const previous = awaiting.current;
+      awaiting.current = [];
+      const selected = pick(previous, transcript);
+      const localQuery = completionQuery(transcript, "");
+      const ambiguous =
+        localQuery && choices(store.get(documentsAtom), activeDocId() ?? "", localDate, localQuery).length > 1;
+      if (selected || ambiguous) {
+        data.actions = [{ type: "complete_task", query: selected?.title ?? localQuery }];
+        data.tasks = [];
+        data.clarification = null;
+      }
       if (data.tasks.length > 0 && !data.clarification) {
         const goalData = store.get(goalsAtom);
         const aliases = [...goalData.categories, ...goalData.goals.filter((g) => !g.archived)].map((x) => x.alias);
@@ -790,6 +818,13 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
 
         const docId = activeDocId();
         if (valid.length > 0 && docId) {
+          const pages = store.get(documentsAtom);
+          const conflict = prefs.share
+            ? capacity(pages, manual, notes).conflict(
+                valid.map((v) => ({ date: v.item.date, line: v.line })),
+                pages.find((p) => p.id === docId)?.dateKey,
+              )
+            : null;
           const result = addProposalsWithUndo(
             valid.map((v) => ({ line: v.line, date: v.item.date })),
             docId,
@@ -797,6 +832,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
             removeLines,
           );
           if (result.ok) {
+            if (conflict) completionReply = "Added as requested. " + conflict;
             const summary = valid
               .map((v) => {
                 const when = [
@@ -847,7 +883,24 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
       if (data.actions?.length) {
         for (const action of data.actions) {
           if (action.type === "complete_task") {
-            const done = completeTaskInWorkspace(action.query, completeLine);
+            const query = selected?.title ?? completionQuery(transcript, action.query);
+            const options = choices(store.get(documentsAtom), activeDocId() ?? "", localDate, query);
+            const match = selected
+              ? options.find((o) => o.id === selected.id && o.page === selected.page && o.title === selected.title)
+              : options.length === 1
+                ? options[0]
+                : undefined;
+            if (!match) {
+              awaiting.current = options;
+              completionReply = clarify(options);
+              continue;
+            }
+            const done = completeTaskInWorkspace(match.title, completeLine, match);
+            if (!done.ok) {
+              completionReply = "That task changed. Please check the page and try again.";
+            } else if (selected || !data.reply?.trim()) {
+              completionReply = "Alhamdulillah, checked off " + match.title + ".";
+            }
             if (done.ok && done.matchedTitle) {
               badges.push({
                 id: crypto.randomUUID(),
@@ -948,7 +1001,14 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
         }
       }
 
+      if (completionReply) {
+        data.speechAudioBase64 = undefined;
+        data.speechMimeType = undefined;
+        data.speechProvider = undefined;
+        data.endConversation = false;
+      }
       const replyText =
+        completionReply ||
         [data.reply, data.clarification].filter((x, i, a): x is string => Boolean(x) && a.indexOf(x) === i).join(" ") ||
         (badges.length ? "Done." : "I’m here — what’s next?");
 
@@ -1449,6 +1509,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
                   title="New conversation"
                   onClick={() => {
                     abortAllAudioAndNetwork();
+                    awaiting.current = [];
                     recentRef.current = [];
                     if (owner) clearTodayMewSession(owner);
                     setTurns([]);
@@ -1506,6 +1567,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
                   type="checkbox"
                   checked={prefs.share}
                   onChange={(e) => {
+                    awaiting.current = [];
                     recentRef.current = [];
                     updatePref("share", e.target.checked);
                   }}
@@ -1520,6 +1582,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
                   type="checkbox"
                   checked={prefs.search}
                   onChange={(e) => {
+                    awaiting.current = [];
                     recentRef.current = [];
                     updatePref("search", e.target.checked);
                   }}
@@ -1536,7 +1599,8 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
                 </div>
                 {savedMemories.length === 0 && (
                   <p className="mew-memory-empty">
-                    Tell Mew to remember your routines, goals, or coaching preferences — it carries them across sessions.
+                    Tell Mew to remember your routines, goals, or coaching preferences — it carries them across
+                    sessions.
                   </p>
                 )}
                 {MEMORY_BUCKETS.map((bucket) => {
@@ -1735,6 +1799,11 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
         <div className="mew-copy">
           {!showInput && (
             <div role="status" aria-live="polite" className="mew-status-line">
+              {!showStage && (mode === "listening" || mode === "thinking") && (
+                <Suspense fallback={<BatcatStaticSvg size={20} />}>
+                  {reduced ? <BatcatStaticSvg size={20} /> : <LiveCat size={20} />}
+                </Suspense>
+              )}
               <strong>{statusHeadline}</strong>
               {mode === "speaking" && (
                 <span className="mew-eq" aria-hidden="true">

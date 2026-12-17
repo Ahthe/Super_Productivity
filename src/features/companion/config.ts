@@ -1,4 +1,4 @@
-export type CompanionMode = "idle" | "tracking" | "curious" | "attentive" | "focused" | "bored" | "drowsy";
+export type CompanionMode = "listening"|"thinking"|"delighted"| "idle" | "tracking" | "curious" | "attentive" | "focused" | "bored" | "drowsy";
 
 export type Side = "left" | "right";
 
@@ -50,6 +50,9 @@ export const BORED_AFTER_MS = 24_000;
 export const DROWSY_AFTER_MS = 48_000;
 
 export const POLICY: Record<CompanionMode, PosePolicy> = {
+  listening: {earY:15,earSpread:4,lidRy:16,lidCy:-3,eyeRx:8,flatTop:0,slant:0,gain:0.7},
+  thinking: {earY:27,earSpread:-3,lidRy:11,lidCy:-4,eyeRx:7,flatTop:0.18,slant:0,gain:0.6},
+  delighted: {earY:19,earSpread:6,lidRy:6,lidCy:-2,eyeRx:9,flatTop:0,slant:0,gain:0.6},
   idle: {
     earY: 32,
     earSpread: 0,

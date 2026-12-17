@@ -1,4 +1,5 @@
-import { lazy, memo, Suspense, type ComponentType } from "react";
+import { watchMilestones } from "./coach/milestones";
+import { useEffect, lazy, memo, Suspense, type ComponentType } from "react";
 import { BatcatStaticSvg } from "./batcat-static";
 import { haptic } from "../../utils/haptics";
 import { useFocusMode } from "../../utils/hooks/use-focus-mode";
@@ -19,6 +20,7 @@ export type BatcatButtonProps = {
 function BatcatButtonImpl({ onClick }: BatcatButtonProps) {
   const { isFocusMode } = useFocusMode();
   const reducedMotion = usePrefersReducedMotion();
+  useEffect(() => (reducedMotion ? undefined : watchMilestones()), [reducedMotion]);
   const isStatic = reducedMotion || isFocusMode;
 
   return (

@@ -1,4 +1,13 @@
-import { ArrowLeftIcon, BarbellIcon, FireIcon, ScalesIcon, TrashIcon } from "@phosphor-icons/react";
+import { ProgressPanel, readSetting, saveSetting } from "./progress-panel";
+import { weightText, weightNumber, inPounds, type WeightUnit } from "./insights";
+import {
+  ArrowCounterClockwiseIcon,
+  ArrowLeftIcon,
+  BarbellIcon,
+  FireIcon,
+  ScalesIcon,
+  TrashIcon,
+} from "@phosphor-icons/react";
 import { useAtomValue } from "jotai";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { haptic } from "../../utils/haptics";
@@ -12,6 +21,7 @@ import {
   removeBodyWeightEntry,
   removeCalorieEntry,
   removeWorkoutEntry,
+  restoreFitnessTrashItem,
   setCalorieTarget,
 } from "./model";
 import { SuperlogChart } from "./superlog-chart";
@@ -29,7 +39,16 @@ export default function FitnessPage({ close }: { close: () => void }) {
 
   const [tab, setTab] = useState<LogTab>("workout");
   const [exercise, setExercise] = useState("Bench Press");
-  const [weightLbs, setWeightLbs] = useState("135");
+  const [unit, setUnit] = useState<WeightUnit>(() => (readSetting("unit") === "kg" ? "kg" : "lbs"));
+  const [weightLbs, setWeightLbs] = useState(() => String(weightNumber(135, unit)));
+  function changeUnit(next: WeightUnit) {
+    if (unit === next) return;
+    const convert = (v: string) => (v ? String(weightNumber(inPounds(Number(v), unit), next)) : "");
+    setWeightLbs(convert);
+    setBodyWeight(convert);
+    setUnit(next);
+    saveSetting("unit", next);
+  }
   const [sets, setSets] = useState("3");
   const [reps, setReps] = useState("8");
 
@@ -38,7 +57,7 @@ export default function FitnessPage({ close }: { close: () => void }) {
   const [mealLabel, setMealLabel] = useState("");
 
   const [bodyWeight, setBodyWeight] = useState(() =>
-    data.bodyWeights.length ? String(data.bodyWeights[data.bodyWeights.length - 1].weightLbs) : "",
+    data.bodyWeights.length ? String(weightNumber(data.bodyWeights[data.bodyWeights.length - 1].weightLbs, unit)) : "",
   );
   const [logDate, setLogDate] = useState(today);
   const [targetInput, setTargetInput] = useState(String(data.calorieTarget));
@@ -75,7 +94,7 @@ export default function FitnessPage({ close }: { close: () => void }) {
         kind: "workout",
         date: w.date,
         createdAt: w.createdAt,
-        title: `${w.exercise} · ${w.weightLbs} lbs`,
+        title: `${w.exercise} · ${weightText(w.weightLbs, unit)}`,
         subtitle: `${w.sets} sets × ${w.reps} reps · ${w.date}`,
         color: liftInfo?.color ?? SUPERLOG_PALETTE[0],
       });
@@ -97,17 +116,17 @@ export default function FitnessPage({ close }: { close: () => void }) {
         kind: "bodyweight",
         date: b.date,
         createdAt: b.createdAt,
-        title: `Body weight · ${b.weightLbs} lbs`,
+        title: `Body weight · ${weightText(b.weightLbs, unit)}`,
         subtitle: b.date,
         color: SUPERLOG_PALETTE[1],
       });
     }
     return items.sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt).slice(0, 24);
-  }, [data, analytics.lifts]);
+  }, [data, analytics.lifts, unit]);
 
   const submitWorkout = (e: React.FormEvent) => {
     e.preventDefault();
-    const w = Number(weightLbs);
+    const w = inPounds(Number(weightLbs), unit);
     if (!exercise.trim() || !Number.isFinite(w) || w < 0) return;
     logWorkoutEntry({
       exercise: exercise.trim(),
@@ -137,7 +156,7 @@ export default function FitnessPage({ close }: { close: () => void }) {
 
   const submitBodyWeight = (e: React.FormEvent) => {
     e.preventDefault();
-    const bw = Number(bodyWeight);
+    const bw = inPounds(Number(bodyWeight), unit);
     if (!Number.isFinite(bw) || bw < 40) return;
     logBodyWeightEntry({ weightLbs: bw, date: logDate });
     haptic("success");
@@ -212,16 +231,15 @@ export default function FitnessPage({ close }: { close: () => void }) {
           </div>
           <div className="fit-kpi">
             <span className="fit-kpi-label">Top lift progression</span>
-            <strong className="fit-kpi-value">
-              {topLift ? `${topLift.latestLbs} lbs` : "—"}
-            </strong>
+            <strong className="fit-kpi-value">{topLift ? `${weightText(topLift.latestLbs, unit)}` : "—"}</strong>
             <span className="fit-kpi-sub">
               {topLift ? (
                 <>
                   {topLift.exercise}{" "}
                   {topLift.deltaLbs !== 0 && (
                     <span className="fit-kpi-delta">
-                      {topLift.deltaLbs > 0 ? `+${topLift.deltaLbs}` : topLift.deltaLbs} lbs
+                      {topLift.deltaLbs > 0 ? "+" : ""}
+                      {weightText(topLift.deltaLbs, unit)}
                     </span>
                   )}
                 </>
@@ -235,18 +253,18 @@ export default function FitnessPage({ close }: { close: () => void }) {
             <strong className="fit-kpi-value">{analytics.workoutsThisWeek}</strong>
             <span className="fit-kpi-sub">
               {analytics.totalVolumeThisWeekLbs > 0
-                ? `${analytics.totalVolumeThisWeekLbs.toLocaleString()} lbs volume`
+                ? `${weightText(analytics.totalVolumeThisWeekLbs, unit)} in 7 days`
                 : "No sets logged yet"}
             </span>
           </div>
           <div className="fit-kpi">
             <span className="fit-kpi-label">Body weight</span>
             <strong className="fit-kpi-value">
-              {analytics.latestBodyWeightLbs !== null ? `${analytics.latestBodyWeightLbs} lbs` : "—"}
+              {analytics.latestBodyWeightLbs !== null ? `${weightText(analytics.latestBodyWeightLbs, unit)}` : "—"}
             </strong>
             <span className="fit-kpi-sub">
               {analytics.bodyWeightDeltaLbs !== null
-                ? `${analytics.bodyWeightDeltaLbs > 0 ? "+" : ""}${analytics.bodyWeightDeltaLbs} lbs overall`
+                ? `${analytics.bodyWeightDeltaLbs > 0 ? "+" : ""}${weightText(analytics.bodyWeightDeltaLbs, unit)} overall`
                 : analytics.avg7dCalories > 0
                   ? `7d avg ${analytics.avg7dCalories.toLocaleString()} kcal`
                   : "Optional weigh-in"}
@@ -255,7 +273,8 @@ export default function FitnessPage({ close }: { close: () => void }) {
         </section>
 
         {/* THE ONE SUPERLOG ANALYTICAL GRAPH */}
-        <SuperlogChart data={data} />
+        <SuperlogChart data={data} unit={unit} />
+        <ProgressPanel data={data} day={today} unit={unit} change={changeUnit} />
 
         {/* Quick Log + Recent Logs */}
         <div className="fit-grid">
@@ -341,13 +360,13 @@ export default function FitnessPage({ close }: { close: () => void }) {
                 </div>
                 <div className="fit-form-row">
                   <div className="fit-input-group">
-                    <label htmlFor="fit-lbs">Weight (lbs)</label>
+                    <label htmlFor="fit-lbs">Weight ({unit})</label>
                     <input
                       id="fit-lbs"
                       type="number"
                       min={0}
-                      max={2000}
-                      step="2.5"
+                      max={weightNumber(2000, unit)}
+                      step="any"
                       className="fit-input"
                       value={weightLbs}
                       onChange={(e) => setWeightLbs(e.target.value)}
@@ -450,13 +469,13 @@ export default function FitnessPage({ close }: { close: () => void }) {
               <form className="fit-form" onSubmit={submitBodyWeight}>
                 <div className="fit-form-row fit-form-row--2">
                   <div className="fit-input-group">
-                    <label htmlFor="fit-bw">Body weight (lbs)</label>
+                    <label htmlFor="fit-bw">Body weight ({unit})</label>
                     <input
                       id="fit-bw"
                       type="number"
-                      min={40}
-                      max={800}
-                      step="0.1"
+                      min={unit === "kg" ? 18.2 : 40}
+                      max={weightNumber(800, unit)}
+                      step="any"
                       className="fit-input"
                       value={bodyWeight}
                       onChange={(e) => setBodyWeight(e.target.value)}
@@ -520,6 +539,41 @@ export default function FitnessPage({ close }: { close: () => void }) {
                   </div>
                 ))}
               </div>
+            )}
+
+            {(data.trashed?.length ?? 0) > 0 && (
+              <details className="fit-trash-details">
+                <summary>Recently deleted ({data.trashed?.length})</summary>
+                <div className="fit-log-list" style={{ marginTop: 8 }}>
+                  {(data.trashed ?? []).slice(0, 10).map((entry) => {
+                    const label =
+                      entry.kind === "workout"
+                        ? `${entry.item.exercise} · ${weightText(entry.item.weightLbs, unit)}`
+                        : entry.kind === "calories"
+                          ? `${entry.item.calories.toLocaleString()} kcal${entry.item.label ? ` · ${entry.item.label}` : ""}`
+                          : `Body weight · ${weightText(entry.item.weightLbs, unit)}`;
+                    return (
+                      <div key={`trash-${entry.item.id}`} className="fit-log-row">
+                        <div className="fit-log-copy">
+                          <strong>{label}</strong>
+                          <small>{entry.item.date}</small>
+                        </div>
+                        <button
+                          type="button"
+                          className="fit-chip-btn"
+                          onClick={() => {
+                            haptic("success");
+                            restoreFitnessTrashItem(entry.item.id);
+                          }}
+                        >
+                          <ArrowCounterClockwiseIcon size={13} style={{ marginRight: 4, display: "inline" }} />
+                          Restore
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </details>
             )}
           </section>
         </div>

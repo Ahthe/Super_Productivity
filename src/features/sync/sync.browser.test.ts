@@ -2,6 +2,14 @@ import { getDefaultStore } from "jotai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { documentsAtom, loadWorkspace, type Document } from "../../utils/atoms/multi-document";
 import { goalsAtom } from "../goals/model";
+import {
+  fitnessAtom,
+  FITNESS_STORAGE_KEY,
+  logBodyWeightEntry,
+  logCalorieEntry,
+  logWorkoutEntry,
+} from "../fitness/model";
+import { DEFAULT_FITNESS_DATA } from "../fitness/types";
 import { openPages } from "../pages/repository";
 import { storage as openCalendarDB } from "../calendar/storage";
 import { SyncEngine } from "./engine";
@@ -159,6 +167,7 @@ class MockSyncServer {
         const blocks: Record<string, unknown>[] = [];
         const revisions: Record<string, number> = {};
         const tombstones: Record<string, number> = {};
+        let profile: BootstrapResponse["profile"] = null;
 
         for (const [key, val] of b.entities.entries()) {
           if (val.deleted) {
@@ -166,7 +175,8 @@ class MockSyncServer {
             continue;
           }
           revisions[key] = val.revision;
-          if (key.startsWith("document:")) docs.push({ ...val.payload, revision: val.revision });
+          if (key.startsWith("profile:")) profile = { ...val.payload, revision: val.revision } as BootstrapResponse["profile"];
+          else if (key.startsWith("document:")) docs.push({ ...val.payload, revision: val.revision });
           else if (key.startsWith("goal_category:")) cats.push({ ...val.payload, revision: val.revision });
           else if (key.startsWith("goal:")) goals.push({ ...val.payload, revision: val.revision });
           else if (key.startsWith("goal_entry:")) entries.push({ ...val.payload, revision: val.revision });
@@ -174,7 +184,7 @@ class MockSyncServer {
         }
 
         return {
-          profile: null,
+          profile,
           documents: docs,
           documentOrder: docs.map((d) => String(d.id)),
           goalCategories: cats,
@@ -497,5 +507,111 @@ describe("Phase 6 offline-first sync engine, outbox & migration", () => {
     await purgeAccountWorkspace(userA);
     expect(localStorage.getItem(scoped("sp:guest:goals", userScope(userA)))).toBeNull();
     expect(localStorage.getItem(scoped("sp:guest:goals", guest))).not.toBeNull();
+  });
+
+  it("syncs Superlog fitness records to cloud, survives sign-out purge, and merges concurrent offline devices", async () => {
+    const userId = "user-fitness-" + crypto.randomUUID();
+    createdWorkspaces.push(userId);
+    const server = new MockSyncServer();
+    const store = getDefaultStore();
+    store.set(fitnessAtom, { ...DEFAULT_FITNESS_DATA });
+
+    // Device 1 signs in, records body weight + workout + calories, syncs to cloud, then signs out!
+    const syncStore1 = createSyncStore(userScope(userId));
+    const engine1 = new SyncEngine({
+      syncStore: syncStore1,
+      transport: server.transportFor(userId),
+      deviceId: "dev-phone",
+      workspaceId: userScope(userId),
+    });
+
+    try {
+      await engine1.start(userId);
+      const bw = logBodyWeightEntry({ weightLbs: 176.4, date: "2026-12-17" });
+      const wo = logWorkoutEntry({ exercise: "Bench Press", weightLbs: 185, sets: 3, reps: 8, date: "2026-12-17" });
+      const cal = logCalorieEntry({ calories: 1850, proteinG: 160, label: "All day", date: "2026-12-17" });
+
+      // Wait briefly for microtask subscriber enqueue, then flush to cloud
+      await new Promise((r) => setTimeout(r, 25));
+      await engine1.syncNow();
+      expect((await syncStore1.getAllOperations()).length).toBe(0);
+      expect(server.getEntityCount(userId, "profile:")).toBe(1);
+
+      // Sign out cleanly: purge account local storage + reset in-memory atom to empty
+      await engine1.stop();
+      await purgeAccountWorkspace(userId);
+      store.set(fitnessAtom, { ...DEFAULT_FITNESS_DATA });
+      expect(localStorage.getItem(scoped(FITNESS_STORAGE_KEY, userScope(userId)))).toBeNull();
+      expect(store.get(fitnessAtom).bodyWeights).toHaveLength(0);
+
+      // Device 2 (fresh sign-in) starts up and bootstraps from cloud -> all fitness records are restored!
+      const syncStore2 = createSyncStore(userScope(userId));
+      const engine2 = new SyncEngine({
+        syncStore: syncStore2,
+        transport: server.transportFor(userId),
+        deviceId: "dev-laptop",
+        workspaceId: userScope(userId),
+      });
+      try {
+        await engine2.start(userId);
+        const restored = store.get(fitnessAtom);
+        expect(restored.bodyWeights.map((b) => b.id)).toEqual([bw.entry.id]);
+        expect(restored.workouts.map((w) => w.id)).toEqual([wo.entry.id]);
+        expect(restored.calories.map((c) => c.id)).toEqual([cal.entry.id]);
+
+        // Now go offline on laptop, log Squat locally while phone pushes Deadlift to cloud concurrently
+        await engine2.pause("offline");
+        const laptopSquat = logWorkoutEntry({ exercise: "Squat", weightLbs: 225, sets: 4, reps: 5, date: "2026-12-17" });
+        await new Promise((r) => setTimeout(r, 25));
+        expect((await syncStore2.getAllOperations()).length).toBeGreaterThanOrEqual(1);
+
+        const phoneDeadlift = {
+          id: "w-phone-deadlift",
+          date: "2026-12-17",
+          exercise: "Deadlift",
+          weightLbs: 315,
+          sets: 3,
+          reps: 5,
+          createdAt: Date.now() + 50,
+        };
+        await server.transportFor(userId).pushBatch("dev-phone", [
+          {
+            operationId: "phone-fitness-concurrent",
+            ownerId: userId,
+            deviceId: "dev-phone",
+            entityType: "profile",
+            entityId: userId,
+            entityKey: `profile:${userId}`,
+            action: "upsert",
+            baseRevision: 1,
+            payload: {
+              preferences: {
+                fitness: {
+                  ...restored,
+                  workouts: [...restored.workouts, phoneDeadlift],
+                },
+              },
+            },
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+            attempts: 0,
+            nextRetryAt: 0,
+          },
+        ]);
+
+        // Reconnect laptop -> pulls remote change, CRDT-merges BOTH Squat & Deadlift, and pushes merged state!
+        await engine2.start(userId);
+        await engine2.syncNow();
+        const merged = store.get(fitnessAtom);
+        expect(merged.workouts.map((w) => w.id)).toContain(wo.entry.id);
+        expect(merged.workouts.map((w) => w.id)).toContain(laptopSquat.entry.id);
+        expect(merged.workouts.map((w) => w.id)).toContain(phoneDeadlift.id);
+        expect(merged.bodyWeights.map((b) => b.id)).toEqual([bw.entry.id]);
+      } finally {
+        await engine2.stop();
+      }
+    } finally {
+      await engine1.stop();
+    }
   });
 });

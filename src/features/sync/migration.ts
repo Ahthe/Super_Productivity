@@ -8,6 +8,13 @@ import {
   readHistoricalActivity,
   type DurableCompletionRecord,
 } from "../goals/historical-activity";
+import {
+  FITNESS_STORAGE_KEY,
+  countFitnessRecords,
+  hasFitnessRecords,
+  normalizeFitnessData,
+} from "../fitness/model";
+import type { FitnessData } from "../fitness/types";
 import type { Goals } from "../goals/model";
 import { openPages } from "../pages/repository";
 import type { Snapshot } from "../snapshots/snapshot-storage";
@@ -23,6 +30,7 @@ const MIGRATION_KEYS = [
   "ephe:editor-content",
   "sp:active-page",
   HISTORICAL_ACTIVITY_KEY,
+  FITNESS_STORAGE_KEY,
 ] as const;
 
 export type WorkspacePreviewSummary = {
@@ -36,6 +44,7 @@ export type WorkspacePreviewSummary = {
   snapshots: number;
   completedTasks: number;
   historicalActivity: number;
+  fitnessRecords: number;
   hasMeaningfulData: boolean;
   fingerprint: string;
 };
@@ -46,6 +55,7 @@ type WorkspaceSnapshot = {
   order: string[];
   blocks: Block[];
   goals: Goals;
+  fitness: FitnessData;
   snapshots: Snapshot[];
   completedTasks: CompletedTask[];
   historicalActivity: DurableCompletionRecord[];
@@ -109,6 +119,14 @@ async function readWorkspaceSnapshot(sourceScope: string): Promise<WorkspaceSnap
     }
 
     const goals: Goals = JSON.parse(fields["sp:guest:goals"] ?? '{"categories":[],"goals":[],"entries":[]}');
+    let fitness: FitnessData = normalizeFitnessData(null);
+    if (fields[FITNESS_STORAGE_KEY]) {
+      try {
+        fitness = normalizeFitnessData(JSON.parse(fields[FITNESS_STORAGE_KEY]));
+      } catch {
+        fitness = normalizeFitnessData(null);
+      }
+    }
     const snapshots: Snapshot[] = JSON.parse(fields["ephe:snapshots"] ?? "[]");
     const completedTasks: CompletedTask[] = JSON.parse(fields["ephe:completed-tasks"] ?? "[]");
     const historicalActivity = readHistoricalActivity(sourceScope);
@@ -119,6 +137,7 @@ async function readWorkspaceSnapshot(sourceScope: string): Promise<WorkspaceSnap
       order: activePages.map((p) => p.id),
       blocks,
       goals,
+      fitness,
       snapshots,
       completedTasks,
       historicalActivity,
@@ -149,7 +168,8 @@ export async function inspectWorkspaceSummary(sourceScope = guest): Promise<Work
     snap.blocks.length > 0 ||
     snap.snapshots.length > 0 ||
     snap.completedTasks.length > 0 ||
-    snap.historicalActivity.length > 0;
+    snap.historicalActivity.length > 0 ||
+    hasFitnessRecords(snap.fitness);
 
   const fingerprint = await computeFingerprint({
     pages: snap.pages.map((p) => ({
@@ -173,6 +193,7 @@ export async function inspectWorkspaceSummary(sourceScope = guest): Promise<Work
     })),
     blocks: snap.blocks.map((b) => ({ id: b.id, taskId: b.taskId, date: b.date, start: b.start, end: b.end })),
     goals: snap.goals,
+    fitness: snap.fitness,
     snapshots: snap.snapshots.map((s) => s.id),
     completedTasks: snap.completedTasks.map((c) => c.id),
     historicalActivity: snap.historicalActivity.map((h) => ({ id: h.id, date: h.date })),
@@ -190,6 +211,7 @@ export async function inspectWorkspaceSummary(sourceScope = guest): Promise<Work
     snapshots: snap.snapshots.length,
     completedTasks: snap.completedTasks.length,
     historicalActivity: snap.historicalActivity.length,
+    fitnessRecords: countFitnessRecords(snap.fitness),
     hasMeaningfulData,
     fingerprint,
   };
@@ -218,6 +240,16 @@ async function hasExistingInitializedAccountData(targetScope: string): Promise<b
       )
     ) {
       return true;
+    }
+    if (typeof localStorage !== "undefined") {
+      const rawFitness = localStorage.getItem(scoped(FITNESS_STORAGE_KEY, targetScope));
+      if (rawFitness) {
+        try {
+          if (hasFitnessRecords(normalizeFitnessData(JSON.parse(rawFitness)))) return true;
+        } catch {
+          // Ignore malformed storage
+        }
+      }
     }
     return false;
   } finally {
@@ -354,7 +386,7 @@ export async function importWorkspaceToAccount(options: {
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
         startedDate: snap.fields["sp:guest:started"],
         singleContent,
-        preferences: {},
+        preferences: hasFitnessRecords(snap.fitness) ? { fitness: snap.fitness } : {},
       },
       coalesce: false,
     });

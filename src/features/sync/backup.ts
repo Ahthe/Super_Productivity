@@ -5,6 +5,7 @@ import { openPages } from "../pages/repository";
 import { storage } from "../calendar/storage";
 import type { Block } from "../calendar/timeline";
 import { HISTORICAL_ACTIVITY_KEY, isValidHistoricalRecord } from "../goals/historical-activity";
+import { FITNESS_STORAGE_KEY, countFitnessRecords, normalizeFitnessData } from "../fitness/model";
 import { validCategoryColor } from "../goals/category-colors";
 import type { Goals } from "../goals/model";
 import { scope, scoped, copies } from "./scope";
@@ -18,6 +19,7 @@ const keys = [
   "ephe:editor-content",
   "sp:active-page",
   HISTORICAL_ACTIVITY_KEY,
+  FITNESS_STORAGE_KEY,
 ] as const;
 
 export type Backup = {
@@ -89,7 +91,9 @@ function unique(rows: unknown): rows is Array<{ id: string } & Record<string, un
   );
 }
 
-export function validateBackup(raw: unknown): { goals: number; snapshots: number; trashedPages: number } {
+export function validateBackup(
+  raw: unknown,
+): { goals: number; snapshots: number; trashedPages: number; fitnessRecords: number } {
   if (!isPlainObject(raw)) throw Error("Invalid backup");
   if (raw.format !== "super-productivity" || raw.version !== 1) throw Error("Invalid backup");
   if (!Array.isArray(raw.pages) || !Array.isArray(raw.blocks) || !isPlainObject(raw.fields)) {
@@ -112,6 +116,19 @@ export function validateBackup(raw: unknown): { goals: number; snapshots: number
   const snapshots: unknown = JSON.parse(data.fields["ephe:snapshots"] ?? "[]");
   const single: unknown = JSON.parse(data.fields["ephe:editor-content"] ?? '""');
   const historicalRaw: unknown = JSON.parse(data.fields[HISTORICAL_ACTIVITY_KEY] ?? "[]");
+  let fitnessRecords = 0;
+  if (data.fields[FITNESS_STORAGE_KEY] !== undefined) {
+    const fitnessRaw: unknown = JSON.parse(data.fields[FITNESS_STORAGE_KEY]);
+    if (!isPlainObject(fitnessRaw)) throw Error("Invalid backup");
+    if (
+      (fitnessRaw.workouts !== undefined && !unique(fitnessRaw.workouts)) ||
+      (fitnessRaw.calories !== undefined && !unique(fitnessRaw.calories)) ||
+      (fitnessRaw.bodyWeights !== undefined && !unique(fitnessRaw.bodyWeights))
+    ) {
+      throw Error("Invalid backup");
+    }
+    fitnessRecords = countFitnessRecords(normalizeFitnessData(fitnessRaw));
+  }
 
   const trashedPages = data.trashedPages ?? [];
   const allPages: unknown[] = [...data.pages, ...trashedPages];
@@ -207,7 +224,12 @@ export function validateBackup(raw: unknown): { goals: number; snapshots: number
     throw Error("Invalid backup");
   }
 
-  return { goals: goals.goals.length, snapshots: snapshots.length, trashedPages: trashedPages.length };
+  return {
+    goals: goals.goals.length,
+    snapshots: snapshots.length,
+    trashedPages: trashedPages.length,
+    fitnessRecords,
+  };
 }
 
 export async function preview(file: File) {

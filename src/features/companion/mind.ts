@@ -15,7 +15,7 @@ import {
   type Side,
 } from "./config";
 import { getFocusController } from "../focus/timer-engine";
-import { gazeFromClientPoint, rand } from "./geometry";
+import { clamp, gazeFromClientPoint, rand } from "./geometry";
 import { createGestureScheduler, type BatCatRig } from "./rig";
 
 export function startCompanionMind(
@@ -113,6 +113,9 @@ export function startCompanionMind(
   let queuedX = 0;
   let queuedY = 0;
 
+  let delightUntil = 0;
+  const voice = () => el.closest(".mew-capture")?.getAttribute("data-mode");
+  const animating = () => voice() === "listening" || voice() === "thinking" || Date.now() < delightUntil;
   const onPointerMove = (e: PointerEvent) => {
     if (isCoarsePointer || e.pointerType !== "mouse") return;
     queuedX = e.clientX;
@@ -127,7 +130,7 @@ export function startCompanionMind(
       lastPointerY = queuedY;
       pointerPresent = true;
 
-      if (focusRunning || now - lastTypedAt < TYPING_CALM_MS) return;
+      if (animating() || focusRunning || now - lastTypedAt < TYPING_CALM_MS) return;
 
       const { gx, gy, dist } = gazeFromClientPoint(lastPointerX, lastPointerY, rect, POLICY[mode].gain);
       if (dist <= R_FAR) {
@@ -179,10 +182,24 @@ export function startCompanionMind(
     const now = Date.now();
     lastTypedAt = now;
     lastActiveAt = now;
-    if (focusRunning) return;
+    if (focusRunning || animating()) return;
     if (mode !== "attentive") {
       setMode("attentive");
       lookAt(-0.42, -0.42, 180);
+    }
+    if (!moveScheduled && !isCoarsePointer) {
+      moveScheduled = true;
+      requestAnimationFrame(() => {
+        moveScheduled = false;
+        if (!onScreen || !tabVisible || mode !== "attentive") return;
+        const caret = document.querySelector(".cm-focused .cm-cursor")?.getBoundingClientRect();
+        if (caret && rect)
+          lookAt(
+            clamp((caret.left - rect.left) / innerWidth, -0.78, 0.78),
+            clamp((caret.top - rect.top) / innerHeight, -0.78, 0.3),
+            150,
+          );
+      });
     }
   };
 
@@ -228,6 +245,23 @@ export function startCompanionMind(
   const tick = () => {
     if (!tabVisible || !onScreen) return;
     const now = Date.now();
+    const state = voice();
+    if (state === "thinking" || state === "listening") {
+      if (mode !== state) {
+        setMode(state);
+        lookAt(state === "thinking" ? 0.38 : 0, state === "thinking" ? -0.8 : -0.18, 200);
+      }
+      if (now > nextBlinkAt) {
+        blink();
+        nextBlinkAt = now + 3900;
+      }
+      return;
+    }
+    if (now < delightUntil) return;
+    if (mode === "thinking" || mode === "listening" || mode === "delighted") {
+      setMode("idle");
+      lookAt(0, 0);
+    }
     const isTyping = now - lastTypedAt < TYPING_CALM_MS;
     const inTouchGlance = now - lastTouchAt < TOUCH_GLANCE_MS;
     const inFocusComplete = now < focusCompleteUntil;
@@ -276,7 +310,8 @@ export function startCompanionMind(
 
     const idleMs = now - lastActiveAt;
     if (!pointerPresent || isCoarsePointer) {
-      if (idleMs > DROWSY_AFTER_MS) setMode("drowsy");
+      if (idleMs > DROWSY_AFTER_MS || (idleMs > 8000 && (new Date().getHours() >= 22 || new Date().getHours() < 5)))
+        setMode("drowsy");
       else if (idleMs > BORED_AFTER_MS) setMode("bored");
       else if (mode === "bored" || mode === "drowsy") setMode("idle");
     }
@@ -345,6 +380,15 @@ export function startCompanionMind(
   );
   io.observe(el);
 
+  const celebrate = () => {
+    if (focusRunning || !tabVisible || !onScreen || animating()) return;
+    delightUntil = Date.now() + 1100;
+    setMode("delighted");
+    lookAt(0, -0.32, 180);
+    earFlick();
+    blink();
+  };
+  window.addEventListener("sp-weekly-win", celebrate);
   window.addEventListener("resize", measure, { passive: true });
   window.addEventListener("pointerdown", onPointerDown, { passive: true });
   window.addEventListener("pointerout", onPointerLeave, { passive: true });
@@ -359,10 +403,15 @@ export function startCompanionMind(
     lookAt(0, 0.14, 240);
   }
   sync();
+  if (!focusRunning && el.closest("footer")) {
+    lookAt(-0.34, -0.26, 240);
+    earFlick("left");
+  }
 
   return () => {
     suspend();
     io.disconnect();
+    window.removeEventListener("sp-weekly-win", celebrate);
     window.removeEventListener("resize", measure);
     window.removeEventListener("pointerdown", onPointerDown);
     window.removeEventListener("pointerout", onPointerLeave);

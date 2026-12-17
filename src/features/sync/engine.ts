@@ -23,6 +23,13 @@ import {
   type CategoryColor,
 } from "../goals/category-colors";
 import { goalsAtom, type Category, type Entry, type Goal, type Goals } from "../goals/model";
+import {
+  fitnessAtom,
+  hasFitnessRecords,
+  mergeFitnessData,
+  normalizeFitnessData,
+} from "../fitness/model";
+import { DEFAULT_FITNESS_DATA, type FitnessData } from "../fitness/types";
 import { reconcile } from "../goals/tasks";
 import type { Snapshot } from "../snapshots/snapshot-storage";
 import { toast } from "sonner";
@@ -309,10 +316,13 @@ export class SyncEngine {
   private unsubscribeRealtime: (() => void) | null = null;
   private unsubscribeLocalEvents: (() => void) | null = null;
   private unsubscribeGoals: (() => void) | null = null;
+  private unsubscribeFitness: (() => void) | null = null;
   private unsubscribeSingleEditor: (() => void) | null = null;
   private unsubscribeBrowser: (() => void) | null = null;
   private previousGoals: Goals;
+  private previousFitness: FitnessData;
   private previousSingleContent: string;
+  private knownProfilePreferences: Record<string, unknown> = {};
 
   constructor(options?: { syncStore?: SyncStore; transport?: SyncTransport; deviceId?: string; workspaceId?: string }) {
     this.workspaceId = options?.workspaceId ?? scope;
@@ -321,6 +331,7 @@ export class SyncEngine {
     this.deviceId = options?.deviceId ?? getOrCreateDeviceId();
     const store = getDefaultStore();
     this.previousGoals = store.get(goalsAtom);
+    this.previousFitness = store.get(fitnessAtom);
     this.previousSingleContent = store.get(editorContentAtom);
   }
 
@@ -403,6 +414,26 @@ export class SyncEngine {
       });
     }
 
+    if (!this.unsubscribeFitness) {
+      this.previousFitness = store.get(fitnessAtom);
+      this.unsubscribeFitness = store.sub(fitnessAtom, () => {
+        const next = store.get(fitnessAtom);
+        if (isApplyingRemoteSync()) {
+          this.previousFitness = next;
+          return;
+        }
+        if (JSON.stringify(next) === JSON.stringify(this.previousFitness)) return;
+        this.previousFitness = next;
+        void this.handleLocalChange({
+          entityType: "profile",
+          entityId: ownerId,
+          action: "upsert",
+          payload: this.buildProfilePayload(),
+          debounced: false,
+        });
+      });
+    }
+
     if (!this.unsubscribeSingleEditor) {
       this.previousSingleContent = store.get(editorContentAtom);
       this.unsubscribeSingleEditor = store.sub(editorContentAtom, () => {
@@ -429,12 +460,16 @@ export class SyncEngine {
     const auth = store.get(authStateAtom);
     const startedDate =
       typeof localStorage !== "undefined" ? localStorage.getItem(scoped("sp:guest:started")) : null;
+    const fitness = store.get(fitnessAtom);
     return {
       email: auth.user?.email ?? undefined,
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
       startedDate: startedDate ?? undefined,
       singleContent: singleContent ?? store.get(editorContentAtom),
-      preferences: {},
+      preferences: {
+        ...this.knownProfilePreferences,
+        fitness,
+      },
     };
   }
 
@@ -987,6 +1022,8 @@ export class SyncEngine {
     this.unsubscribeLocalEvents = null;
     this.unsubscribeGoals?.();
     this.unsubscribeGoals = null;
+    this.unsubscribeFitness?.();
+    this.unsubscribeFitness = null;
     this.unsubscribeSingleEditor?.();
     this.unsubscribeSingleEditor = null;
     if (this.activeCycle) {
@@ -1307,6 +1344,10 @@ export class SyncEngine {
       this.previousGoals = emptyGoals;
       store.set(goalsAtom, emptyGoals);
       store.set(categoryColorsAtom, {});
+      const emptyFitness: FitnessData = { ...DEFAULT_FITNESS_DATA };
+      this.previousFitness = emptyFitness;
+      store.set(fitnessAtom, emptyFitness);
+      this.knownProfilePreferences = {};
       this.previousSingleContent = "";
       store.set(editorContentAtom, "");
       writeLocalSnapshots([]);
@@ -1719,6 +1760,36 @@ export class SyncEngine {
                 coalesce: true,
               });
               this.rerunRequested = true;
+            } else if (op.entityType === "profile" && this.ownerId) {
+              const remotePayload = result.remotePayload ?? {};
+              const remotePrefs =
+                remotePayload.preferences && typeof remotePayload.preferences === "object"
+                  ? (remotePayload.preferences as Record<string, unknown>)
+                  : {};
+              this.knownProfilePreferences = { ...this.knownProfilePreferences, ...remotePrefs };
+              const store = getDefaultStore();
+              const localFitness = store.get(fitnessAtom);
+              const mergedFitness =
+                remotePrefs.fitness && typeof remotePrefs.fitness === "object"
+                  ? mergeFitnessData(localFitness, normalizeFitnessData(remotePrefs.fitness))
+                  : localFitness;
+              await runWithoutSyncEcho(async () => {
+                this.previousFitness = mergedFitness;
+                store.set(fitnessAtom, mergedFitness);
+              });
+              await this.syncStore.setRevision(key, remoteRev);
+              await this.syncStore.enqueue({
+                ownerId: this.ownerId,
+                deviceId: this.deviceId,
+                entityType: "profile",
+                entityId: this.ownerId,
+                action: "upsert",
+                baseRevision: remoteRev,
+                payload: this.buildProfilePayload(),
+                workspaceGeneration: this.serverWorkspaceGeneration ?? undefined,
+                coalesce: true,
+              });
+              this.rerunRequested = true;
             } else {
               await this.syncStore.setRevision(key, remoteRev);
             }
@@ -1808,15 +1879,57 @@ export class SyncEngine {
     }
 
     await runWithoutSyncEcho(async () => {
-      // 1. Profile & Single mode content
-      if (data.profile && !pendingKeys.has(entityKeyOf("profile", this.ownerId ?? ""))) {
-        if (typeof data.profile.singleContent === "string") {
-          store.set(editorContentAtom, data.profile.singleContent);
-          this.previousSingleContent = data.profile.singleContent;
+      // 1. Profile, Single mode content, and Superlog Fitness CRDT merge
+      let shouldPushMergedFitness = false;
+      const profileKey = entityKeyOf("profile", this.ownerId ?? "");
+      const hasPendingProfile = pendingKeys.has(profileKey);
+      if (data.profile) {
+        if (data.profile.preferences && typeof data.profile.preferences === "object") {
+          this.knownProfilePreferences = {
+            ...this.knownProfilePreferences,
+            ...(data.profile.preferences as Record<string, unknown>),
+          };
         }
-        if (data.profile.startedDate && typeof localStorage !== "undefined") {
-          localStorage.setItem(scoped("sp:guest:started"), data.profile.startedDate);
+        if (!hasPendingProfile) {
+          if (typeof data.profile.singleContent === "string") {
+            store.set(editorContentAtom, data.profile.singleContent);
+            this.previousSingleContent = data.profile.singleContent;
+          }
+          if (data.profile.startedDate && typeof localStorage !== "undefined") {
+            localStorage.setItem(scoped("sp:guest:started"), data.profile.startedDate);
+          }
         }
+        const rawRemoteFitness =
+          data.profile.preferences && typeof data.profile.preferences === "object"
+            ? (data.profile.preferences as Record<string, unknown>).fitness
+            : undefined;
+        const localFitness = store.get(fitnessAtom);
+        if (rawRemoteFitness && typeof rawRemoteFitness === "object") {
+          const remoteFitness = normalizeFitnessData(rawRemoteFitness);
+          const mergedFitness = mergeFitnessData(localFitness, remoteFitness);
+          this.previousFitness = mergedFitness;
+          store.set(fitnessAtom, mergedFitness);
+          if (JSON.stringify(mergedFitness) !== JSON.stringify(remoteFitness)) {
+            shouldPushMergedFitness = true;
+          }
+        } else if (hasFitnessRecords(localFitness) && !hasPendingProfile) {
+          shouldPushMergedFitness = true;
+        }
+      } else if (hasFitnessRecords(store.get(fitnessAtom)) && !hasPendingProfile) {
+        shouldPushMergedFitness = true;
+      }
+      if (shouldPushMergedFitness && this.ownerId) {
+        await this.syncStore.enqueue({
+          ownerId: this.ownerId,
+          deviceId: this.deviceId,
+          entityType: "profile",
+          entityId: this.ownerId,
+          action: "upsert",
+          baseRevision: mergedRevs[profileKey] ?? null,
+          payload: this.buildProfilePayload(),
+          workspaceGeneration: this.serverWorkspaceGeneration ?? undefined,
+          coalesce: true,
+        });
       }
 
       // 2. Goals (categories, goals, entries)
@@ -2119,6 +2232,43 @@ export class SyncEngine {
         continue;
       }
 
+      if (hasPending && change.entityType === "profile" && this.ownerId) {
+        const remotePrefs =
+          payload.preferences && typeof payload.preferences === "object"
+            ? (payload.preferences as Record<string, unknown>)
+            : {};
+        this.knownProfilePreferences = { ...this.knownProfilePreferences, ...remotePrefs };
+        const localFitness = store.get(fitnessAtom);
+        const mergedFitness =
+          remotePrefs.fitness && typeof remotePrefs.fitness === "object"
+            ? mergeFitnessData(localFitness, normalizeFitnessData(remotePrefs.fitness))
+            : localFitness;
+        await this.syncStore.removeOperationsForEntity(key);
+        await this.syncStore.setRevision(key, change.revision);
+        revisions[key] = change.revision;
+        await runWithoutSyncEcho(async () => {
+          this.previousFitness = mergedFitness;
+          store.set(fitnessAtom, mergedFitness);
+          if (typeof payload.startedDate === "string" && typeof localStorage !== "undefined") {
+            const existingStart = localStorage.getItem(scoped("sp:guest:started"));
+            if (!existingStart) localStorage.setItem(scoped("sp:guest:started"), payload.startedDate);
+          }
+        });
+        await this.syncStore.enqueue({
+          ownerId: this.ownerId,
+          deviceId: this.deviceId,
+          entityType: "profile",
+          entityId: this.ownerId,
+          action: "upsert",
+          baseRevision: change.revision,
+          payload: this.buildProfilePayload(),
+          workspaceGeneration: this.serverWorkspaceGeneration ?? undefined,
+          coalesce: true,
+        });
+        this.rerunRequested = true;
+        continue;
+      }
+
       // Even if outbox enqueue hasn't settled yet (e.g. mid-keystroke race), never blindly
       // overwrite a document whose local content diverges from its last acknowledged base!
       if (change.entityType === "document") {
@@ -2156,6 +2306,28 @@ export class SyncEngine {
             }
             if (typeof payload.startedDate === "string" && typeof localStorage !== "undefined") {
               localStorage.setItem(scoped("sp:guest:started"), payload.startedDate);
+            }
+            if (payload.preferences && typeof payload.preferences === "object") {
+              const prefs = payload.preferences as Record<string, unknown>;
+              this.knownProfilePreferences = { ...this.knownProfilePreferences, ...prefs };
+              if (prefs.fitness && typeof prefs.fitness === "object") {
+                const remoteFitness = normalizeFitnessData(prefs.fitness);
+                const mergedFitness = mergeFitnessData(store.get(fitnessAtom), remoteFitness);
+                this.previousFitness = mergedFitness;
+                store.set(fitnessAtom, mergedFitness);
+                if (JSON.stringify(mergedFitness) !== JSON.stringify(remoteFitness) && this.ownerId) {
+                  const owner = this.ownerId;
+                  queueMicrotask(() => {
+                    void this.handleLocalChange({
+                      entityType: "profile",
+                      entityId: owner,
+                      action: "upsert",
+                      payload: this.buildProfilePayload(),
+                      debounced: false,
+                    });
+                  });
+                }
+              }
             }
             break;
           }

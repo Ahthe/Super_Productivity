@@ -25,12 +25,22 @@ export type BodyWeightLog = {
   createdAt: number;
 };
 
+export type FitnessTrashItem =
+  | { kind: "workout"; deletedAt: number; item: WorkoutLog }
+  | { kind: "calories"; deletedAt: number; item: CalorieLog }
+  | { kind: "bodyweight"; deletedAt: number; item: BodyWeightLog };
+
 export type FitnessData = {
   calorieTarget: number;
   bodyWeightGoalLbs: number | null;
+  targetsUpdatedAt?: number;
   workouts: WorkoutLog[];
   calories: CalorieLog[];
   bodyWeights: BodyWeightLog[];
+  /** Tombstones (entryId -> deletedAtMs) prevent stale devices from resurrecting deleted entries. */
+  deletedIds?: Record<string, number>;
+  /** Soft-deleted entries kept briefly for 1-tap deletion recovery across devices. */
+  trashed?: FitnessTrashItem[];
 };
 
 export const SUPERLOG_PALETTE = [
