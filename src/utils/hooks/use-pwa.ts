@@ -21,7 +21,8 @@ export type PwaRestoreCheckpoint = {
 export const PWA_RESTORE_KEY = "sp:pwa-restore";
 const TYPING_QUIET_MS = 2200;
 const IDLE_RETRY_MS = 2500;
-const ACTIVATION_TIMEOUT_MS = 8000;
+const ACTIVATION_FALLBACK_MS = 3000;
+const UPDATE_TOAST_ID = "sp-pwa-update";
 
 function isRunningStandalone(): boolean {
   if (typeof window === "undefined") return false;
@@ -108,6 +109,7 @@ class PwaLifecycleController {
   private composing = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private activationTimer: ReturnType<typeof setTimeout> | null = null;
+  private activationPollTimer: ReturnType<typeof setInterval> | null = null;
   private deferredPrompt: BeforeInstallPromptEvent | null = null;
   private installListeners = new Set<() => void>();
 
@@ -235,13 +237,21 @@ class PwaLifecycleController {
     return true;
   }
 
-  private performSafeReload(): void {
-    if (this.reloading) return;
-    this.reloading = true;
+  private clearActivationTimers(): void {
     if (this.activationTimer) {
       clearTimeout(this.activationTimer);
       this.activationTimer = null;
     }
+    if (this.activationPollTimer) {
+      clearInterval(this.activationPollTimer);
+      this.activationPollTimer = null;
+    }
+  }
+
+  private performSafeReload(): void {
+    if (this.reloading) return;
+    this.reloading = true;
+    this.clearActivationTimers();
     captureEditorCheckpoint();
     window.location.reload();
   }
@@ -250,10 +260,7 @@ class PwaLifecycleController {
     if (this.registrationPromise) return;
 
     const onControllerChange = () => {
-      if (this.activationTimer) {
-        clearTimeout(this.activationTimer);
-        this.activationTimer = null;
-      }
+      this.clearActivationTimers();
       if (this.reloading) return;
       if (this.userRequestedUpdate) {
         // Re-verify safety immediately before reloading, even on user-initiated update
@@ -380,6 +387,7 @@ class PwaLifecycleController {
       if (this.promptedUpdateKey === key) return;
       this.promptedUpdateKey = key;
       toast("Super Productivity was updated", {
+        id: UPDATE_TOAST_ID,
         duration: 15000,
         action: {
           label: "Reload",
@@ -389,6 +397,7 @@ class PwaLifecycleController {
                 toast("Waiting for changes to finish saving before reloading.");
                 return;
               }
+              toast.loading("Refreshing Super Productivity…", { id: UPDATE_TOAST_ID });
               this.performSafeReload();
             });
           },
@@ -404,6 +413,7 @@ class PwaLifecycleController {
     this.promptedUpdateKey = updateKey;
 
     toast("A new version of Super Productivity is ready", {
+      id: UPDATE_TOAST_ID,
       duration: 15000,
       action: {
         label: "Update",
@@ -412,6 +422,27 @@ class PwaLifecycleController {
         },
       },
     });
+  }
+
+  private async forceCleanUpdateReload(reg: ServiceWorkerRegistration | null | undefined): Promise<void> {
+    if (this.reloading) return;
+    try {
+      if ("caches" in window) {
+        await caches.delete("pages").catch(() => undefined);
+      }
+      if (reg?.waiting) {
+        reg.waiting.postMessage({ type: "SKIP_WAITING" });
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      // If a legacy pre-clientsClaim service worker is still wedged, unregister it so the
+      // reload fetches the fresh app shell and cleanly registers the updated worker.
+      if (reg?.waiting && reg.waiting.state !== "activated") {
+        await reg.unregister().catch(() => undefined);
+      }
+    } catch {
+      // Non-fatal; proceed directly to safe reload
+    }
+    this.performSafeReload();
   }
 
   private async activateWaitingUpdate(waiting: ServiceWorker, automatic = false): Promise<void> {
@@ -426,6 +457,10 @@ class PwaLifecycleController {
       return;
     }
 
+    if (!automatic) {
+      toast.loading("Updating Super Productivity…", { id: UPDATE_TOAST_ID, duration: 10000 });
+    }
+
     // If another tab already activated the update while this toast was open, reload cleanly now.
     if (this.controllerActivatedPendingReload) {
       this.performSafeReload();
@@ -435,6 +470,7 @@ class PwaLifecycleController {
     try {
       // Re-resolve the live waiting worker in case a newer deploy superseded the closed-over worker.
       const reg = (await this.registrationPromise) ?? (await navigator.serviceWorker.getRegistration("/"));
+      const previousActive = reg?.active ?? null;
       let target: ServiceWorker | null = reg?.waiting ?? waiting;
 
       if (target.state === "activated") {
@@ -448,11 +484,6 @@ class PwaLifecycleController {
         }
         target = reg?.waiting ?? null;
         if (!target) {
-          if (reg?.active) {
-            this.performSafeReload();
-            return;
-          }
-          toast("No pending update found. Reloading to check for the latest version…");
           this.performSafeReload();
           return;
         }
@@ -460,71 +491,78 @@ class PwaLifecycleController {
 
       this.waitingWorker = target;
       this.userRequestedUpdate = true;
-      if (this.activationTimer) clearTimeout(this.activationTimer);
+      this.clearActivationTimers();
+
+      const finishReload = () => {
+        if (this.reloading) return;
+        this.clearActivationTimers();
+        target?.removeEventListener("statechange", onTargetState);
+        void this.isSafeToReloadNow(false).then((stillSafe) => {
+          if (stillSafe && !(this.automaticActivation && this.firstInteraction)) {
+            this.performSafeReload();
+          } else {
+            this.userRequestedUpdate = false;
+            this.controllerActivatedPendingReload = true;
+            this.scheduleSafePromptCheck();
+          }
+        });
+      };
 
       const onTargetState = () => {
         if (this.reloading) return;
         if (target?.state === "activated") {
-          target.removeEventListener("statechange", onTargetState);
-          if (this.activationTimer) {
-            clearTimeout(this.activationTimer);
-            this.activationTimer = null;
-          }
-          void this.isSafeToReloadNow(false).then((stillSafe) => {
-            if (stillSafe && !(this.automaticActivation && this.firstInteraction)) {
-              this.performSafeReload();
-            } else {
-              this.userRequestedUpdate = false;
-              this.controllerActivatedPendingReload = true;
-              this.scheduleSafePromptCheck();
-            }
-          });
+          finishReload();
         } else if (target?.state === "redundant") {
+          this.clearActivationTimers();
           target.removeEventListener("statechange", onTargetState);
-          if (this.activationTimer) {
-            clearTimeout(this.activationTimer);
-            this.activationTimer = null;
-          }
           this.userRequestedUpdate = false;
           this.promptedUpdateKey = null;
           if (reg?.waiting) {
             void this.activateWaitingUpdate(reg.waiting, automatic);
-          } else if (reg?.active) {
+          } else {
             this.performSafeReload();
           }
         }
       };
       target.addEventListener("statechange", onTargetState);
 
+      // Lightweight state poll in case a browser transitions the worker without firing controllerchange
+      this.activationPollTimer = setInterval(() => {
+        if (this.reloading) {
+          this.clearActivationTimers();
+          return;
+        }
+        if (
+          target?.state === "activated" ||
+          (reg && !reg.waiting && reg.active && reg.active !== previousActive)
+        ) {
+          finishReload();
+        }
+      }, 200);
+
+      // Never hang for 8s or fail with a dead-end error toast: if activation is blocked by a
+      // legacy SW without clientsClaim, smoothly clear stale page cache and reload cleanly.
       this.activationTimer = setTimeout(() => {
-        this.activationTimer = null;
+        this.clearActivationTimers();
         target?.removeEventListener("statechange", onTargetState);
-        if (!this.reloading) {
+        if (this.reloading) return;
+        if (automatic) {
           this.userRequestedUpdate = false;
           this.promptedUpdateKey = null;
-          toast("Could not finish updating right now. Your notes are safe.", {
-            action: {
-              label: "Reload",
-              onClick: () => this.performSafeReload(),
-            },
-          });
+          this.scheduleSafePromptCheck();
+          return;
         }
-      }, ACTIVATION_TIMEOUT_MS);
+        void this.forceCleanUpdateReload(reg);
+      }, ACTIVATION_FALLBACK_MS);
 
       target.postMessage({ type: "SKIP_WAITING" });
     } catch {
       this.userRequestedUpdate = false;
       this.promptedUpdateKey = null;
-      if (this.activationTimer) {
-        clearTimeout(this.activationTimer);
-        this.activationTimer = null;
+      this.clearActivationTimers();
+      if (!automatic) {
+        this.performSafeReload();
       }
-      toast("Could not start the update right now. Your notes are safe.", {
-        action: {
-          label: "Reload",
-          onClick: () => this.performSafeReload(),
-        },
-      });
     }
   }
 }

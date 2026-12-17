@@ -73,7 +73,21 @@ export default defineConfig({
       },
       workbox: {
         importScripts: ["push-sw.js"],
-        globPatterns: ["**/*.{js,css,html,svg,png,ico,wasm}"],
+        clientsClaim: true,
+        globPatterns: [
+          "index.html",
+          "repair.html",
+          "push-sw.js",
+          "manifest.webmanifest",
+          "*.{svg,png,ico}",
+          "wasm/*.wasm",
+          "assets/index-*.{js,css}",
+          "assets/batcat-live-svg-*.js",
+          "assets/calendar-*.{js,css}",
+          "assets/dashboard-*.{js,css}",
+          "assets/focus-sheet-*.js",
+          "assets/deepwork-card-*.{js,css}",
+        ],
         maximumFileSizeToCacheInBytes: 3 * 1024 * 1024, // 3 MiB
         cleanupOutdatedCaches: true,
         navigateFallback: "index.html",
@@ -92,6 +106,24 @@ export default defineConfig({
               request.headers.has("authorization") ||
               request.headers.has("apikey"),
             handler: "NetworkOnly",
+          },
+          {
+            // Cache hashed lazy-loaded JS/CSS chunks on demand so offline mode stays fast without bloating SW install.
+            urlPattern: ({ url, request }) =>
+              url.origin === self.location.origin &&
+              url.pathname.startsWith("/assets/") &&
+              (request.destination === "script" || request.destination === "style"),
+            handler: "CacheFirst",
+            options: {
+              cacheName: "app-assets",
+              expiration: {
+                maxEntries: 80,
+                maxAgeSeconds: 60 * 60 * 24 * 30,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
           },
           {
             urlPattern: ({ request }) => request.mode === "navigate",

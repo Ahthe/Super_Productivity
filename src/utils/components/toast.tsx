@@ -8,13 +8,25 @@ export const ToastContainer = () => {
       position="top-right"
       closeButton
       toastOptions={{
+        classNames: {
+          toast:
+            "!rounded-xl !border !border-[var(--sp-border)] !bg-[var(--sp-elevated)] !text-[var(--sp-text)] !shadow-[var(--sp-shadow-dialog)] !px-4 !py-3 !gap-3 !font-sans",
+          title: "!text-[13.5px] !font-medium !tracking-[-0.01em] !text-[var(--sp-text)]",
+          description: "!text-[12.5px] !text-[var(--sp-text-secondary)]",
+          actionButton:
+            "!rounded-lg !bg-[var(--sp-primary-button)] !text-[var(--sp-primary-button-text)] !text-[12.5px] !font-medium !px-3 !h-8 hover:!opacity-90 !transition-opacity",
+          cancelButton:
+            "!rounded-lg !border !border-[var(--sp-border)] !bg-transparent !text-[var(--sp-text-secondary)] !text-[12.5px] !font-medium !px-3 !h-8 hover:!bg-[var(--sp-hover)]",
+          closeButton:
+            "!border-[var(--sp-border)] !bg-[var(--sp-elevated)] !text-[var(--sp-text-secondary)] hover:!bg-[var(--sp-hover)] hover:!text-[var(--sp-text)]",
+        },
         style: {
-          background: "var(--sp-menu)",
+          background: "var(--sp-elevated)",
           color: "var(--sp-text)",
           border: "1px solid var(--sp-border)",
-          boxShadow: "var(--sp-shadow-menu)",
-          borderRadius: "var(--sp-radius-md)",
-          fontFamily: '"Inter", system-ui, sans-serif',
+          boxShadow: "var(--sp-shadow-dialog)",
+          borderRadius: "12px",
+          fontFamily: '"Inter", -apple-system, BlinkMacSystemFont, system-ui, sans-serif',
         },
       }}
     />

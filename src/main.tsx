@@ -3,6 +3,7 @@ import "./globals.css";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { BootScreen } from "./components/ui/boot-screen";
 import { NotFound } from "./page/404-page";
 import { EditorPage } from "./page/editor-page";
 import { LandingPage } from "./page/landing-page";
@@ -16,6 +17,11 @@ if (!root) {
   throw new Error("Root element not found");
 }
 
+const primaryBtnClass =
+  "inline-flex min-h-[38px] cursor-pointer items-center justify-center rounded-[10px] bg-[var(--sp-primary-button)] px-4 text-[13.5px] font-medium text-[var(--sp-primary-button-text)] transition-opacity hover:opacity-90";
+const outlineBtnClass =
+  "inline-flex min-h-[38px] cursor-pointer items-center justify-center rounded-[10px] border border-[var(--sp-border)] bg-transparent px-4 text-[13.5px] font-medium text-[var(--sp-text)] no-underline transition-colors hover:bg-[var(--sp-hover)]";
+
 class WorkspaceBoundary extends React.Component<React.PropsWithChildren, { failed: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() {
@@ -24,11 +30,20 @@ class WorkspaceBoundary extends React.Component<React.PropsWithChildren, { faile
   render() {
     if (!this.state.failed) return this.props.children;
     return (
-      <main className="mx-auto max-w-lg p-8">
-        <h1>Unable to display your pages</h1>
-        <p>Retry without clearing this device’s saved notes.</p>
-        <a className="mt-4 inline-block underline" href="/repair.html">Check for an update</a>
-      </main>
+      <BootScreen
+        title="Unable to display your pages"
+        description="Retry safely without clearing this device’s saved notes."
+        actions={
+          <>
+            <button type="button" className={primaryBtnClass} onClick={() => location.reload()}>
+              Retry
+            </button>
+            <a className={outlineBtnClass} href="/repair.html">
+              Check for an update
+            </a>
+          </>
+        }
+      />
     );
   }
 }
@@ -56,48 +71,58 @@ async function start() {
       }
     }
     app.render(
-      <main className="mx-auto max-w-lg p-8">
-        <h1>{connected ? "Google Calendar connected" : "Calendar connection did not finish"}</h1>
-        {!connected && <p>Return to Account &amp; sync to try again.</p>}
-        <a className="mt-4 inline-block underline" href="/">Return to your pages</a>
-      </main>,
+      <BootScreen
+        title={connected ? "Google Calendar connected" : "Calendar connection did not finish"}
+        description={connected ? "Your schedule is ready to sync." : "Return to Account & sync to try again."}
+        actions={
+          <a className={primaryBtnClass + " no-underline"} href="/">
+            Return to your pages
+          </a>
+        }
+      />,
     );
     return;
   }
   return loadWorkspace()
-  .then(ensureSingletonHooks)
-  .then(() =>
-    app.render(
-      <React.StrictMode>
-        <WorkspaceBoundary>
-          <BrowserRouter>
-          <Routes>
-            <Route path="/" element={<EditorPage />} />
-            <Route path="landing" element={<LandingPage />} />
-            <Route path="*" element={<NotFound />} />
-          </Routes>
-          <ToastContainer />
-          </BrowserRouter>
-        </WorkspaceBoundary>
-      </React.StrictMode>,
-    ),
-  )
-  .catch(() =>
-    app.render(
-      <main className="mx-auto max-w-lg p-8">
-        <h1>Unable to open local pages</h1>
-        <p>Your existing papers have been left in place. Check browser storage and try again.</p>
-        {scope !== guest && (
-          <button type="button" onClick={() => switchWorkspace(guest)}>
-            Return to original workspace
-          </button>
-        )}
-        <button type="button" className="mt-4 underline" onClick={() => location.reload()}>
-          Retry
-        </button>
-        <a className="ml-4 underline" href="/repair.html">Check for an update</a>
-      </main>,
-    ),
-  );
+    .then(ensureSingletonHooks)
+    .then(() =>
+      app.render(
+        <React.StrictMode>
+          <WorkspaceBoundary>
+            <BrowserRouter>
+              <Routes>
+                <Route path="/" element={<EditorPage />} />
+                <Route path="landing" element={<LandingPage />} />
+                <Route path="*" element={<NotFound />} />
+              </Routes>
+              <ToastContainer />
+            </BrowserRouter>
+          </WorkspaceBoundary>
+        </React.StrictMode>,
+      ),
+    )
+    .catch(() =>
+      app.render(
+        <BootScreen
+          title="Unable to open local pages"
+          description="Your existing papers are safe on this device. Check browser storage and try again."
+          actions={
+            <>
+              <button type="button" className={primaryBtnClass} onClick={() => location.reload()}>
+                Retry
+              </button>
+              {scope !== guest && (
+                <button type="button" className={outlineBtnClass} onClick={() => switchWorkspace(guest)}>
+                  Return to original workspace
+                </button>
+              )}
+              <a className={outlineBtnClass} href="/repair.html">
+                Check for an update
+              </a>
+            </>
+          }
+        />,
+      ),
+    );
 }
 void start();
