@@ -313,3 +313,53 @@ test("one missing startup bundle retries once without a trip to repair", async (
     await server.stop();
   }
 });
+
+test("missing startup bundle with query params auto-recovers smoothly without manual repair clicks", async ({ browser }) => {
+  const server = createSwitchableProdServer(DIST_DIR);
+  const url = await server.start();
+  const page = await browser.newPage({ viewport: { width: 432, height: 780 }, isMobile: true });
+  try {
+    let attempts = 0;
+    await page.route("**/assets/index-*.js", (route) => (++attempts === 1 ? route.abort() : route.continue()));
+    await page.goto(`${url}/?from=notification`);
+    await expect(page.locator(".cm-content").first()).toBeVisible({ timeout: 15000 });
+    expect(attempts).toBe(2);
+  } finally {
+    await page.close();
+    await server.stop();
+  }
+});
+
+test("Shadcn loading and repair UI renders Batcat card cleanly and updates smoothly", async ({ browser }) => {
+  const v1Dir = createDisposableBuildRevision("ui-v1");
+  const v2Dir = createDisposableBuildRevision("ui-v2");
+  const server = createSwitchableProdServer(v1Dir);
+  const url = await server.start();
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    serviceWorkers: "allow",
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(url, { waitUntil: "networkidle" });
+    await page.locator(".cm-content").waitFor();
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.ready;
+    });
+
+    // Verify Shadcn repair page renders Batcat emblem, badge, card, and smoothly updates to v2
+    server.setRoot(v2Dir);
+    await page.goto(`${url}/repair.html`, { waitUntil: "networkidle" });
+    await expect(page.locator(".sp-boot-card")).toBeVisible();
+    await expect(page.locator(".sp-boot-avatar svg.batcat")).toBeVisible();
+    await expect(page.locator(".sp-boot-badge")).toContainText("App Update");
+    await page.getByRole("button", { name: "Check for update" }).click();
+    await page.locator(".cm-content").waitFor({ timeout: 20000 });
+    await expect(page.locator('meta[name="sp-build-rev"]')).toHaveAttribute("content", "ui-v2");
+  } finally {
+    await context.close();
+    await server.stop();
+    fs.rmSync(v1Dir, { recursive: true, force: true });
+    fs.rmSync(v2Dir, { recursive: true, force: true });
+  }
+});

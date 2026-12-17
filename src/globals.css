@@ -89,29 +89,33 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 6px;
   min-height: 36px;
-  padding: 0 12px;
+  padding: 0 14px;
   border-radius: var(--sp-radius-sm);
+  border: 1px solid color-mix(in srgb, var(--sp-border) 72%, transparent);
   background: color-mix(in srgb, var(--sp-menu) 88%, transparent);
   color: var(--sp-text);
   font-size: var(--sp-text-footer, 13px);
   font-weight: 500;
   white-space: nowrap;
   user-select: none;
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
   transition:
     background-color var(--sp-dur-hover) var(--sp-ease-out),
+    border-color var(--sp-dur-hover) var(--sp-ease-out),
     color var(--sp-dur-hover) var(--sp-ease-out),
     transform var(--sp-dur-press) var(--sp-ease-out);
 }
 
 .sp-footer-btn:hover {
   background: var(--sp-elevated);
+  border-color: var(--sp-border);
 }
 
 .sp-footer-btn:active {
-  transform: translateY(0.5px);
+  transform: scale(0.97);
 }
 
 .sp-footer-btn:focus-visible {
@@ -414,4 +418,13 @@
 .system-view select:focus-visible {
   outline: 2px solid var(--sp-focus-ring);
   outline-offset: -2px;
+}
+
+@keyframes sp-progress-slide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
 }

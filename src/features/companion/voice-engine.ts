@@ -1,13 +1,17 @@
 // ============================================================================
-// Mew Real-Time Voice Engine
+// Mew Real-Time Voice Engine (v2 — Telephony Speech-Band DSP + Smart Turn)
 //
 // Combines:
 // 1. Unlocked AudioContext neural TTS playback (Fish Audio MP3 / Gemini WAV)
 //    with smooth barge-in fade-out, 60fps speaking amplitude telemetry, and
 //    high-quality browser voice fallback.
-// 2. Real-time MediaRecorder + Web Audio API adaptive Voice Activity Detection
-//    (VAD) so the user can speak naturally without pressing Stop, plus passive
-//    zero-error live captions when Web Speech API is supported.
+// 2. Real-time MediaRecorder + Web Audio Telephony Bandpass (280–3400 Hz)
+//    adaptive Voice Activity Detection (VAD) with continuous minimum-statistics
+//    noise-floor tracking, peak-relative drop detection, and semantic Smart-Turn
+//    endpointing (inspired by LiveKit Agents & Pipecat Smart Turn):
+//    - Never cuts you off mid-thought during hesitations or incomplete clauses.
+//    - Never hangs for 5–10s after you finish speaking when fans or browser AGC
+//      raise background noise.
 // ============================================================================
 
 import { micErrorMessage, pickRecorderMimeType } from "./flash-dictation";
@@ -50,8 +54,149 @@ export function computeRmsFromTimeDomain(samples: Uint8Array): number {
   return Math.sqrt(sumSq / samples.length);
 }
 
+// Words that strongly indicate the speaker paused mid-thought and is NOT done yet.
+const INCOMPLETE_TRAILING_WORDS = new Set([
+  "um",
+  "uh",
+  "uhh",
+  "erm",
+  "hmm",
+  "like",
+  "well",
+  "so",
+  "and",
+  "or",
+  "but",
+  "because",
+  "for",
+  "to",
+  "at",
+  "from",
+  "in",
+  "on",
+  "with",
+  "about",
+  "that",
+  "which",
+  "if",
+  "when",
+  "where",
+  "the",
+  "a",
+  "an",
+  "my",
+  "your",
+  "our",
+  "is",
+  "are",
+  "was",
+  "were",
+  "can",
+  "could",
+  "would",
+  "should",
+  "will",
+  "just",
+  "actually",
+  "wait",
+  "add",
+  "put",
+  "schedule",
+  "remind",
+  "open",
+  "mark",
+  "check",
+  "create",
+  "remember",
+]);
+
+const COMPLETE_SHORT_UTTERANCES = new Set([
+  "yes",
+  "yeah",
+  "yep",
+  "no",
+  "nope",
+  "thanks",
+  "thank you",
+  "bye",
+  "goodbye",
+  "stop",
+  "cancel",
+  "done",
+  "okay",
+  "ok",
+  "never mind",
+  "nevermind",
+  "that's all",
+  "thats all",
+  "im good",
+  "i'm good",
+]);
+
 /**
- * Pure adaptive VAD state machine (extracted so it is deterministically unit-testable).
+ * Semantic Smart-Turn endpointing heuristic (inspired by Pipecat Smart Turn & LiveKit EOT).
+ * Dynamically adjusts how long VAD waits after speech stops:
+ * - Incomplete / hesitant trailing phrase -> generous 2200ms so Mew never cuts you off mid-thought.
+ * - Clearly complete utterance -> snappy 900ms for fluid conversational responsiveness.
+ * - Standard utterance -> balanced 1400ms (or 1650ms for longer multi-clause thoughts).
+ */
+export function computeSmartSilenceWindowMs(
+  interimText: string,
+  speechDurationMs: number,
+  baseSilenceMs = 1400,
+): number {
+  const trimmed = interimText.trim();
+  if (!trimmed) {
+    return speechDurationMs > 5000 ? Math.max(baseSilenceMs, 1650) : baseSilenceMs;
+  }
+
+  const lower = trimmed.toLowerCase();
+  const cleanWords = lower
+    .replace(/[^a-z0-9'\s-]/g, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+
+  if (!cleanWords.length) return baseSilenceMs;
+
+  if (COMPLETE_SHORT_UTTERANCES.has(cleanWords.join(" "))) {
+    return Math.min(baseSilenceMs, 850);
+  }
+
+  const lastWord = cleanWords[cleanWords.length - 1] ?? "";
+
+  // Trailing hesitation, conjunction, preposition, or dangling command verb -> wait patiently!
+  if (trimmed.endsWith("...") || trimmed.endsWith(",") || INCOMPLETE_TRAILING_WORDS.has(lastWord)) {
+    return Math.max(baseSilenceMs, 2200);
+  }
+
+  // Very short 1-2 word start (e.g. "Hey Mew") -> user is almost certainly about to continue
+  if (cleanWords.length <= 2) {
+    return Math.max(baseSilenceMs, 1950);
+  }
+
+  // Explicit sentence-ending punctuation -> snappy turn handoff
+  if (/[.?!]$/.test(trimmed)) {
+    return Math.min(baseSilenceMs, 900);
+  }
+
+  // Complete question or request (4+ words, not ending in an incomplete word) -> responsive
+  if (cleanWords.length >= 4 && /^(what|how|when|where|who|why|can|could|show|open|tell|give)\b/.test(cleanWords[0])) {
+    return Math.min(baseSilenceMs, 1100);
+  }
+
+  return speechDurationMs > 5500 ? Math.max(baseSilenceMs, 1650) : baseSilenceMs;
+}
+
+/**
+ * Pure adaptive VAD + Smart-Turn state machine (deterministically unit-testable).
+ *
+ * Key upgrades over basic threshold VAD:
+ * 1. Continuous minimum-statistics noise-floor tracking: adapts smoothly even if
+ *    laptop fans or browser AGC raise ambient noise after speech ends (eliminates 5–10s hangs).
+ * 2. Peak-relative voice drop detection: tracks the speaker's actual voice RMS so
+ *    post-speech room noise cannot falsely keep the turn alive.
+ * 3. Hangover + semantic Smart-Turn silence window: avoids mid-sentence cutoffs while
+ *    staying snappy on complete utterances.
  */
 export type VadConfig = {
   calibrationMs?: number;
@@ -76,22 +221,58 @@ export class AdaptiveVad {
   private noiseSamples = 0;
   private noiseSum = 0;
   private noiseFloor = 0.008;
+  private smoothedRms = 0;
+  private speechPeakRms = 0;
   private aboveSince: number | null = null;
   private speechStartedAt: number | null = null;
   private lastVoiceAt: number | null = null;
   private hasSpeech = false;
+  private interimText = "";
+  private interimUpdatedAt = 0;
+  private interimFinal = false;
+
+  // Rolling window of recent RMS samples for minimum-statistics floor estimation
+  private floorWindow: number[] = [];
 
   constructor(config: VadConfig = {}) {
     this.calibrationMs = config.calibrationMs ?? 240;
-    this.onsetHoldMs = config.onsetHoldMs ?? 80;
-    this.minSpeechMs = config.minSpeechMs ?? 320;
-    this.silenceAfterSpeechMs = config.silenceAfterSpeechMs ?? 1300;
+    this.onsetHoldMs = config.onsetHoldMs ?? 90;
+    this.minSpeechMs = config.minSpeechMs ?? 300;
+    this.silenceAfterSpeechMs = config.silenceAfterSpeechMs ?? 1400;
     this.noSpeechTimeoutMs = config.noSpeechTimeoutMs ?? 10000;
     this.maxDurationMs = config.maxDurationMs ?? 30000;
   }
 
   public get speaking(): boolean {
     return this.hasSpeech;
+  }
+
+  public updateInterim(text: string, nowMs = performance.now(), isFinal = false): void {
+    const cleaned = text.trim();
+    if (cleaned && (cleaned !== this.interimText || isFinal !== this.interimFinal)) {
+      this.interimText = cleaned;
+      this.interimUpdatedAt = nowMs;
+      this.interimFinal = isFinal;
+    }
+  }
+
+  private updateNoiseFloor(rms: number, isQuiet: boolean): void {
+    this.floorWindow.push(rms);
+    if (this.floorWindow.length > 45) this.floorWindow.shift();
+
+    if (isQuiet) {
+      // Smoothly track ambient noise (adapts up slowly if fan/AGC rises, down quickly if room quiets)
+      const alpha = rms < this.noiseFloor ? 0.18 : 0.06;
+      this.noiseFloor = Math.min(0.06, Math.max(0.003, this.noiseFloor * (1 - alpha) + rms * alpha));
+    } else if (this.floorWindow.length >= 20) {
+      // Minimum-statistics safeguard during long turns: use 20th-percentile of recent window
+      // so a steady rising fan/AGC floor can never lock the VAD open for 5-10 seconds.
+      const sorted = [...this.floorWindow].sort((a, b) => a - b);
+      const p20 = sorted[Math.floor(sorted.length * 0.2)] ?? this.noiseFloor;
+      if (p20 > this.noiseFloor * 1.15) {
+        this.noiseFloor = Math.min(0.06, this.noiseFloor * 0.94 + p20 * 0.06);
+      }
+    }
   }
 
   public step(rms: number, nowMs: number): VadAction {
@@ -102,42 +283,85 @@ export class AdaptiveVad {
       return this.hasSpeech ? "commit" : "no_speech";
     }
 
+    // Asymmetric EMA: suppresses single-frame upward clicks while dropping cleanly on speech end
+    if (this.smoothedRms === 0) {
+      this.smoothedRms = rms;
+    } else if (rms < this.smoothedRms) {
+      this.smoothedRms = this.smoothedRms * 0.12 + rms * 0.88;
+    } else {
+      this.smoothedRms = this.smoothedRms * 0.35 + rms * 0.65;
+    }
+    const level = this.smoothedRms;
+
     if (elapsed < this.calibrationMs) {
       this.noiseSamples++;
-      this.noiseSum += rms;
-      this.noiseFloor = Math.min(0.032, Math.max(0.004, this.noiseSum / this.noiseSamples));
+      this.noiseSum += level;
+      this.noiseFloor = Math.min(0.045, Math.max(0.003, this.noiseSum / this.noiseSamples));
+      this.floorWindow.push(level);
       return "continue";
     }
 
-    const onsetThreshold = Math.max(0.018, this.noiseFloor * 2.5);
-    const sustainThreshold = Math.max(0.013, this.noiseFloor * 1.85);
+    const onsetThreshold = Math.max(0.017, this.noiseFloor * 2.5);
+    // Peak-relative sustain floor ensures post-speech fan/AGC hiss falls cleanly below speech
+    const peakRelativeFloor = this.speechPeakRms > 0.04 ? this.speechPeakRms * 0.18 : 0;
+    const sustainThreshold = Math.max(0.013, this.noiseFloor * 1.9, peakRelativeFloor);
 
     if (!this.hasSpeech) {
-      if (rms >= onsetThreshold) {
+      if (level >= onsetThreshold) {
         if (this.aboveSince === null) this.aboveSince = nowMs;
         if (nowMs - this.aboveSince >= this.onsetHoldMs) {
           this.hasSpeech = true;
           this.speechStartedAt = this.aboveSince;
           this.lastVoiceAt = nowMs;
+          this.speechPeakRms = level;
         }
       } else {
         this.aboveSince = null;
-        // Slowly adapt noise floor downward/upward during quiet pre-speech
-        this.noiseFloor = Math.min(0.032, Math.max(0.004, this.noiseFloor * 0.96 + rms * 0.04));
+        this.updateNoiseFloor(level, true);
         if (elapsed >= this.noSpeechTimeoutMs) return "no_speech";
       }
       return "continue";
     }
 
-    if (rms >= sustainThreshold) {
+    // Active speech tracking
+    if (level >= sustainThreshold) {
       this.lastVoiceAt = nowMs;
+      // Track speaker's peak volume with gentle decay so quieter trailing phrases still count
+      this.speechPeakRms = Math.max(level, this.speechPeakRms * 0.992);
+      this.updateNoiseFloor(level, false);
       return "continue";
     }
 
+    // Below sustain threshold: adapt noise floor and evaluate semantic Smart-Turn silence window
+    this.updateNoiseFloor(level, true);
+
     const speechDuration = (this.lastVoiceAt ?? nowMs) - (this.speechStartedAt ?? nowMs);
     const quietDuration = nowMs - (this.lastVoiceAt ?? nowMs);
-    if (speechDuration >= this.minSpeechMs && quietDuration >= this.silenceAfterSpeechMs) {
+
+    // If live captions literally just updated within the last 350ms, give the speaker a beat
+    if (this.interimUpdatedAt > 0 && nowMs - this.interimUpdatedAt < 350) {
+      return "continue";
+    }
+
+    let dynamicSilenceMs = computeSmartSilenceWindowMs(this.interimText, speechDuration, this.silenceAfterSpeechMs);
+    // When browser SpeechRecognition marks the utterance final and it's not an incomplete clause,
+    // hand off briskly (~950ms) instead of lingering silently.
+    if (this.interimFinal && dynamicSilenceMs <= this.silenceAfterSpeechMs) {
+      dynamicSilenceMs = Math.min(dynamicSilenceMs, 950);
+    }
+
+    if (speechDuration >= this.minSpeechMs && quietDuration >= dynamicSilenceMs) {
       return "commit";
+    }
+
+    // Safety guard: if someone made a tiny non-speech click/thump (< minSpeechMs) and then went
+    // completely silent for 4s, reset back to waiting instead of hanging forever.
+    if (speechDuration < this.minSpeechMs && quietDuration >= 3500) {
+      this.hasSpeech = false;
+      this.aboveSince = null;
+      this.speechStartedAt = null;
+      this.lastVoiceAt = null;
+      this.speechPeakRms = 0;
     }
 
     return "continue";
@@ -207,8 +431,16 @@ export class MewVoicePlayer {
   private currentAudioEl: HTMLAudioElement | null = null;
   private currentObjectUrl: string | null = null;
   private rafId = 0;
+  private playbackTimer: ReturnType<typeof setTimeout> | null = null;
   private generation = 0;
   private resolveActive: ((outcome: PlaybackOutcome) => void) | null = null;
+
+  private clearPlaybackTimer(): void {
+    if (this.playbackTimer !== null) {
+      clearTimeout(this.playbackTimer);
+      this.playbackTimer = null;
+    }
+  }
 
   /**
    * Call synchronously inside a user click/tap handler to unlock Web Audio on iOS Safari & Chrome.
@@ -223,7 +455,6 @@ export class MewVoicePlayer {
       if (this.ctx.state === "suspended") {
         void this.ctx.resume();
       }
-      // Play 1-sample silent buffer to satisfy strict iOS Safari audio gesture unlock
       const silent = this.ctx.createBuffer(1, 1, 22050);
       const src = this.ctx.createBufferSource();
       src.buffer = silent;
@@ -236,6 +467,7 @@ export class MewVoicePlayer {
 
   public stop(): void {
     this.generation++;
+    this.clearPlaybackTimer();
     if (this.rafId) {
       cancelAnimationFrame(this.rafId);
       this.rafId = 0;
@@ -319,7 +551,14 @@ export class MewVoicePlayer {
           this.ctx = new Ctor();
         }
         if (this.ctx.state === "suspended") {
-          await this.ctx.resume();
+          const resumed = await Promise.race([
+            this.ctx
+              .resume()
+              .then(() => true)
+              .catch(() => false),
+            new Promise<boolean>((r) => setTimeout(() => r(false), 900)),
+          ]);
+          if (!resumed) throw new Error("AudioContext resume timed out");
         }
         if (token !== this.generation) return "interrupted";
 
@@ -359,7 +598,8 @@ export class MewVoicePlayer {
           };
           this.rafId = requestAnimationFrame(pump);
 
-          source.onended = () => {
+          const done = () => {
+            this.clearPlaybackTimer();
             if (this.rafId) {
               cancelAnimationFrame(this.rafId);
               this.rafId = 0;
@@ -374,6 +614,18 @@ export class MewVoicePlayer {
               resolve(token === this.generation ? "completed" : "interrupted");
             }
           };
+
+          source.onended = done;
+          // Watchdog guarantees speaking never hangs if OS audio focus interrupts onended
+          const expectedMs = Math.min(45_000, Math.max(2_500, Math.ceil(decoded.duration * 1000) + 2_500));
+          this.playbackTimer = setTimeout(() => {
+            try {
+              source.stop();
+            } catch {
+              // Already stopped
+            }
+            done();
+          }, expectedMs);
 
           source.start(0);
         });
@@ -403,6 +655,7 @@ export class MewVoicePlayer {
         this.rafId = requestAnimationFrame(pump);
 
         const cleanup = (outcome: PlaybackOutcome) => {
+          this.clearPlaybackTimer();
           if (this.rafId) {
             cancelAnimationFrame(this.rafId);
             this.rafId = 0;
@@ -419,8 +672,26 @@ export class MewVoicePlayer {
           }
         };
 
+        const armAudioWatchdog = (ms: number) => {
+          this.clearPlaybackTimer();
+          this.playbackTimer = setTimeout(() => {
+            try {
+              audio.pause();
+            } catch {
+              // Ignore
+            }
+            cleanup(token === this.generation ? "completed" : "interrupted");
+          }, ms);
+        };
+
+        audio.onloadedmetadata = () => {
+          if (Number.isFinite(audio.duration) && audio.duration > 0) {
+            armAudioWatchdog(Math.min(45_000, Math.ceil(audio.duration * 1000) + 2_500));
+          }
+        };
         audio.onended = () => cleanup(token === this.generation ? "completed" : "interrupted");
         audio.onerror = () => cleanup("error");
+        armAudioWatchdog(30_000);
         void audio.play().catch(() => cleanup("error"));
       } catch {
         opts.onLevel?.(0);
@@ -458,6 +729,7 @@ export class MewVoicePlayer {
         this.rafId = requestAnimationFrame(pump);
 
         const finish = (outcome: PlaybackOutcome) => {
+          this.clearPlaybackTimer();
           if (this.rafId) {
             cancelAnimationFrame(this.rafId);
             this.rafId = 0;
@@ -471,6 +743,16 @@ export class MewVoicePlayer {
 
         utterance.onend = () => finish(token === this.generation ? "completed" : "interrupted");
         utterance.onerror = () => finish(token === this.generation ? "error" : "interrupted");
+        // Watchdog protects against Chrome/Safari silently dropping speechSynthesis onend
+        const speechBudgetMs = Math.min(35_000, Math.max(8_000, text.length * 115 + 4_000));
+        this.playbackTimer = setTimeout(() => {
+          try {
+            window.speechSynthesis.cancel();
+          } catch {
+            // Ignore
+          }
+          finish(token === this.generation ? "completed" : "interrupted");
+        }, speechBudgetMs);
         window.speechSynthesis.speak(utterance);
       } catch {
         opts.onLevel?.(0);
@@ -506,8 +788,8 @@ export type SmartVoiceTurnHandle = {
 };
 
 /**
- * Starts a full-featured voice capture turn using `MediaRecorder` + Web Audio adaptive VAD,
- * plus optional passive live interim captions when browser SpeechRecognition is available.
+ * Starts a full-featured voice capture turn using `MediaRecorder` + Telephony Speech-Band
+ * (280–3400 Hz) adaptive VAD + Semantic Smart-Turn endpointing, plus passive live captions.
  */
 export function startSmartVoiceTurn(callbacks: SmartVoiceTurnCallbacks): SmartVoiceTurnHandle {
   let aborted = false;
@@ -518,8 +800,11 @@ export function startSmartVoiceTurn(callbacks: SmartVoiceTurnCallbacks): SmartVo
   let monitorCtx: AudioContext | null = null;
   let rafId = 0;
   let maxTimer: ReturnType<typeof setTimeout> | undefined;
+  let stopWatchdog: ReturnType<typeof setTimeout> | undefined;
   let captionSession: BrowserRecognition | null = null;
   let latestInterim = "";
+  let activeVad: AdaptiveVad | null = null;
+  let settledStop = false;
 
   const stopCaptions = () => {
     const cap = captionSession;
@@ -538,6 +823,7 @@ export function startSmartVoiceTurn(callbacks: SmartVoiceTurnCallbacks): SmartVo
 
   const cleanupMedia = () => {
     clearTimeout(maxTimer);
+    clearTimeout(stopWatchdog);
     if (rafId) {
       cancelAnimationFrame(rafId);
       rafId = 0;
@@ -566,6 +852,12 @@ export function startSmartVoiceTurn(callbacks: SmartVoiceTurnCallbacks): SmartVo
     callbacks.onLevel(0);
     if (recorder && recorder.state === "recording") {
       try {
+        stopWatchdog = setTimeout(() => {
+          if (settledStop || aborted) return;
+          settledStop = true;
+          cleanupMedia();
+          callbacks.onNoSpeech();
+        }, 2000);
         recorder.stop();
       } catch {
         cleanupMedia();
@@ -604,11 +896,15 @@ export function startSmartVoiceTurn(callbacks: SmartVoiceTurnCallbacks): SmartVo
       rec.lang = navigator.language || "en-US";
       rec.onresult = ({ results }) => {
         if (aborted || finishing) return;
-        const text = Array.from(results, (r) => r[0].transcript)
+        const arr = Array.from(results);
+        const text = arr
+          .map((r) => r[0].transcript)
           .join(" ")
           .trim();
+        const allFinal = arr.length > 0 && arr.every((r) => r.isFinal);
         if (text) {
           latestInterim = text;
+          activeVad?.updateInterim(text, performance.now(), allFinal);
           callbacks.onInterim?.(text);
         }
       };
@@ -668,6 +964,8 @@ export function startSmartVoiceTurn(callbacks: SmartVoiceTurnCallbacks): SmartVo
           callbacks.onError("Recording failed. Check your microphone.");
         };
         rec.onstop = () => {
+          if (settledStop) return;
+          settledStop = true;
           const capturedType = rec.mimeType || mimeType || "";
           const capturedInterim = latestInterim;
           const wasNoSpeech = commitAsNoSpeech;
@@ -687,37 +985,54 @@ export function startSmartVoiceTurn(callbacks: SmartVoiceTurnCallbacks): SmartVo
 
         rec.start(250);
         callbacks.onStarted();
-        startPassiveCaptions();
 
         maxTimer = setTimeout(() => {
           finishNow();
         }, 30000);
 
-        // Live audio level meter + optional Adaptive VAD
+        // Speech-band (280–3400 Hz) DSP chain -> Analyser -> AdaptiveVad + Smart Turn
         const Ctor = getAudioContextCtor();
         if (Ctor) {
           try {
             const ctx = new Ctor();
             monitorCtx = ctx;
+            if (ctx.state === "suspended") {
+              void ctx.resume().catch(() => {});
+            }
             const source = ctx.createMediaStreamSource(micStream);
+            const highpass = ctx.createBiquadFilter();
+            highpass.type = "highpass";
+            highpass.frequency.value = 280;
+            highpass.Q.value = 0.7;
+
+            const lowpass = ctx.createBiquadFilter();
+            lowpass.type = "lowpass";
+            lowpass.frequency.value = 3400;
+            lowpass.Q.value = 0.7;
+
             const analyser = ctx.createAnalyser();
             analyser.fftSize = 1024;
-            analyser.smoothingTimeConstant = 0.65;
-            source.connect(analyser);
+            analyser.smoothingTimeConstant = 0.55;
+
+            source.connect(highpass);
+            highpass.connect(lowpass);
+            lowpass.connect(analyser);
 
             const samples = new Uint8Array(analyser.fftSize);
             const vad = new AdaptiveVad({
               noSpeechTimeoutMs: callbacks.noSpeechTimeoutMs ?? 12000,
-              silenceAfterSpeechMs: callbacks.silenceAfterSpeechMs ?? 1300,
+              silenceAfterSpeechMs: callbacks.silenceAfterSpeechMs ?? 1400,
               maxDurationMs: 29500,
             });
+            activeVad = vad;
+            startPassiveCaptions();
             const autoVad = callbacks.autoVad !== false;
 
             const tick = (now: number) => {
               if (aborted || finishing) return;
               analyser.getByteTimeDomainData(samples);
               const rms = computeRmsFromTimeDomain(samples);
-              callbacks.onLevel(Math.min(1, rms * 5.5));
+              callbacks.onLevel(Math.min(1, rms * 5.8));
 
               if (autoVad) {
                 const action = vad.step(rms, now);
@@ -735,8 +1050,10 @@ export function startSmartVoiceTurn(callbacks: SmartVoiceTurnCallbacks): SmartVo
             };
             rafId = requestAnimationFrame(tick);
           } catch {
-            // Audio metering unavailable; manual tap-to-finish & 30s ceiling still work cleanly.
+            startPassiveCaptions();
           }
+        } else {
+          startPassiveCaptions();
         }
       } catch {
         cleanupMedia();

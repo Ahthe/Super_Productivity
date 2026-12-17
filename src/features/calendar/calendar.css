@@ -34,7 +34,7 @@
   margin: auto;
   height: 100%;
   max-width: 1420px;
-  padding: env(safe-area-inset-top, 0px) clamp(12px, 3vw, 48px) 0;
+  padding: env(safe-area-inset-top, 0px) clamp(16px, 3vw, 48px) 0;
 }
 .cal-shell > header,
 .cal-footer,
@@ -60,12 +60,18 @@
 .cal-footer select,
 .cal-head button {
   min-height: 40px;
-  padding: 0 11px;
-  border-radius: 9px;
+  padding: 0 13px;
+  border-radius: 10px;
   color: var(--muted);
   font-size: 13px;
   font-weight: 500;
   justify-content: center;
+  transition: background-color 140ms ease, color 140ms ease, transform 100ms ease;
+}
+.cal-shell > header button:active,
+.cal-footer button:active,
+.cal-head button:active {
+  transform: scale(0.97);
 }
 .cal-shell > header button:hover,
 .cal-footer button:hover,
@@ -80,15 +86,15 @@
 }
 .cal-switch {
   background: var(--soft);
-  padding: 3px;
-  border-radius: 10px;
+  padding: 4px;
+  border-radius: 12px;
   margin-inline: 10px;
-  gap: 1px;
+  gap: 4px;
 }
 .cal-switch button[aria-pressed="true"] {
   background: var(--base);
   color: var(--ink);
-  box-shadow: 0 1px 4px #0001;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.1);
 }
 .cal-shell > header .cal-new {
   background: var(--ink);

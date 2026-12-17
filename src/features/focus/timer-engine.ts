@@ -1,14 +1,15 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { haptic } from "../../utils/haptics";
 import { dateKey } from "../pages/navigation";
 import { scoped } from "../sync/scope";
 import {
   DEFAULT_FOCUS_PREFS,
-  FOCUS_STORAGE_KEYS,
-  isValidDurationMinutes,
   type DeepWorkAppliedState,
+  FOCUS_STORAGE_KEYS,
   type FocusPrefs,
   type FocusSession,
   type FocusSessionContext,
+  isValidDurationMinutes,
 } from "./types";
 
 type ClockFn = () => number;
@@ -137,7 +138,8 @@ function isValidPrefs(raw: unknown): raw is FocusPrefs {
 
 function playSubtleCompletionChime(): void {
   if (typeof window === "undefined") return;
-  const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  const Ctx =
+    window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!Ctx) return;
   try {
     const ctx = new Ctx();
@@ -203,7 +205,11 @@ export class FocusTimerController {
     deferInitialCheck?: boolean;
   }) {
     this.clock = options?.clock ?? (() => Date.now());
-    this.tabId = options?.tabId ?? (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `tab-${Math.random().toString(36).slice(2)}`);
+    this.tabId =
+      options?.tabId ??
+      (typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? crypto.randomUUID()
+        : `tab-${Math.random().toString(36).slice(2)}`);
     this.storageKey = scoped(FOCUS_STORAGE_KEYS.SESSION, options?.scopeId);
     this.prefsKey = scoped(FOCUS_STORAGE_KEYS.PREFS, options?.scopeId);
     this.claimKey = scoped(FOCUS_STORAGE_KEYS.CLAIM, options?.scopeId);
@@ -457,11 +463,7 @@ export class FocusTimerController {
    * If a running or paused session already exists, returns it unchanged so
    * reopening the focus UI never silently resets or reassigns an active session.
    */
-  start(
-    minutes: number,
-    context?: FocusSessionContext,
-    deepWork?: DeepWorkAppliedState,
-  ): FocusSession | null {
+  start(minutes: number, context?: FocusSessionContext, deepWork?: DeepWorkAppliedState): FocusSession | null {
     if (!isValidDurationMinutes(minutes)) return null;
     this.syncFromStorage();
     const current = this.snapshot.session;
@@ -555,6 +557,7 @@ export class FocusTimerController {
       hooks.onSessionEnded?.(completed, "completed");
     }
     if (typeof window !== "undefined") {
+      haptic("success");
       window.dispatchEvent(new CustomEvent("sp-focus-completed", { detail: { session: completed } }));
     }
     return completed;
@@ -584,10 +587,7 @@ export class FocusTimerController {
   /**
    * Patches metadata on the current session (e.g., logging state in 8C or Deep Work override flags in 8D).
    */
-  updateSession(
-    sessionId: string,
-    updater: (session: FocusSession) => FocusSession,
-  ): FocusSession | null {
+  updateSession(sessionId: string, updater: (session: FocusSession) => FocusSession): FocusSession | null {
     const current = this.snapshot.session;
     if (!current || current.id !== sessionId) return null;
     const updated = updater(current);

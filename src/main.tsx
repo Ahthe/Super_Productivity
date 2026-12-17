@@ -1,26 +1,23 @@
 import "./utils/theme-initializer";
 import "./globals.css";
+import { ArrowLeft, RefreshCw, RotateCcw } from "lucide-react";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { BootScreen } from "./components/ui/boot-screen";
+import { Button } from "./components/ui/button";
+import { ensureSingletonHooks } from "./features/focus/deepwork";
+import { guest, scope, switchWorkspace } from "./features/sync/scope";
 import { NotFound } from "./page/404-page";
 import { EditorPage } from "./page/editor-page";
 import { LandingPage } from "./page/landing-page";
-import { ToastContainer } from "./utils/components/toast";
-import { scope, guest, switchWorkspace } from "./features/sync/scope";
-import { ensureSingletonHooks } from "./features/focus/deepwork";
 import { loadWorkspace } from "./utils/atoms/multi-document";
+import { ToastContainer } from "./utils/components/toast";
 
 const root = document.getElementById("root");
 if (!root) {
   throw new Error("Root element not found");
 }
-
-const primaryBtnClass =
-  "inline-flex min-h-[38px] cursor-pointer items-center justify-center rounded-[10px] bg-[var(--sp-primary-button)] px-4 text-[13.5px] font-medium text-[var(--sp-primary-button-text)] transition-opacity hover:opacity-90";
-const outlineBtnClass =
-  "inline-flex min-h-[38px] cursor-pointer items-center justify-center rounded-[10px] border border-[var(--sp-border)] bg-transparent px-4 text-[13.5px] font-medium text-[var(--sp-text)] no-underline transition-colors hover:bg-[var(--sp-hover)]";
 
 class WorkspaceBoundary extends React.Component<React.PropsWithChildren, { failed: boolean }> {
   state = { failed: false };
@@ -31,16 +28,21 @@ class WorkspaceBoundary extends React.Component<React.PropsWithChildren, { faile
     if (!this.state.failed) return this.props.children;
     return (
       <BootScreen
+        badge="Recovery"
         title="Unable to display your pages"
         description="Retry safely without clearing this device’s saved notes."
         actions={
           <>
-            <button type="button" className={primaryBtnClass} onClick={() => location.reload()}>
+            <Button type="button" onClick={() => location.reload()}>
+              <RotateCcw className="size-3.5" />
               Retry
-            </button>
-            <a className={outlineBtnClass} href="/repair.html">
-              Check for an update
-            </a>
+            </Button>
+            <Button variant="outline" asChild>
+              <a href="/repair.html" className="no-underline">
+                <RefreshCw className="size-3.5" />
+                Check for an update
+              </a>
+            </Button>
           </>
         }
       />
@@ -72,12 +74,16 @@ async function start() {
     }
     app.render(
       <BootScreen
+        badge="Google Calendar"
         title={connected ? "Google Calendar connected" : "Calendar connection did not finish"}
         description={connected ? "Your schedule is ready to sync." : "Return to Account & sync to try again."}
         actions={
-          <a className={primaryBtnClass + " no-underline"} href="/">
-            Return to your pages
-          </a>
+          <Button asChild>
+            <a href="/" className="no-underline">
+              <ArrowLeft className="size-3.5" />
+              Return to your pages
+            </a>
+          </Button>
         }
       />,
     );
@@ -104,21 +110,26 @@ async function start() {
     .catch(() =>
       app.render(
         <BootScreen
+          badge="Local storage"
           title="Unable to open local pages"
           description="Your existing papers are safe on this device. Check browser storage and try again."
           actions={
             <>
-              <button type="button" className={primaryBtnClass} onClick={() => location.reload()}>
+              <Button type="button" onClick={() => location.reload()}>
+                <RotateCcw className="size-3.5" />
                 Retry
-              </button>
+              </Button>
               {scope !== guest && (
-                <button type="button" className={outlineBtnClass} onClick={() => switchWorkspace(guest)}>
+                <Button type="button" variant="outline" onClick={() => switchWorkspace(guest)}>
                   Return to original workspace
-                </button>
+                </Button>
               )}
-              <a className={outlineBtnClass} href="/repair.html">
-                Check for an update
-              </a>
+              <Button variant="outline" asChild>
+                <a href="/repair.html" className="no-underline">
+                  <RefreshCw className="size-3.5" />
+                  Check for an update
+                </a>
+              </Button>
             </>
           }
         />,

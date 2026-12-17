@@ -50,15 +50,20 @@
     />
   <style>
     .sp-boot {
-      --ink: #09090b;
-      --muted: #71717a;
+      --ink: #202124;
+      --muted: #5c6470;
       --accent: #176b54;
+      --accent-soft: rgb(23 107 84 / 0.11);
       --card: #ffffff;
-      --border: #e4e4e7;
-      --secondary: #f4f4f5;
-      --secondary-hover: #e4e4e7;
-      --paper: #fafafa;
-      --shadow: 0 1px 2px rgb(0 0 0 / 0.04), 0 12px 32px rgb(9 9 11 / 0.06);
+      --surface: #fafafa;
+      --border: #e5e7eb;
+      --secondary: rgb(32 33 36 / 0.06);
+      --secondary-hover: rgb(32 33 36 / 0.1);
+      --btn-bg: #181c22;
+      --btn-hover: #2d343f;
+      --btn-fg: #ffffff;
+      --paper: #ffffff;
+      --shadow: 0 24px 64px rgb(15 23 42 / 0.12), 0 4px 16px rgb(15 23 42 / 0.06);
       min-height: 100dvh;
       display: grid;
       place-items: center;
@@ -67,26 +72,31 @@
       color: var(--ink);
       font: 400 14px/1.5 "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
       background:
-        radial-gradient(640px 360px at 50% 42%, rgb(23 107 84 / 0.05), transparent 70%),
+        radial-gradient(680px 380px at 50% 40%, rgb(23 107 84 / 0.07), transparent 72%),
         var(--paper);
     }
     .sp-boot[hidden], .sp-boot [hidden] { display: none !important; }
     .dark .sp-boot {
-      --ink: #fafafa;
-      --muted: #a1a1aa;
+      --ink: #e6edf3;
+      --muted: #9ba7b4;
       --accent: #83d5b6;
-      --card: #11161d;
-      --border: #242b35;
-      --secondary: #1b222c;
-      --secondary-hover: #242d3a;
+      --accent-soft: rgb(131 213 182 / 0.14);
+      --card: #171c23;
+      --surface: #151a21;
+      --border: #292f38;
+      --secondary: rgb(230 237 243 / 0.08);
+      --secondary-hover: rgb(230 237 243 / 0.13);
+      --btn-bg: #e6edf3;
+      --btn-hover: #ffffff;
+      --btn-fg: #0d1117;
       --paper: #0d1117;
-      --shadow: 0 1px 2px rgb(0 0 0 / 0.35), 0 20px 56px rgb(0 0 0 / 0.55);
+      --shadow: 0 28px 72px rgb(0 0 0 / 0.65), 0 4px 18px rgb(0 0 0 / 0.4);
       background:
-        radial-gradient(640px 360px at 50% 42%, rgb(131 213 182 / 0.06), transparent 70%),
+        radial-gradient(680px 380px at 50% 40%, rgb(131 213 182 / 0.07), transparent 72%),
         var(--paper);
     }
     .sp-boot-card {
-      width: min(356px, 100%);
+      width: min(380px, 100%);
       padding: 28px 24px 24px;
       border-radius: 16px;
       background: var(--card);
@@ -96,18 +106,41 @@
       flex-direction: column;
       align-items: center;
       text-align: center;
+      box-sizing: border-box;
     }
     .sp-boot-avatar {
-      width: 68px;
-      height: 68px;
+      width: 72px;
+      height: 72px;
       border-radius: 9999px;
       display: grid;
       place-items: center;
-      background: var(--secondary);
+      background: var(--surface);
       border: 1px solid var(--border);
-      margin-bottom: 18px;
+      box-shadow: 0 0 0 4px var(--accent-soft);
+      margin-bottom: 16px;
     }
-    .sp-boot svg { width: 52px; height: 52px; color: var(--ink); display: block; }
+    .sp-boot .batcat { width: 52px; height: 52px; color: var(--ink); display: block; }
+    .sp-boot-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 10px;
+      margin-bottom: 10px;
+      border-radius: 9999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: -0.01em;
+    }
+    .sp-boot-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 9999px;
+      background: var(--accent);
+    }
+    .sp-boot:has(#sp-start-help:not([hidden])) .sp-boot-dot { background: #d97706; }
     .sp-boot h1, .sp-boot strong {
       font: 600 16px/1.35 "Inter", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
       letter-spacing: -0.02em;
@@ -117,15 +150,15 @@
     .sp-boot .sp-sub {
       color: var(--muted);
       font-size: 13px;
-      line-height: 1.5;
+      line-height: 1.55;
       margin: 6px 0 0;
-      max-width: 32ch;
+      max-width: 34ch;
     }
     .sp-progress {
       position: relative;
       width: 100%;
-      max-width: 210px;
-      height: 3px;
+      max-width: 220px;
+      height: 6px;
       margin: 18px 0 0;
       border-radius: 9999px;
       background: var(--secondary);
@@ -134,15 +167,15 @@
     .sp-progress::after {
       content: "";
       position: absolute;
-      inset: 0 auto 0 -45%;
-      width: 45%;
+      inset: 0 auto 0 -42%;
+      width: 42%;
       border-radius: 9999px;
       background: var(--accent);
     }
     .sp-boot:has(#sp-start-help:not([hidden])) .sp-progress { display: none; }
     .sp-boot nav {
       display: flex;
-      gap: 8px;
+      gap: 10px;
       align-items: center;
       justify-content: center;
       flex-wrap: wrap;
@@ -155,19 +188,25 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      min-height: 38px;
+      gap: 7px;
+      height: 36px;
       padding: 0 16px;
-      border-radius: 10px;
+      border-radius: 8px;
       text-decoration: none;
       cursor: pointer;
       transition: background-color 140ms ease, opacity 140ms ease, transform 100ms ease;
     }
+    .sp-boot button svg, .sp-boot a svg {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+    }
     .sp-boot button {
-      background: var(--ink);
-      color: var(--paper);
+      background: var(--btn-bg);
+      color: var(--btn-fg);
       border: 1px solid transparent;
     }
-    .sp-boot button:hover:not(:disabled) { opacity: 0.9; }
+    .sp-boot button:hover:not(:disabled) { background: var(--btn-hover); }
     .sp-boot button:disabled { opacity: 0.55; cursor: wait; }
     .sp-boot a {
       background: transparent;
@@ -178,9 +217,11 @@
     .sp-boot :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     @media (prefers-reduced-motion: no-preference) {
       .sp-boot-card { animation: sp-card-in 240ms cubic-bezier(0.16, 1, 0.3, 1); }
-      .sp-progress::after { animation: sp-slide 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+      .sp-progress::after { animation: sp-slide 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+      .sp-boot-dot { animation: sp-pulse 1.8s ease-in-out infinite; }
       @keyframes sp-card-in { from { opacity: 0; transform: translateY(6px) scale(0.985); } }
-      @keyframes sp-slide { 0% { left: -45%; } 100% { left: 100%; } }
+      @keyframes sp-slide { 0% { left: -42%; } 100% { left: 100%; } }
+      @keyframes sp-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
       .sp-boot button:active, .sp-boot a:active { transform: scale(0.98); }
     }
     @media (max-width: 355px) { .sp-boot nav { flex-direction: column; align-items: stretch; } }
@@ -222,12 +263,19 @@
               </g>
             </svg>
           </div>
-          <strong>Opening your pages…</strong>
+          <div class="sp-boot-badge"><span class="sp-boot-dot" aria-hidden="true"></span><span id="sp-boot-tag">Super Productivity</span></div>
+          <strong id="sp-boot-title">Opening your pages…</strong>
           <div class="sp-progress" aria-hidden="true"></div>
           <p id="sp-start-help" class="sp-sub" hidden>Taking a moment longer than usual. Your saved pages are safe on this device.</p>
           <nav>
-            <button type="button" hidden id="sp-reopen">Retry opening</button>
-            <a href="/repair.html" id="sp-start-retry" hidden>Check for an update</a>
+            <button type="button" hidden id="sp-reopen">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+              Retry opening
+            </button>
+            <a href="/repair.html" id="sp-start-retry" hidden>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+              Check for an update
+            </a>
           </nav>
         </div>
       </main>
@@ -236,49 +284,110 @@
       (() => {
         const opening = document.getElementById("sp-opening");
         const reopen = document.getElementById("sp-reopen");
+        const titleEl = document.getElementById("sp-boot-title");
+        const tagEl = document.getElementById("sp-boot-tag");
+        const helpEl = document.getElementById("sp-start-help");
+        const retryEl = document.getElementById("sp-start-retry");
         reopen.onclick = () => location.reload();
+
         const showHelp = (failed = false) => {
           if (!opening.isConnected) return;
           opening.hidden = false;
-          const help = document.getElementById("sp-start-help");
-          help.hidden = false;
+          helpEl.hidden = false;
           reopen.hidden = false;
-          if (failed) opening.querySelector("strong").textContent = "Couldn’t open your pages";
-          if (failed) help.textContent = "Some app files didn’t load. Your saved pages are still on this device.";
-          const retry = document.getElementById("sp-start-retry");
-          retry.hidden = false;
+          retryEl.hidden = false;
+          if (failed) {
+            tagEl.textContent = "Recovery";
+            titleEl.textContent = "Couldn’t open your pages";
+            helpEl.textContent = "Some app files didn’t load. Your saved pages are still on this device.";
+          }
         };
-        setTimeout(() => { opening.hidden = false; }, 650);
-        setTimeout(showHelp, 6000);
+
+        const waitForWorker = (worker, target, timeoutMs) =>
+          new Promise((resolve) => {
+            if (!worker) return resolve(false);
+            if (worker.state === target || worker.state === "activated") return resolve(true);
+            if (worker.state === "redundant") return resolve(false);
+            let done = false;
+            const finish = (ok) => {
+              if (done) return;
+              done = true;
+              clearTimeout(timer);
+              worker.removeEventListener("statechange", onState);
+              resolve(ok);
+            };
+            const onState = () => {
+              if (worker.state === "redundant") finish(false);
+              else if (worker.state === target || worker.state === "activated") finish(true);
+            };
+            const timer = setTimeout(() => finish(false), timeoutMs);
+            worker.addEventListener("statechange", onState);
+          });
+
+        const clearShellCaches = async () => {
+          if (!("caches" in window)) return;
+          try {
+            const names = await caches.keys();
+            await Promise.all(
+              names
+                .filter((n) => n === "pages" || n === "app-assets" || n.startsWith("workbox-precache"))
+                .map((n) => caches.delete(n).catch(() => false))
+            );
+          } catch {}
+        };
+
+        setTimeout(() => { if (opening.isConnected) opening.hidden = false; }, 650);
+        setTimeout(() => { if (!retrying) showHelp(false); }, 6000);
+
         // Automatically recover from a stale cached HTML / missing startup chunk without making the user click anything.
         let retrying = false;
         const missingBundle = () => {
           if (!opening.isConnected || retrying) return;
           try {
             const key = "sp:boot-retry";
-            if (location.pathname === "/" && !location.search && !location.hash && navigator.onLine &&
-                Date.now() - Number(sessionStorage.getItem(key)) > 60000) {
+            if (navigator.onLine && Date.now() - Number(sessionStorage.getItem(key) || "0") > 30000) {
               sessionStorage.setItem(key, String(Date.now()));
               retrying = true;
               opening.hidden = false;
-              opening.querySelector("strong").textContent = "Updating to the latest version…";
+              tagEl.textContent = "Updating";
+              titleEl.textContent = "Updating to the latest version…";
               const recover = async () => {
+                let activated = false;
                 try {
-                  if ("caches" in window) await caches.delete("pages").catch(() => undefined);
                   if ("serviceWorker" in navigator) {
                     const reg = await navigator.serviceWorker.getRegistration("/");
-                    if (reg?.waiting) reg.waiting.postMessage({ type: "SKIP_WAITING" });
-                    else if (reg) await reg.update().catch(() => undefined);
+                    if (reg) {
+                      if (!reg.waiting && !reg.installing) {
+                        await reg.update().catch(() => undefined);
+                      }
+                      if (reg.installing) {
+                        await waitForWorker(reg.installing, "installed", 3000);
+                      }
+                      if (reg.waiting) {
+                        const waiting = reg.waiting;
+                        waiting.postMessage({ type: "SKIP_WAITING" });
+                        activated = await waitForWorker(waiting, "activated", 2500);
+                      }
+                      if (!activated) {
+                        await clearShellCaches();
+                        await reg.unregister().catch(() => undefined);
+                      }
+                    } else {
+                      await clearShellCaches();
+                    }
+                  } else {
+                    await clearShellCaches();
                   }
                 } catch {}
                 if (opening.isConnected) location.reload();
               };
-              setTimeout(() => { void recover(); }, 450);
+              setTimeout(() => { void recover(); }, 350);
               return;
             }
           } catch {}
           showHelp(true);
         };
+
         window.addEventListener("error", (event) => {
           if (event.target instanceof HTMLScriptElement && event.target.type === "module") missingBundle();
           else if (event.error) showHelp(true);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AdaptiveVad, computeRmsFromTimeDomain } from "./voice-engine";
+import { AdaptiveVad, computeRmsFromTimeDomain, computeSmartSilenceWindowMs } from "./voice-engine";
 
 describe("Mew Voice Engine — RMS & Adaptive VAD", () => {
   it("computes accurate RMS from 8-bit unsigned time-domain PCM", () => {
@@ -69,5 +69,12 @@ describe("Mew Voice Engine — RMS & Adaptive VAD", () => {
     expect(vad.step(0.09, 400)).toBe("continue");
     // Silence afterwards should NOT commit a 100ms click
     expect(vad.step(0.005, 1600)).toBe("continue");
+  });
+
+  it("gives generous patience on mid-thought pauses and commits briskly on complete utterances", () => {
+    expect(computeSmartSilenceWindowMs("Add gym tomorrow and", 2500, 1250)).toBeGreaterThanOrEqual(2200);
+    expect(computeSmartSilenceWindowMs("Hey Mew", 1200, 1250)).toBeGreaterThanOrEqual(1950);
+    expect(computeSmartSilenceWindowMs("Yes", 800, 1250)).toBeLessThanOrEqual(850);
+    expect(computeSmartSilenceWindowMs("Add gym tomorrow at 6 AM.", 2500, 1250)).toBeLessThanOrEqual(950);
   });
 });

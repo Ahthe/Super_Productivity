@@ -1,4 +1,5 @@
-import { toast as sonnerToast, Toaster as SonnerToaster, type ExternalToast } from "sonner";
+import { CircleCheck, Info, Loader2, OctagonAlert, TriangleAlert } from "lucide-react";
+import { type ExternalToast, Toaster as SonnerToaster, toast as sonnerToast } from "sonner";
 
 type ToastType = "success" | "error" | "info" | "default";
 
@@ -7,16 +8,23 @@ export const ToastContainer = () => {
     <SonnerToaster
       position="top-right"
       closeButton
+      icons={{
+        success: <CircleCheck className="size-4 text-[var(--sp-accent)]" />,
+        info: <Info className="size-4 text-[var(--sp-accent)]" />,
+        warning: <TriangleAlert className="size-4 text-[var(--sp-warning)]" />,
+        error: <OctagonAlert className="size-4 text-[var(--sp-danger)]" />,
+        loading: <Loader2 className="size-4 animate-spin text-[var(--sp-accent)]" />,
+      }}
       toastOptions={{
         classNames: {
           toast:
-            "!rounded-xl !border !border-[var(--sp-border)] !bg-[var(--sp-elevated)] !text-[var(--sp-text)] !shadow-[var(--sp-shadow-dialog)] !px-4 !py-3 !gap-3 !font-sans",
+            "group toast !rounded-xl !border !border-[var(--sp-border)] !bg-[var(--sp-elevated)] !text-[var(--sp-text)] !shadow-[var(--sp-shadow-dialog)] !px-4 !py-3 !gap-3 !font-sans",
           title: "!text-[13.5px] !font-medium !tracking-[-0.01em] !text-[var(--sp-text)]",
           description: "!text-[12.5px] !text-[var(--sp-text-secondary)]",
           actionButton:
-            "!rounded-lg !bg-[var(--sp-primary-button)] !text-[var(--sp-primary-button-text)] !text-[12.5px] !font-medium !px-3 !h-8 hover:!opacity-90 !transition-opacity",
+            "!rounded-lg !bg-[var(--sp-primary-button)] !text-[var(--sp-primary-button-text)] !text-[12.5px] !font-medium !px-3.5 !h-8 hover:!bg-[var(--sp-primary-button-hover)] !transition-colors !cursor-pointer",
           cancelButton:
-            "!rounded-lg !border !border-[var(--sp-border)] !bg-transparent !text-[var(--sp-text-secondary)] !text-[12.5px] !font-medium !px-3 !h-8 hover:!bg-[var(--sp-hover)]",
+            "!rounded-lg !border !border-[var(--sp-border)] !bg-transparent !text-[var(--sp-text-secondary)] !text-[12.5px] !font-medium !px-3 !h-8 hover:!bg-[var(--sp-hover)] !cursor-pointer",
           closeButton:
             "!border-[var(--sp-border)] !bg-[var(--sp-elevated)] !text-[var(--sp-text-secondary)] hover:!bg-[var(--sp-hover)] hover:!text-[var(--sp-text)]",
         },

@@ -1,12 +1,13 @@
-import { MapMode, StateEffect, type Transaction } from "@codemirror/state";
 import { invertedEffects } from "@codemirror/commands";
+import { MapMode, StateEffect, type Transaction } from "@codemirror/state";
 import { getDefaultStore } from "jotai";
 import type { Document } from "../../utils/atoms/multi-document";
-import { taskStorage } from "../editor/tasks/task-storage";
-import { goalsAtom, promptAtom, suggest, tags } from "./model";
-import { parseTasks, type Parsed } from "./parse";
-import { dateKey } from "../pages/navigation";
+import { haptic } from "../../utils/haptics";
 import { scheduledBlocks, timeRange } from "../calendar/schedule";
+import { taskStorage } from "../editor/tasks/task-storage";
+import { dateKey } from "../pages/navigation";
+import { goalsAtom, promptAtom, suggest, tags } from "./model";
+import { type Parsed, parseTasks } from "./parse";
 
 export type Task = Parsed & { id: string };
 export type Done = { date: string; goalId?: string; categoryId?: string; title: string };
@@ -154,10 +155,10 @@ export function updatePaper(doc: Document, text: string, tr?: Transaction): Docu
         taskStorage.save({
           id,
           taskIdentifier: id,
-          originalLine: "- [x] " + event.title,
+          originalLine: `- [x] ${event.title}`,
           content: event.title,
           section: undefined,
-          completedAt: event.date + "T12:00:00",
+          completedAt: `${event.date}T12:00:00`,
         });
       nextCompleted[id] = event;
     }
@@ -196,6 +197,7 @@ export function updatePaper(doc: Document, text: string, tr?: Transaction): Docu
         store.set(promptAtom, { taskId: id, goalId: goal.id, amount: suggest(title, goal.unit) });
     }
     if (anyNewlyCompleted && typeof window !== "undefined") {
+      haptic("success");
       window.dispatchEvent(new CustomEvent("sp-task-completed"));
     }
   }
@@ -213,13 +215,13 @@ export function updatePaper(doc: Document, text: string, tr?: Transaction): Docu
   const current = new Set(tasks.map((t) => t.id));
   let retainedBlocks = doc.retainedBlocks;
   const lostTimed = doc.tasks?.some((t) => !current.has(t.id) && timeRange(t.title));
-  const hasRestoredRetained = retainedBlocks && tasks.some((t) => Boolean(retainedBlocks?.["paper:" + t.id]));
+  const hasRestoredRetained = retainedBlocks && tasks.some((t) => Boolean(retainedBlocks?.[`paper:${t.id}`]));
   if (lostTimed || hasRestoredRetained) {
     const nextRetained = { ...doc.retainedBlocks };
     if (lostTimed) {
       for (const b of scheduledBlocks([doc])) if (b.taskId && !current.has(b.taskId)) nextRetained[b.id] = b;
     }
-    for (const task of tasks) delete nextRetained["paper:" + task.id];
+    for (const task of tasks) delete nextRetained[`paper:${task.id}`];
     retainedBlocks = nextRetained;
   }
 

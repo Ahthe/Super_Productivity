@@ -1,6 +1,3 @@
-import { flushSync } from "react-dom";
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { getDefaultStore } from "jotai";
 import {
   ArrowCounterClockwiseIcon,
   ArrowSquareOutIcon,
@@ -15,8 +12,12 @@ import {
   TrashIcon,
   XIcon,
 } from "@phosphor-icons/react";
+import { getDefaultStore } from "jotai";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import ThinkingOrb, { type OrbState } from "../../components/ui/thinking-orbs";
 import { activeDocumentIndexAtom, documentsAtom } from "../../utils/atoms/multi-document";
+import { haptic } from "../../utils/haptics";
 import { usePrefersReducedMotion } from "../../utils/hooks/use-cursor-motion";
 import { timeRange } from "../calendar/schedule";
 import { goalsAtom } from "../goals/model";
@@ -25,16 +26,17 @@ import { accountIdFromScope, isAccountScope, scope } from "../sync/scope";
 import { getSupabaseClient } from "../sync/supabase";
 import { BatcatStaticSvg } from "./batcat-static";
 import { encodeAudioForMew, type recordClip } from "./flash-dictation";
+import { normalizeMemoryNote, planMemoryUpsert, rankMemoriesForPrompt } from "./memory-utils";
 import {
+  type Answer,
   addProposalsWithUndo,
   completeTaskInWorkspace,
   contextForMew,
-  taskLine,
-  type Answer,
   type MewViewTarget,
+  taskLine,
 } from "./mew-context";
 import { retrieve } from "./retrieve";
-import { MewVoicePlayer, startSmartVoiceTurn, type SmartVoiceTurnHandle } from "./voice-engine";
+import { MewVoicePlayer, type SmartVoiceTurnHandle, startSmartVoiceTurn } from "./voice-engine";
 import "./mew-pill.css";
 
 const LiveCat = lazy(() => import("./batcat-live-svg").catch(() => ({ default: BatcatStaticSvg })));
@@ -370,6 +372,23 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
       }, 4500);
       return () => clearTimeout(t);
     }
+    if (signedIn && mode === "thinking") {
+      const t = setTimeout(() => {
+        abortAllAudioAndNetwork();
+        setNotice("Mew took too long to respond. Tap the orb to try again.");
+        setMode("ready");
+      }, 30000);
+      return () => clearTimeout(t);
+    }
+    if (mode === "speaking") {
+      const t = setTimeout(() => {
+        playerRef.current?.stop();
+        setAudioLevel(0);
+        setActiveReplayId(null);
+        setMode("ready");
+      }, 50000);
+      return () => clearTimeout(t);
+    }
   }, [mode, signedIn]);
 
   // ==========================================================================
@@ -377,28 +396,59 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
   // ==========================================================================
 
   async function saveMemoryDirect(noteText: string): Promise<{ ok: boolean; undo?: () => Promise<boolean> }> {
-    const trimmed = noteText.trim().slice(0, 200);
+    const trimmed = normalizeMemoryNote(noteText);
     if (!trimmed || !owner) return { ok: false };
     try {
       const client = await clientForUser(owner);
       const current = await fetchMemories(owner);
-      if (current.some((m) => m.note.toLowerCase() === trimmed.toLowerCase())) {
+      const plan = planMemoryUpsert(current, trimmed, 12);
+      if (plan.kind === "noop") {
         setSavedMemories(current);
         return { ok: true };
       }
-      const slot = Array.from({ length: 12 }, (_, i) => i + 1).find((i) => !current.some((m) => m.slot === i));
-      if (!slot) return { ok: false };
-      const { error } = await client.from("sp_mew_memory").insert({ owner_id: owner, slot, note: trimmed });
+
+      if (plan.kind === "update" || plan.kind === "replace") {
+        const prev = plan.existing;
+        const { error } = await client
+          .from("sp_mew_memory")
+          .update({ note: trimmed })
+          .eq("owner_id", owner)
+          .eq("slot", prev.slot);
+        if (error) return { ok: false };
+        const updated = await fetchMemories(owner);
+        if (mountedRef.current) setSavedMemories(updated);
+        return {
+          ok: true,
+          undo: async () => {
+            try {
+              const c = await clientForUser(owner);
+              const { error: revErr } = await c
+                .from("sp_mew_memory")
+                .update({ note: prev.note })
+                .eq("owner_id", owner)
+                .eq("slot", prev.slot);
+              if (revErr) return false;
+              const after = await fetchMemories(owner);
+              if (mountedRef.current) setSavedMemories(after);
+              return true;
+            } catch {
+              return false;
+            }
+          },
+        };
+      }
+
+      const { error } = await client.from("sp_mew_memory").insert({ owner_id: owner, slot: plan.slot, note: trimmed });
       if (error) return { ok: false };
       const updated = await fetchMemories(owner);
       if (mountedRef.current) setSavedMemories(updated);
-      const created = updated.find((m) => m.slot === slot);
+      const created = updated.find((m) => m.slot === plan.slot);
       return {
         ok: true,
         undo: async () => {
           try {
             const c = await clientForUser(owner);
-            const q = c.from("sp_mew_memory").delete().eq("owner_id", owner).eq("slot", slot);
+            const q = c.from("sp_mew_memory").delete().eq("owner_id", owner).eq("slot", plan.slot);
             const { error: delErr } = created?.revision ? await q.eq("revision", created.revision) : await q;
             if (delErr) return false;
             const after = await fetchMemories(owner);
@@ -516,6 +566,11 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
     const controller = new AbortController();
     requestCtrl.current = controller;
     const signal = controller.signal;
+    let timedOut = false;
+    const networkTimer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 26000);
     const locale = navigator.language || "en-US";
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     const localDate = dateKey(new Date());
@@ -571,7 +626,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
             assistant: {
               ...contextForMew(prefs.share),
               sources,
-              memories: notes.map((m) => m.note),
+              memories: rankMemoriesForPrompt(notes, spoken),
               recent: recentRef.current,
             },
           };
@@ -589,7 +644,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
             assistant: {
               ...contextForMew(prefs.share),
               sources,
-              memories: notes.map((m) => m.note),
+              memories: rankMemoriesForPrompt(notes, payload.interimText),
               recent: recentRef.current,
             },
           };
@@ -617,7 +672,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
           assistant: {
             ...contextForMew(prefs.share),
             sources,
-            memories: notes.map((m) => m.note),
+            memories: rankMemoriesForPrompt(notes, cleanedText),
             recent: recentRef.current,
           },
         };
@@ -627,6 +682,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
         signal,
         body: requestBody,
       });
+      clearTimeout(networkTimer);
       if (signal.aborted) return;
       if (error || !data || !Array.isArray(data.tasks)) throw error ?? new Error("Invalid response");
 
@@ -703,7 +759,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
             id: crypto.randomUUID(),
             kind: "warning",
             label: "Needs a quick detail",
-            detail: invalid.map((x) => x.item.title).join(", ") + " — check time range or category.",
+            detail: `${invalid.map((x) => x.item.title).join(", ")} — check time range or category.`,
           });
         }
       }
@@ -746,9 +802,9 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
         }
       }
 
-      const replyText = [data.reply, data.clarification]
-        .filter((x, i, a): x is string => Boolean(x) && a.indexOf(x) === i)
-        .join(" ") || (badges.length ? "Done." : "I’m here — what’s next?");
+      const replyText =
+        [data.reply, data.clarification].filter((x, i, a): x is string => Boolean(x) && a.indexOf(x) === i).join(" ") ||
+        (badges.length ? "Done." : "I’m here — what’s next?");
 
       recentRef.current = [
         ...recentRef.current,
@@ -770,6 +826,9 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
       setTurns((prev) => [...prev.slice(-11), newTurn]);
       setDraft("");
       requestCtrl.current = null;
+      if (badges.some((b) => b.kind === "added" || b.kind === "completed" || b.kind === "memory")) {
+        haptic("success");
+      }
 
       // 2. SPEAK REPLY NATURALLY & CONTINUE REAL-TIME CONVERSATION!
       if (prefs.voice && replyText) {
@@ -811,16 +870,19 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
 
       if (mountedRef.current) setMode("ready");
     } catch (err) {
-      if (signal.aborted) return;
+      clearTimeout(networkTimer);
+      if (signal.aborted && !timedOut) return;
       requestCtrl.current = null;
       const status = (err as { context?: Response })?.context?.status;
       if (payload.text?.trim()) {
         setFallbackTaskText(payload.text.trim());
       }
       setNotice(
-        status === 429
-          ? "Mew reached its rate limit. Try again in a moment."
-          : "Mew couldn’t connect right now. Check sign-in and retry.",
+        timedOut
+          ? "Mew timed out waiting for a reply. Tap the orb to retry."
+          : status === 429
+            ? "Mew reached its rate limit. Try again in a moment."
+            : "Mew couldn’t connect right now. Check sign-in and retry.",
       );
       setMode("ready");
     }
@@ -829,6 +891,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
   function startSignedInListening(opts: { isFollowUp?: boolean } = {}) {
     if (smartTurn.current || requestCtrl.current) return;
     clearFollowUp();
+    if (!opts.isFollowUp) haptic("medium");
     getPlayer().unlock();
     getPlayer().stop();
     setNotice("");
@@ -853,7 +916,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
     smartTurn.current = startSmartVoiceTurn({
       autoVad: prefs.handsFree,
       noSpeechTimeoutMs: opts.isFollowUp ? 7500 : 14000,
-      silenceAfterSpeechMs: 1300,
+      silenceAfterSpeechMs: 1250,
       onStarted: () => {
         if (mountedRef.current) setMode("listening");
       },
@@ -997,7 +1060,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
         } else if (error === "no-speech") {
           fallback("No speech heard. Tap the orb to try again.");
         } else {
-          fallback("Speech service unavailable. " + hint);
+          fallback(`Speech service unavailable. ${hint}`);
         }
       };
       session.onend = () => {
@@ -1244,11 +1307,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
                 </button>
               )}
               {settingsOpen && (
-                <button
-                  type="button"
-                  className="mew-text-btn"
-                  onClick={() => setSettingsOpen(false)}
-                >
+                <button type="button" className="mew-text-btn" onClick={() => setSettingsOpen(false)}>
                   Done
                 </button>
               )}
@@ -1346,11 +1405,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
                     value={newMemory}
                     onChange={(e) => setNewMemory(e.target.value)}
                   />
-                  <button
-                    type="submit"
-                    className="mew-save-btn"
-                    disabled={!newMemory.trim() || savingMemory}
-                  >
+                  <button type="submit" className="mew-save-btn" disabled={!newMemory.trim() || savingMemory}>
                     Save memory
                   </button>
                 </form>
@@ -1370,7 +1425,9 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
                         <button
                           type="button"
                           className="mew-replay-btn"
-                          aria-label={activeReplayId === turn.id && mode === "speaking" ? "Stop speaking" : "Read aloud"}
+                          aria-label={
+                            activeReplayId === turn.id && mode === "speaking" ? "Stop speaking" : "Read aloud"
+                          }
                           title={activeReplayId === turn.id && mode === "speaking" ? "Stop" : "Replay voice"}
                           onClick={() => void replayTurn(turn)}
                         >

@@ -6,17 +6,22 @@
   <meta name="color-scheme" content="light dark">
   <title>Update Super Productivity</title>
   <style>
-    body { margin: 0; background: #fafafa; }
+    body { margin: 0; background: #ffffff; }
     @media (prefers-color-scheme: dark) { body { background: #0d1117; } }
     .sp-boot {
-      --ink: #09090b;
-      --muted: #71717a;
+      --ink: #202124;
+      --muted: #5c6470;
       --accent: #176b54;
+      --accent-soft: rgb(23 107 84 / 0.11);
       --card: #ffffff;
-      --border: #e4e4e7;
-      --secondary: #f4f4f5;
-      --paper: #fafafa;
-      --shadow: 0 1px 2px rgb(0 0 0 / 0.04), 0 12px 32px rgb(9 9 11 / 0.06);
+      --surface: #fafafa;
+      --border: #e5e7eb;
+      --secondary: rgb(32 33 36 / 0.06);
+      --btn-bg: #181c22;
+      --btn-hover: #2d343f;
+      --btn-fg: #ffffff;
+      --paper: #ffffff;
+      --shadow: 0 24px 64px rgb(15 23 42 / 0.12), 0 4px 16px rgb(15 23 42 / 0.06);
       min-height: 100dvh;
       display: grid;
       place-items: center;
@@ -25,25 +30,30 @@
       color: var(--ink);
       font: 400 14px/1.5 "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
       background:
-        radial-gradient(640px 360px at 50% 42%, rgb(23 107 84 / 0.05), transparent 70%),
+        radial-gradient(680px 380px at 50% 40%, rgb(23 107 84 / 0.07), transparent 72%),
         var(--paper);
     }
     .dark body { background: #0d1117; }
     .dark .sp-boot {
-      --ink: #fafafa;
-      --muted: #a1a1aa;
+      --ink: #e6edf3;
+      --muted: #9ba7b4;
       --accent: #83d5b6;
-      --card: #11161d;
-      --border: #242b35;
-      --secondary: #1b222c;
+      --accent-soft: rgb(131 213 182 / 0.14);
+      --card: #171c23;
+      --surface: #151a21;
+      --border: #292f38;
+      --secondary: rgb(230 237 243 / 0.08);
+      --btn-bg: #e6edf3;
+      --btn-hover: #ffffff;
+      --btn-fg: #0d1117;
       --paper: #0d1117;
-      --shadow: 0 1px 2px rgb(0 0 0 / 0.35), 0 20px 56px rgb(0 0 0 / 0.55);
+      --shadow: 0 28px 72px rgb(0 0 0 / 0.65), 0 4px 18px rgb(0 0 0 / 0.4);
       background:
-        radial-gradient(640px 360px at 50% 42%, rgb(131 213 182 / 0.06), transparent 70%),
+        radial-gradient(680px 380px at 50% 40%, rgb(131 213 182 / 0.07), transparent 72%),
         var(--paper);
     }
     .sp-boot-card {
-      width: min(356px, 100%);
+      width: min(380px, 100%);
       padding: 28px 24px 24px;
       border-radius: 16px;
       background: var(--card);
@@ -53,36 +63,58 @@
       flex-direction: column;
       align-items: center;
       text-align: center;
+      box-sizing: border-box;
     }
     .sp-boot-avatar {
-      width: 68px;
-      height: 68px;
+      width: 72px;
+      height: 72px;
       border-radius: 9999px;
       display: grid;
       place-items: center;
-      background: var(--secondary);
+      background: var(--surface);
       border: 1px solid var(--border);
-      margin-bottom: 18px;
+      box-shadow: 0 0 0 4px var(--accent-soft);
+      margin-bottom: 16px;
     }
-    .sp-boot svg { width: 52px; height: 52px; color: var(--ink); display: block; }
+    .sp-boot .batcat { width: 52px; height: 52px; color: var(--ink); display: block; }
+    .sp-boot-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 10px;
+      margin-bottom: 10px;
+      border-radius: 9999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: -0.01em;
+    }
+    .sp-boot-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 9999px;
+      background: var(--accent);
+    }
     .sp-boot h1 {
       font: 600 16px/1.35 "Inter", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
       letter-spacing: -0.02em;
       margin: 0;
     }
     .sp-boot p {
-      max-width: 32ch;
+      max-width: 34ch;
       color: var(--muted);
-      margin: 8px 0 0;
+      margin: 6px 0 0;
       font-size: 13px;
-      line-height: 1.5;
+      line-height: 1.55;
     }
     .sp-progress {
       position: relative;
       width: 100%;
-      max-width: 210px;
-      height: 3px;
-      margin: 16px 0 0;
+      max-width: 220px;
+      height: 6px;
+      margin: 18px 0 0;
       border-radius: 9999px;
       background: var(--secondary);
       overflow: hidden;
@@ -92,14 +124,14 @@
     .sp-progress::after {
       content: "";
       position: absolute;
-      inset: 0 auto 0 -45%;
-      width: 45%;
+      inset: 0 auto 0 -42%;
+      width: 42%;
       border-radius: 9999px;
       background: var(--accent);
     }
     .sp-boot nav {
       display: flex;
-      gap: 8px;
+      gap: 10px;
       align-items: center;
       justify-content: center;
       flex-wrap: wrap;
@@ -111,19 +143,25 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      min-height: 38px;
+      gap: 7px;
+      height: 36px;
       padding: 0 16px;
-      border-radius: 10px;
+      border-radius: 8px;
       text-decoration: none;
       cursor: pointer;
       transition: background-color 140ms ease, opacity 140ms ease, transform 100ms ease;
     }
+    .sp-boot button svg, .sp-boot a svg {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+    }
     .sp-boot button {
-      background: var(--ink);
-      color: var(--paper);
+      background: var(--btn-bg);
+      color: var(--btn-fg);
       border: 1px solid transparent;
     }
-    .sp-boot button:hover:not(:disabled) { opacity: 0.9; }
+    .sp-boot button:hover:not(:disabled) { background: var(--btn-hover); }
     .sp-boot button:disabled { opacity: 0.55; cursor: wait; }
     .sp-boot a {
       background: transparent;
@@ -134,9 +172,9 @@
     .sp-boot :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     @media (prefers-reduced-motion: no-preference) {
       .sp-boot-card { animation: sp-card-in 240ms cubic-bezier(0.16, 1, 0.3, 1); }
-      .sp-progress::after { animation: sp-slide 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+      .sp-progress::after { animation: sp-slide 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
       @keyframes sp-card-in { from { opacity: 0; transform: translateY(6px) scale(0.985); } }
-      @keyframes sp-slide { 0% { left: -45%; } 100% { left: 100%; } }
+      @keyframes sp-slide { 0% { left: -42%; } 100% { left: 100%; } }
       .sp-boot button:active, .sp-boot a:active { transform: scale(0.98); }
     }
     @media (max-width: 355px) { .sp-boot nav { flex-direction: column; align-items: stretch; } }
@@ -180,11 +218,15 @@
           </g>
         </svg>
       </div>
+      <div class="sp-boot-badge"><span class="sp-boot-dot" aria-hidden="true"></span>App Update</div>
       <h1>Refresh Super Productivity</h1>
       <p id="status" role="status">Update app files safely without clearing your pages or signing out.</p>
       <div class="sp-progress" aria-hidden="true"></div>
       <nav>
-        <button type="button" id="check">Check for update</button>
+        <button type="button" id="check">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+          Check for update
+        </button>
         <a href="/">Open app</a>
       </nav>
     </div>
@@ -193,13 +235,21 @@
     const boot = document.getElementById("boot");
     const statusLine = document.getElementById("status");
     const check = document.getElementById("check");
-    const waitFor = (worker, target) => new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => finish(false), 6000);
-      function finish(ok) {
+    const waitFor = (worker, target, ms = 5000) => new Promise((resolve) => {
+      if (!worker) return resolve(false);
+      if (worker.state === target || worker.state === "activated" || (target === "installed" && worker.state === "activating")) {
+        return resolve(true);
+      }
+      if (worker.state === "redundant") return resolve(false);
+      let settled = false;
+      const finish = (ok) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timeout);
         worker.removeEventListener("statechange", inspect);
-        ok ? resolve() : reject(new Error("Update unavailable"));
-      }
+        resolve(ok);
+      };
+      const timeout = setTimeout(() => finish(false), ms);
       function inspect() {
         if (worker.state === "redundant") finish(false);
         else if (worker.state === target || worker.state === "activated" || (target === "installed" && worker.state === "activating")) finish(true);
@@ -207,32 +257,53 @@
       worker.addEventListener("statechange", inspect);
       inspect();
     });
-    check.onclick = async () => {
+
+    const clearShellCaches = async () => {
+      if (!("caches" in window)) return;
+      try {
+        const names = await caches.keys();
+        await Promise.all(
+          names
+            .filter((n) => n === "pages" || n === "app-assets" || n.startsWith("workbox-precache"))
+            .map((n) => caches.delete(n).catch(() => false))
+        );
+      } catch {}
+    };
+
+    const runRepair = async () => {
       check.disabled = true;
       boot.dataset.busy = "true";
       statusLine.textContent = "Checking for the latest version…";
       try {
         if (!navigator.onLine) throw new Error("offline");
+        let activatedNew = false;
         if ("serviceWorker" in navigator) {
           const existing = await navigator.serviceWorker.getRegistration("/");
           const reg = existing || await navigator.serviceWorker.register("/sw.js", { scope: "/", updateViaCache: "none" });
-          if (existing && !reg.waiting && !reg.installing) await reg.update();
+          if (existing && !reg.waiting && !reg.installing) {
+            await reg.update().catch(() => undefined);
+          }
           const installing = reg.installing;
           if (installing) {
             statusLine.textContent = "Downloading latest files…";
-            await waitFor(installing, "installed").catch(() => undefined);
+            await waitFor(installing, "installed", 5000);
           }
-          const next = reg.waiting || installing || reg.active;
+          const next = reg.waiting || installing;
           if (next && next.state !== "activated") {
             statusLine.textContent = "Applying update…";
             next.postMessage({ type: "SKIP_WAITING" });
-            await waitFor(next, "activated").catch(async () => {
-              await reg.unregister().catch(() => undefined);
-            });
+            activatedNew = await waitFor(next, "activated", 3500);
           }
-        }
-        if ("caches" in window) {
-          await caches.delete("pages").catch(() => undefined);
+          // If no newer SW activated, clear stale shell caches and reset SW so / always loads fresh files.
+          if (!activatedNew) {
+            statusLine.textContent = "Refreshing cached app files…";
+            await clearShellCaches();
+            await reg.unregister().catch(() => undefined);
+          } else {
+            await caches.delete("pages").catch(() => undefined);
+          }
+        } else {
+          await clearShellCaches();
         }
         statusLine.textContent = "Ready. Reopening your pages…";
         location.replace("/");
@@ -242,6 +313,8 @@
         check.disabled = false;
       }
     };
+
+    check.onclick = runRepair;
   </script>
 </body>
 </html>

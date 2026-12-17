@@ -2,8 +2,7 @@
  * Ardeo — study streak card with a weekly goal and a heatmap, by Code and Chill.
  * https://codeandchill.store/templates/ardeo?utm_source=21st&utm_medium=code
  */
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
-import { AnimatePresence, MotionConfig, animate, m as motion } from "motion/react";
+
 import {
   CalendarDays,
   Check,
@@ -16,10 +15,14 @@ import {
   Sparkles,
   Trophy,
 } from "lucide-react";
+import { AnimatePresence, animate, MotionConfig, m as motion } from "motion/react";
+import { type CSSProperties, type KeyboardEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { shift } from "../../features/calendar/timeline";
 import type { Activity, Day } from "../../features/dashboard/activity";
 import { fmt } from "../../features/dashboard/activity";
-import { shift } from "../../features/calendar/timeline";
-import { heatWindow, type ActivityView } from "../../features/dashboard/window";
+import { type ActivityView, heatWindow } from "../../features/dashboard/window";
+import { haptic } from "../../utils/haptics";
+
 const EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
 const DOW = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -56,9 +59,10 @@ const CSS = `
 :where(.dark) .as-root:not(.dark){--background:#fff;--foreground:#0a0a0a;--card:#fff;--card-foreground:#0a0a0a;--muted:#f5f5f5;--muted-foreground:#6b6b6b;--border:#e5e5e5;--primary:#171717;--primary-foreground:#fafafa}
 .as-root :focus-visible{outline:2px solid var(--foreground);outline-offset:2px}
 .as-coral :focus-visible,.as-navy :focus-visible{outline-color:currentColor}
-.as-switch{display:inline-flex;min-width:0;gap:2px;padding:3px;background:var(--as-cell);border-radius:12px}
-.as-switch button{display:inline-flex;white-space:nowrap;flex:1 0 auto;align-items:center;justify-content:center;gap:6px;min-height:34px;padding:0 9px;font-size:12px;font-weight:600;border-radius:9px;color:var(--muted-foreground)}
-.as-switch button[aria-pressed=true]{background:var(--card);color:var(--foreground);box-shadow:0 1px 3px #0002}
+.as-switch{display:inline-flex;min-width:0;gap:4px;padding:4px;background:var(--as-cell);border-radius:13px}
+.as-switch button{display:inline-flex;white-space:nowrap;flex:1 0 auto;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:0 12px;font-size:12.5px;font-weight:600;border-radius:9px;color:var(--muted-foreground);transition:background-color .15s,color .15s,box-shadow .15s,transform .1s}
+.as-switch button:active{transform:scale(.97)}
+.as-switch button[aria-pressed=true]{background:var(--card);color:var(--foreground);box-shadow:0 1px 4px #0002}
 .as-switch button[aria-pressed=true] svg{color:var(--as-text-coral)}
 @media(pointer:coarse){.as-switch button{min-height:44px}}
 .as-root.dark .as-hc[data-month]:is(.l3,.l4){color:#061d16;font-weight:600}
@@ -149,18 +153,23 @@ export default function ArdeoStreak({
     try {
       const saved = localStorage.getItem("sp:activity-view");
       if (saved === "heatmap" || saved === "calendar") return saved;
-    } catch { /* Storage may be disabled. */ }
+    } catch {
+      /* Storage may be disabled. */
+    }
   });
   const positionKey = JSON.stringify([scope, stats.goal?.id, view]);
   const page = pages[positionKey] ?? 0;
   const setPage = (index: number) => setPages((prev) => ({ ...prev, [positionKey]: index }));
   const switchView = (next: ActivityView) => {
+    haptic("selection");
     setCursor(null);
     setView(next);
     if (!heatOnly) {
       try {
         localStorage.setItem("sp:activity-view", next);
-      } catch { /* Keep the selection for this session. */ }
+      } catch {
+        /* Keep the selection for this session. */
+      }
     }
   };
   const [heatRef, heatW] = useWidth<HTMLDivElement>();
@@ -176,10 +185,11 @@ export default function ArdeoStreak({
     remaining,
   } = stats;
   const weekMin = week.reduce((n, d) => n + d.value, 0);
-  const dailyMinimum = goal && target > 0
-    ? target /
-      (period === "weekly" ? 7 : new Date(parse(today).getFullYear(), parse(today).getMonth() + 1, 0).getDate())
-    : 1;
+  const dailyMinimum =
+    goal && target > 0
+      ? target /
+        (period === "weekly" ? 7 : new Date(parse(today).getFullYear(), parse(today).getMonth() + 1, 0).getDate())
+      : 1;
   const rawRatio = target > 0 ? total / target : 0;
   const pct = Math.min(1, rawRatio);
   const displayPct = rawRatio >= 1 ? Math.round(rawRatio * 100) : Math.min(99, Math.round(rawRatio * 100));
@@ -285,7 +295,9 @@ export default function ArdeoStreak({
               {/* this week */}
               <div className="mt-auto pt-5">
                 <div className="flex items-baseline justify-between text-[12.5px] font-semibold text-[var(--as-coral-ink)]">
-                  <span>{goal ? goal.name : "This week"} · {format(weekMin)}</span>
+                  <span>
+                    {goal ? goal.name : "This week"} · {format(weekMin)}
+                  </span>
                   <span>{goal ? "This week" : stats.activeToday ? "Today counted" : "No activity yet"}</span>
                 </div>
                 <div className="relative mt-2">
@@ -331,98 +343,105 @@ export default function ArdeoStreak({
 
             {/* weekly goal */}
             <div className="as-navy flex flex-col rounded-[24px] bg-[var(--as-deep)] p-5 text-[var(--as-on-deep)] sm:min-h-[240px]">
-              {categoryPanel ?? (goal && !target ? (
-                <div className="my-auto grid gap-3">
-                  <h2>{goal.name}</h2>
-                  <strong className="text-2xl">{format(total)} this {period === "monthly" ? "month" : "week"}</strong>
-                  <button type="button" className="h-11 rounded-full border" onClick={manage}>Set a target</button>
-                </div>
-              ) : <>
-              <div className="flex items-center justify-between">
-                <h2 id={`${uid}-goal`} className="text-[14px] font-semibold text-[var(--as-on-deep-muted)]">
-                  {goal ? (period === "weekly" ? "Weekly goal" : "Monthly goal") : "Active days this week"}
-                </h2>
-                <button
-                  type="button"
-                  aria-label="Manage goals"
-                  onClick={manage}
-                  className="grid h-9 w-9 place-items-center rounded-full shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--as-on-deep)_25%,transparent)] transition-colors hover:bg-white/10"
-                >
-                  <Pencil size={15} aria-hidden="true" />
-                </button>
-              </div>
-              <motion.div
-                key="view"
-                className="mt-auto flex flex-col"
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.3, ease: EASE }}
-              >
-                <div className="flex items-center gap-4">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-baseline gap-0.5">
-                      <Num
-                        value={displayPct}
-                        className="as-goal-percent text-[48px] leading-none font-medium tracking-[-0.04em] sm:text-[56px]"
-                      />
-                      <span className="text-[18px] font-semibold text-[var(--as-on-deep-muted)]">%</span>
+              {categoryPanel ??
+                (goal && !target ? (
+                  <div className="my-auto grid gap-3">
+                    <h2>{goal.name}</h2>
+                    <strong className="text-2xl">
+                      {format(total)} this {period === "monthly" ? "month" : "week"}
+                    </strong>
+                    <button type="button" className="h-11 rounded-full border" onClick={manage}>
+                      Set a target
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between">
+                      <h2 id={`${uid}-goal`} className="text-[14px] font-semibold text-[var(--as-on-deep-muted)]">
+                        {goal ? (period === "weekly" ? "Weekly goal" : "Monthly goal") : "Active days this week"}
+                      </h2>
+                      <button
+                        type="button"
+                        aria-label="Manage goals"
+                        onClick={manage}
+                        className="grid h-9 w-9 place-items-center rounded-full shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--as-on-deep)_25%,transparent)] transition-colors hover:bg-white/10"
+                      >
+                        <Pencil size={15} aria-hidden="true" />
+                      </button>
                     </div>
-                    <small className="mt-2 block text-[13.5px] font-semibold text-[var(--as-on-deep-muted)]">
-                      {fmt(total)} of {count(target)}
-                    </small>
-                  </div>
-                  <div className="relative w-[108px] flex-none" data-ring="">
-                    <meter
-                      className="sr-only"
-                      min={0}
-                      max={100}
-                      value={Math.min(100, displayPct)}
-                      aria-labelledby={`${uid}-goal`}
-                    />
-                    <svg viewBox="0 0 100 100" className="block h-auto w-full -rotate-90" aria-hidden="true">
-                      <circle
-                        cx="50"
-                        cy="50"
-                        r={R}
-                        fill="none"
-                        strokeWidth={SW}
-                        stroke="color-mix(in oklab,var(--as-on-deep) 13%,transparent)"
-                      />
-                      <motion.circle
-                        cx="50"
-                        cy="50"
-                        r={R}
-                        fill="none"
-                        strokeWidth={SW}
-                        stroke="var(--as-coral)"
-                        strokeLinecap="round"
-                        strokeDasharray={C}
-                        initial={{ strokeDashoffset: C }}
-                        animate={{ strokeDashoffset: C * (1 - pct) }}
-                        transition={{ duration: 0.4, ease: EASE }}
-                      />
-                    </svg>
-                    <span className="absolute inset-0 grid place-items-center text-[var(--as-coral)]">
-                      <Sparkles size={24} aria-hidden="true" />
-                    </span>
-                  </div>
-                </div>
-                <div className="mt-5 grid grid-cols-2 gap-2 border-t border-[color-mix(in_oklab,var(--as-on-deep)_14%,transparent)] pt-4 text-[13px] font-semibold">
-                  <span className="flex flex-col gap-0.5">
-                    <span className="text-[var(--as-on-deep-muted)]">To go</span>
-                    <span className="flex items-center gap-2 text-[15px]">
-                      <i className="h-2 w-2 rounded-full bg-[var(--as-coral)]" />
-                      {pct >= 1 ? "Goal met" : count(remaining)}
-                    </span>
-                  </span>
-                  <span className="flex flex-col gap-0.5">
-                    <span className="text-[var(--as-on-deep-muted)]">{goal ? "Daily pace" : "Days left"}</span>
-                    <span className="text-[15px]">{goal ? format(stats.pace) : count(stats.daysLeft)}</span>
-                  </span>
-                </div>
-              </motion.div>
-              </>)}
+                    <motion.div
+                      key="view"
+                      className="mt-auto flex flex-col"
+                      initial={{ opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -6 }}
+                      transition={{ duration: 0.3, ease: EASE }}
+                    >
+                      <div className="flex items-center gap-4">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-baseline gap-0.5">
+                            <Num
+                              value={displayPct}
+                              className="as-goal-percent text-[48px] leading-none font-medium tracking-[-0.04em] sm:text-[56px]"
+                            />
+                            <span className="text-[18px] font-semibold text-[var(--as-on-deep-muted)]">%</span>
+                          </div>
+                          <small className="mt-2 block text-[13.5px] font-semibold text-[var(--as-on-deep-muted)]">
+                            {fmt(total)} of {count(target)}
+                          </small>
+                        </div>
+                        <div className="relative w-[108px] flex-none" data-ring="">
+                          <meter
+                            className="sr-only"
+                            min={0}
+                            max={100}
+                            value={Math.min(100, displayPct)}
+                            aria-labelledby={`${uid}-goal`}
+                          />
+                          <svg viewBox="0 0 100 100" className="block h-auto w-full -rotate-90" aria-hidden="true">
+                            <circle
+                              cx="50"
+                              cy="50"
+                              r={R}
+                              fill="none"
+                              strokeWidth={SW}
+                              stroke="color-mix(in oklab,var(--as-on-deep) 13%,transparent)"
+                            />
+                            <motion.circle
+                              cx="50"
+                              cy="50"
+                              r={R}
+                              fill="none"
+                              strokeWidth={SW}
+                              stroke="var(--as-coral)"
+                              strokeLinecap="round"
+                              strokeDasharray={C}
+                              initial={{ strokeDashoffset: C }}
+                              animate={{ strokeDashoffset: C * (1 - pct) }}
+                              transition={{ duration: 0.4, ease: EASE }}
+                            />
+                          </svg>
+                          <span className="absolute inset-0 grid place-items-center text-[var(--as-coral)]">
+                            <Sparkles size={24} aria-hidden="true" />
+                          </span>
+                        </div>
+                      </div>
+                      <div className="mt-5 grid grid-cols-2 gap-2 border-t border-[color-mix(in_oklab,var(--as-on-deep)_14%,transparent)] pt-4 text-[13px] font-semibold">
+                        <span className="flex flex-col gap-0.5">
+                          <span className="text-[var(--as-on-deep-muted)]">To go</span>
+                          <span className="flex items-center gap-2 text-[15px]">
+                            <i className="h-2 w-2 rounded-full bg-[var(--as-coral)]" />
+                            {pct >= 1 ? "Goal met" : count(remaining)}
+                          </span>
+                        </span>
+                        <span className="flex flex-col gap-0.5">
+                          <span className="text-[var(--as-on-deep-muted)]">{goal ? "Daily pace" : "Days left"}</span>
+                          <span className="text-[15px]">{goal ? format(stats.pace) : count(stats.daysLeft)}</span>
+                        </span>
+                      </div>
+                    </motion.div>
+                  </>
+                ))}
             </div>
           </div>
         )}
@@ -439,7 +458,7 @@ export default function ArdeoStreak({
                     : `Last ${weeksShown} weeks`}
               </h3>
               <p className="mt-0.5 text-[13px] font-medium text-[color:var(--muted-foreground)]">
-                {goal ? goal.name + " · " + stats.unit : scope}
+                {goal ? `${goal.name} · ${stats.unit}` : scope}
               </p>
             </div>
             <fieldset className="as-switch" aria-label="Activity view">

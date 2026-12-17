@@ -1,17 +1,18 @@
-import { categoryColorsAtom, palette, resolveCategoryColor } from "../goals/category-colors";
-import { CategoryGoals } from "./category-goals";
-import { targetFor } from "../goals/targets";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { ArrowLeftIcon, SlidersHorizontalIcon } from "@phosphor-icons/react";
-import { useTheme } from "../../utils/hooks/use-theme";
+import { useAtom, useAtomValue, useSetAtom } from "jotai";
+import { useEffect, useMemo, useRef, useState } from "react";
+import ArdeoStreak from "../../components/ui/ardeo-streak";
 import { completedActivityDocsAtom } from "../../utils/atoms/multi-document";
+import { haptic } from "../../utils/haptics";
+import { useTheme } from "../../utils/hooks/use-theme";
+import { categoryColorsAtom, palette, resolveCategoryColor } from "../goals/category-colors";
+import { GoalsDialog, Sheet } from "../goals/goals-dialog";
 import { historicalActivityAtom } from "../goals/historical-activity";
 import { goalsAtom, promptAtom } from "../goals/model";
-import { Sheet, GoalsDialog } from "../goals/goals-dialog";
+import { targetFor } from "../goals/targets";
 import { dateKey, dayLabel } from "../pages/navigation";
 import { activity, type Period } from "./activity";
-import ArdeoStreak from "../../components/ui/ardeo-streak";
+import { CategoryGoals } from "./category-goals";
 import "./dashboard.css";
 
 export default function Dashboard({ close }: { close: () => void }) {
@@ -69,7 +70,8 @@ export default function Dashboard({ close }: { close: () => void }) {
   const goal = available.find((g) => g.id === focusId);
   const weekly = goal && targetFor(goal, "weekly", today);
   const monthly = goal && targetFor(goal, "monthly", today);
-  const selected = weekly && monthly ? period : monthly ? "monthly" : weekly ? "weekly" : goal?.monthly ? "monthly" : "weekly";
+  const selected =
+    weekly && monthly ? period : monthly ? "monthly" : weekly ? "weekly" : goal?.monthly ? "monthly" : "weekly";
   const logChoices = active.id ? available : goals;
   useEffect(() => {
     if (!goal && focusId) choose("");
@@ -80,6 +82,7 @@ export default function Dashboard({ close }: { close: () => void }) {
     [data, docs, today, activeCategoryId, goal, selected, historical],
   );
   const change = (id: string) => {
+    haptic("selection");
     choose("");
     setCategory(id);
     inspect("");
@@ -98,7 +101,10 @@ export default function Dashboard({ close }: { close: () => void }) {
         return;
       const index = Number(e.key);
       const id = index === 0 ? "" : data.categories[index - 1]?.id;
-      if (id !== undefined) { choose(""); setCategory(id); }
+      if (id !== undefined) {
+        choose("");
+        setCategory(id);
+      }
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
@@ -115,6 +121,7 @@ export default function Dashboard({ close }: { close: () => void }) {
     else if (btnRight > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = btnRight - nav.clientWidth;
   }, [category]);
   const log = () => {
+    haptic("light");
     if (goal) prompt({ goalId: goal.id });
     else if (active.id && available.length === 1) prompt({ goalId: available[0].id });
     else if (logChoices.length) pick(true);
@@ -135,11 +142,24 @@ export default function Dashboard({ close }: { close: () => void }) {
     >
       <main>
         <header>
-          <button type="button" aria-label={goal ? "Back to category" : "Back to paper"} onClick={() => goal ? backToCategory() : close()}>
+          <button
+            type="button"
+            aria-label={goal ? "Back to category" : "Back to paper"}
+            onClick={() => {
+              haptic("light");
+              goal ? backToCategory() : close();
+            }}
+          >
             <ArrowLeftIcon />
           </button>
           <h1>Dashboard</h1>
-          <button type="button" onClick={() => setManage(true)}>
+          <button
+            type="button"
+            onClick={() => {
+              haptic("light");
+              setManage(true);
+            }}
+          >
             <SlidersHorizontalIcon />
             Goals
           </button>
@@ -153,7 +173,13 @@ export default function Dashboard({ close }: { close: () => void }) {
                   aria-hidden="true"
                   className="size-2 shrink-0 rounded-full"
                   style={{
-                    backgroundColor: palette[resolveCategoryColor(data.categories.find((c) => c.id === t.id), colors)],
+                    backgroundColor:
+                      palette[
+                        resolveCategoryColor(
+                          data.categories.find((c) => c.id === t.id),
+                          colors,
+                        )
+                      ],
                   }}
                 />
               )}
@@ -163,43 +189,70 @@ export default function Dashboard({ close }: { close: () => void }) {
         </nav>
         {goal && (
           <div className="dash-selection">
-            <button type="button" onClick={backToCategory}>All {active.name}</button>
+            <button type="button" onClick={backToCategory}>
+              All {active.name}
+            </button>
             <strong>{goal.name}</strong>
             {!!weekly && !!monthly && (
               <div>
                 {(["weekly", "monthly"] as const).map((p) => (
-                  <button type="button" key={p} aria-pressed={p === selected} onClick={() => setPeriod(p)}>
+                  <button
+                    type="button"
+                    key={p}
+                    aria-pressed={p === selected}
+                    onClick={() => {
+                      haptic("selection");
+                      setPeriod(p);
+                    }}
+                  >
                     {p === "weekly" ? "Week" : "Month"}
                   </button>
                 ))}
               </div>
             )}
             <small>
-              {!stats.target ? "No active target" : stats.goalRun.best
-                ? stats.goalRun.current +
-                  "-" +
-                  (selected === "weekly" ? "week" : "month") +
-                  " goal streak · Best " +
-                  stats.goalRun.best
-                : "First " + (selected === "weekly" ? "weekly" : "monthly") + " goal in progress"}
+              {!stats.target
+                ? "No active target"
+                : stats.goalRun.best
+                  ? stats.goalRun.current +
+                    "-" +
+                    (selected === "weekly" ? "week" : "month") +
+                    " goal streak · Best " +
+                    stats.goalRun.best
+                  : `First ${selected === "weekly" ? "weekly" : "monthly"} goal in progress`}
             </small>
           </div>
         )}
         <ArdeoStreak
-          coral={palette[resolveCategoryColor(data.categories.find((c) => c.id === active.id), colors)]}
+          coral={
+            palette[
+              resolveCategoryColor(
+                data.categories.find((c) => c.id === active.id),
+                colors,
+              )
+            ]
+          }
           stats={stats}
           theme={isDarkMode ? "dark" : "light"}
           scope={active.id ? active.name : "All activity"}
           onLog={log}
           canLog={!!logChoices.length}
-          categoryPanel={active.id && !goal ? (
-            <CategoryGoals categoryId={active.id} today={today} select={focusGoal} add={() => setManage("new")} />
-          ) : undefined}
+          categoryPanel={
+            active.id && !goal ? (
+              <CategoryGoals categoryId={active.id} today={today} select={focusGoal} add={() => setManage("new")} />
+            ) : undefined
+          }
           manage={() => setManage(goal ? "selected" : true)}
           inspect={inspect}
         />
       </main>
-      {manage && <GoalsDialog initialCategoryId={manage === "new" ? active.id : undefined} initialGoal={manage === "selected" ? goal : undefined} close={() => setManage(false)} />}
+      {manage && (
+        <GoalsDialog
+          initialCategoryId={manage === "new" ? active.id : undefined}
+          initialGoal={manage === "selected" ? goal : undefined}
+          close={() => setManage(false)}
+        />
+      )}
       {picker && (
         <Sheet title="Log progress" close={() => pick(false)}>
           <div className="sp-scroll">

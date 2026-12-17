@@ -25,8 +25,8 @@
   color-scheme: dark;
 }
 .dashboard main {
-  max-width: 928px;
-  padding: calc(clamp(16px, 4vh, 48px) + env(safe-area-inset-top, 0px)) 16px calc(48px + env(safe-area-inset-bottom, 0px));
+  max-width: 936px;
+  padding: calc(clamp(16px, 4vh, 48px) + env(safe-area-inset-top, 0px)) 20px calc(48px + env(safe-area-inset-bottom, 0px));
   margin: auto;
 }
 .dashboard main > header,
@@ -64,11 +64,21 @@
 .as-history button {
   min-height: 44px;
   min-width: 44px;
-  padding: 0 12px;
+  padding: 0 14px;
   border-radius: 12px;
   font-weight: 500;
   justify-content: center;
-  transition: background 0.16s;
+  transition:
+    background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 100ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.dashboard main > header button:active,
+.dashboard nav button:active,
+.dash-selection button:active,
+.as-history button:active {
+  transform: scale(0.97);
 }
 .dashboard main > header button,
 .dashboard nav button,
@@ -81,26 +91,33 @@
   height: 19px;
 }
 .dashboard main > header button:first-child {
-  margin-left: -10px;
+  margin-left: -4px;
 }
 .dashboard main > header button:last-child {
-  margin-right: -8px;
+  margin-right: -2px;
 }
 .dashboard nav {
-  margin: 12px 0 18px;
+  margin: 14px 0 20px;
+  padding: 4px 2px;
   overflow-x: auto;
-  scrollbar-width: thin;
-  gap: 3px;
+  scrollbar-width: none;
+  gap: 8px;
+}
+.dashboard nav::-webkit-scrollbar {
+  display: none;
 }
 .dashboard nav button {
   white-space: nowrap;
+  gap: 7px;
+  padding: 0 15px;
+  border-radius: 11px;
 }
 .dashboard kbd {
-  font: 12px system-ui;
-  opacity: 0.8;
-  border: 1px solid color-mix(in srgb, currentColor 28%, transparent);
-  padding: 0 5px;
-  border-radius: 5px;
+  font: 500 11px/1.3 "Inter", system-ui, sans-serif;
+  opacity: 0.78;
+  border: 1px solid color-mix(in srgb, currentColor 26%, transparent);
+  padding: 1px 6px;
+  border-radius: 6px;
 }
 .dashboard main > header button:hover,
 .dashboard nav button:hover,
@@ -113,6 +130,7 @@
 .dash-selection button[aria-pressed="true"] {
   color: var(--background);
   background: var(--foreground);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--foreground) 18%, transparent);
 }
 .dash-selection {
   margin: -6px 0 12px;
@@ -174,18 +192,23 @@
 }
 @media (max-width: 560px) {
   .dashboard main {
-    padding: calc(12px + env(safe-area-inset-top, 0px)) 10px calc(36px + env(safe-area-inset-bottom, 0px));
+    padding: calc(14px + env(safe-area-inset-top, 0px)) 16px calc(36px + env(safe-area-inset-bottom, 0px));
+  }
+  .dashboard main > header button:first-child,
+  .dashboard main > header button:last-child {
+    margin-inline: 0;
   }
   .dashboard nav {
-    margin: 8px 0 16px;
+    margin: 10px 0 18px;
+    gap: 8px;
   }
   .dashboard .as-root {
-    padding: 8px;
+    padding: 10px;
     border-radius: 25px;
   }
   .dashboard .as-coral,
   .dashboard .as-navy {
-    padding: 16px;
+    padding: 18px;
   }
   .dashboard .as-coral button {
     padding: 0 14px;
@@ -224,27 +247,44 @@
 .category-heading button {
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
-  margin: -6px;
+  width: 40px;
+  height: 40px;
+  margin: -4px;
+  border-radius: 10px;
+  transition: background-color 140ms ease, transform 100ms ease;
+}
+.category-heading button:hover {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.category-heading button:active {
+  transform: scale(0.94);
 }
 .category-goal {
   position: relative;
   text-align: left;
   display: grid;
-  width: 100%;
-  gap: 3px;
+  width: calc(100% + 16px);
+  margin-inline: -8px;
+  gap: 4px;
   min-height: 44px;
-  padding: 9px 24px 9px 0;
+  padding: 10px 30px 10px 10px;
+  border-radius: 10px;
   font-size: 14px;
   overflow-wrap: anywhere;
+  transition: background-color 140ms ease, transform 100ms ease;
+}
+.category-goal:hover {
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+.category-goal:active {
+  transform: scale(0.99);
 }
 .category-goal > svg {
   position: absolute;
   top: 50%;
-  right: 2px;
+  right: 8px;
   transform: translateY(-50%);
-  opacity: .6;
+  opacity: 0.6;
 }
 .category-goal > span {
   font-size: 12px;
