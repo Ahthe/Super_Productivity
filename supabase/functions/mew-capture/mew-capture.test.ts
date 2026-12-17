@@ -1172,8 +1172,8 @@ test("18. validates and sanitizes gym workout, calorie, bodyweight, and fitness 
   ]);
 });
 
-test("19. disables runaway thinking tokens on Gemini 2.5/3.x and keeps coaching prompt compact for low TTFT", async () => {
-  let capturedGenConfig: Record<string, unknown> = {};
+test("19. sets model-appropriate thinkingConfig, retries cleanly on 400 rejection, and keeps coaching prompt compact", async () => {
+  const capturedConfigs: Array<Record<string, unknown>> = [];
   let capturedPromptLen = 0;
 
   const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1185,8 +1185,12 @@ test("19. disables runaway thinking tokens on Gemini 2.5/3.x and keeps coaching 
       systemInstruction?: { parts?: Array<{ text?: string }> };
       generationConfig?: Record<string, unknown>;
     };
-    capturedGenConfig = body.generationConfig ?? {};
+    capturedConfigs.push(body.generationConfig ?? {});
     capturedPromptLen = body.systemInstruction?.parts?.[0]?.text?.length ?? 0;
+    // Simulate a model variant rejecting thinkingConfig on the first try -> must auto-retry without it!
+    if (capturedConfigs.length === 1 && body.generationConfig?.thinkingConfig) {
+      return new Response(JSON.stringify({ error: { message: "thinkingLevel not supported" } }), { status: 400 });
+    }
     return new Response(
       JSON.stringify({
         candidates: [
@@ -1201,23 +1205,25 @@ test("19. disables runaway thinking tokens on Gemini 2.5/3.x and keeps coaching 
     );
   }) as typeof fetch;
 
-  const req = new Request("https://example.supabase.co/functions/v1/mew-capture", {
-    method: "POST",
-    headers: {
-      Authorization: "Bearer valid-jwt",
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      text: "Hey Mew",
-      localDate: "2026-12-17",
-      timeZone: "America/New_York",
-      locale: "en-US",
-      assistant: { intent: "coaching", todayOpen: 2 },
-    }),
-  });
+  const makeReq = () =>
+    new Request("https://example.supabase.co/functions/v1/mew-capture", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer valid-jwt",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        text: "Hey Mew",
+        localDate: "2026-12-17",
+        timeZone: "America/New_York",
+        locale: "en-US",
+        assistant: { intent: "coaching", todayOpen: 2 },
+      }),
+    });
 
-  const res = await handleMewCapture(
-    req,
+  // Gemini 3.x uses thinkingLevel: "LOW" and falls back cleanly if a variant returns 400
+  const res3 = await handleMewCapture(
+    makeReq(),
     {
       SUPABASE_URL: "https://example.supabase.co",
       SUPABASE_ANON_KEY: "anon-key",
@@ -1227,8 +1233,46 @@ test("19. disables runaway thinking tokens on Gemini 2.5/3.x and keeps coaching 
     { fetchImpl: mockFetch, rateLimiter: new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 100 }) },
   );
 
-  assert.equal(res.status, 200);
-  assert.deepEqual(capturedGenConfig.thinkingConfig, { thinkingBudget: 0 });
-  assert.equal(capturedGenConfig.maxOutputTokens, 512);
+  assert.equal(res3.status, 200);
+  assert.equal(capturedConfigs.length, 2);
+  assert.deepEqual(capturedConfigs[0].thinkingConfig, { thinkingLevel: "LOW" });
+  assert.equal(capturedConfigs[0].maxOutputTokens, 1024);
+  assert.equal(capturedConfigs[1].thinkingConfig, undefined);
   assert.ok(capturedPromptLen < 8500, `coaching prompt should stay compact for fast TTFT, got ${capturedPromptLen}`);
+
+  // Gemini 2.5 Flash uses thinkingBudget: 0
+  capturedConfigs.length = 0;
+  const okFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/auth/v1/user")) {
+      return new Response(JSON.stringify({ id: "user-fast-2" }), { status: 200 });
+    }
+    const body = JSON.parse(String(init?.body ?? "{}")) as { generationConfig?: Record<string, unknown> };
+    capturedConfigs.push(body.generationConfig ?? {});
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [{ text: JSON.stringify({ transcript: "Hey Mew", reply: "Ready!", tasks: [], clarification: null }) }],
+            },
+          },
+        ],
+      }),
+      { status: 200 },
+    );
+  }) as typeof fetch;
+
+  const res25 = await handleMewCapture(
+    makeReq(),
+    {
+      SUPABASE_URL: "https://example.supabase.co",
+      SUPABASE_ANON_KEY: "anon-key",
+      GEMINI_API_KEY: "test-gemini-key",
+      GEMINI_MODEL: "gemini-2.5-flash",
+    },
+    { fetchImpl: okFetch, rateLimiter: new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 100 }) },
+  );
+  assert.equal(res25.status, 200);
+  assert.deepEqual(capturedConfigs[0].thinkingConfig, { thinkingBudget: 0 });
 });

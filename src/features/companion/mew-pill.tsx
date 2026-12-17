@@ -191,8 +191,22 @@ function activeDocId() {
 
 async function clientForUser(owner: string | null) {
   const client = getSupabaseClient();
-  if (!owner || !client || (await client.auth.getSession()).data.session?.user.id !== owner) {
+  if (!owner || !client) {
     throw new Error("Sign in required");
+  }
+  const { data } = await client.auth.getSession();
+  const session = data.session;
+  if (!session || session.user.id !== owner) {
+    throw new Error("Sign in required");
+  }
+  // Proactively refresh expiring/expired JWT when resuming an older conversation or idle PWA tab
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (typeof session.expires_at === "number" && session.expires_at - nowSec < 60) {
+    try {
+      await client.auth.refreshSession();
+    } catch {
+      // Fall through and let the invoke attempt handle auth status
+    }
   }
   return client;
 }
@@ -755,6 +769,20 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
         body: requestBody,
       });
       if (signal.aborted) return;
+      // Transparently refresh JWT & retry once on 401 so returning to an existing conversation never breaks
+      const invokeStatus = (error as { context?: Response } | null)?.context?.status;
+      if (invokeStatus === 401) {
+        const refreshed = await client.auth.refreshSession().catch(() => null);
+        if (!signal.aborted && refreshed?.data?.session?.access_token) {
+          const retryAuth = await client.functions.invoke<Answer>("mew-capture", {
+            signal,
+            body: requestBody,
+          });
+          data = retryAuth.data;
+          error = retryAuth.error;
+        }
+      }
+      if (signal.aborted) return;
       if (error || !data || !Array.isArray(data.tasks)) throw error ?? new Error("Invalid response");
 
       // If audio came back empty (e.g., transient OS mic mute after returning from background)
@@ -1094,6 +1122,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
       if (signal.aborted && !timedOut) return;
       requestCtrl.current = null;
       const status = (err as { context?: Response })?.context?.status;
+      const isAuthErr = status === 401 || status === 403 || (err instanceof Error && err.message === "Sign in required");
       if (payload.text?.trim()) {
         setFallbackTaskText(payload.text.trim());
       }
@@ -1102,7 +1131,9 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
           ? "Mew timed out waiting for a reply. Tap the orb to retry."
           : status === 429
             ? "Mew reached its rate limit. Try again in a moment."
-            : "Mew couldn’t connect right now. Check sign-in and retry.",
+            : isAuthErr
+              ? "Session expired. Please sign in again and retry."
+              : "Mew couldn’t reach the coach right now. Tap the orb to retry.",
       );
       setMode("ready");
     }

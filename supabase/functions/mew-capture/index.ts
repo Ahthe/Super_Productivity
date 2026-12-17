@@ -383,8 +383,26 @@ export async function handleMewCapture(
     ? composeCoachPrompt(resolvedIntent, { hasSources: assistantCtx.hasSources, includeMemory: true })
     : buildSystemInstruction(input);
 
-  const supportsThinkingBudget = /^gemini-(?:2\.5|3)/i.test(model);
-  const geminiPayload = {
+  const thinkingConfig = /^gemini-2\.5-flash/i.test(model)
+    ? { thinkingBudget: 0 }
+    : /^gemini-[3-9]/i.test(model)
+      ? { thinkingLevel: "LOW" }
+      : undefined;
+
+  const baseGenerationConfig: Record<string, unknown> = {
+    temperature: assistantCtx
+      ? resolvedIntent === "navigation" || resolvedIntent === "capture" || resolvedIntent === "complete"
+        ? 0.25
+        : 0.45
+      : 0.1,
+    maxOutputTokens: 1024,
+    responseMimeType: "application/json",
+    responseSchema: assistantCtx
+      ? { ...GEMINI_RESPONSE_SCHEMA, required: [...GEMINI_RESPONSE_SCHEMA.required, "reply"] }
+      : GEMINI_RESPONSE_SCHEMA,
+  };
+
+  const buildGeminiPayload = (includeThinking: boolean) => ({
     systemInstruction: {
       parts: [{ text: systemText }],
     },
@@ -411,20 +429,12 @@ export async function handleMewCapture(
       },
     ],
     generationConfig: {
-      temperature: assistantCtx
-        ? resolvedIntent === "navigation" || resolvedIntent === "capture" || resolvedIntent === "complete"
-          ? 0.25
-          : 0.45
-        : 0.1,
-      maxOutputTokens: 512,
-      ...(supportsThinkingBudget ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
-      responseMimeType: "application/json",
-      responseSchema: assistantCtx
-        ? { ...GEMINI_RESPONSE_SCHEMA, required: [...GEMINI_RESPONSE_SCHEMA.required, "reply"] }
-        : GEMINI_RESPONSE_SCHEMA,
+      ...baseGenerationConfig,
+      ...(includeThinking && thinkingConfig ? { thinkingConfig } : {}),
     },
-  };
+  });
 
+  const startedAt = now();
   let geminiRes: Response;
   try {
     geminiRes = await fetchWithTimeout(
@@ -436,10 +446,29 @@ export async function handleMewCapture(
           "Content-Type": "application/json",
           "x-goog-api-key": apiKey,
         },
-        body: JSON.stringify(geminiPayload),
+        body: JSON.stringify(buildGeminiPayload(Boolean(thinkingConfig))),
       },
       timeoutMs,
     );
+    // Automatic safety fallback: if any Gemini model variant rejects thinkingConfig with HTTP 400,
+    // immediately retry once without thinkingConfig so Mew NEVER fails on model parameter changes.
+    if (geminiRes.status === 400 && thinkingConfig) {
+      const remainingMs = Math.max(3000, timeoutMs - Math.max(0, now() - startedAt));
+      await geminiRes.body?.cancel?.().catch(() => undefined);
+      geminiRes = await fetchWithTimeout(
+        fetchImpl,
+        geminiUrl,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": apiKey,
+          },
+          body: JSON.stringify(buildGeminiPayload(false)),
+        },
+        remainingMs,
+      );
+    }
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
       return jsonResponse(
