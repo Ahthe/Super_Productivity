@@ -9,7 +9,7 @@ import { resolveVerifiedNotificationDeepLink } from "../features/notifications/p
 import { authStateAtom } from "../features/sync/auth";
 import { accountIdFromScope, scope } from "../features/sync/scope";
 import { SyncCoordinator } from "../features/sync/sync-coordinator";
-import { dateKey, type PageAction } from "../features/pages/navigation";
+import { dateKey, pageTitle, type PageAction } from "../features/pages/navigation";
 import { lazy, Suspense } from "react";
 import { domAnimation, LazyMotion } from "motion/react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -23,6 +23,7 @@ import { CommandMenu } from "../features/menu/command-menu";
 import { SystemMenu } from "../features/menu/system-menu";
 import { useDocumentPictureInPicture } from "../features/picture-in-picture/use-document-picture-in-picture";
 import { HoursDisplay } from "../features/time-display/hours-display";
+import { MewPill } from "../features/companion/mew-pill";
 import { BatcatButton } from "../features/companion/batcat-button";
 import { editorContentAtom } from "../utils/atoms/editor";
 import { Footer } from "../utils/components/footer";
@@ -78,7 +79,8 @@ export const EditorPage = () => {
   const [focusSheetMode, setFocusSheetMode] = useState<"pomodoro" | "deepwork">("pomodoro");
   const [systemMenuOpen, setSystemMenuOpen] = useState(false);
   // Track any modal being open (excluding a panel already dismissing while IDB flushes)
-  const isAnyModalOpen = historyModalOpen || focusSheetOpen || (!!panel && !panelLeaving);
+  const [capture, setCapture] = useState<{ destination: string; add: (text: string) => boolean } | null>(null);
+  const isAnyModalOpen = !!capture || historyModalOpen || focusSheetOpen || (!!panel && !panelLeaving);
   const { isCommandMenuOpen, closeCommandMenu } = useCommandK(isAnyModalOpen);
   const hasTransientOverlay = isAnyModalOpen || isCommandMenuOpen || systemMenuOpen;
   const multiEditorRef = useRef<MultiEditorRef>(null);
@@ -249,6 +251,10 @@ export const EditorPage = () => {
 
   useEffect(() => {
     const onPopState = () => {
+      if (capture) {
+        setCapture(null);
+        return;
+      }
       if (isCommandMenuOpen) {
         closeCommandMenu();
         restoreEditorFocus("command-menu-close");
@@ -273,7 +279,7 @@ export const EditorPage = () => {
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [isCommandMenuOpen, closeCommandMenu, restoreEditorFocus, historyModalOpen, focusSheetOpen, closeFocusSheet, panel, closePanel, systemMenuOpen]);
+  }, [capture, isCommandMenuOpen, closeCommandMenu, restoreEditorFocus, historyModalOpen, focusSheetOpen, closeFocusSheet, panel, closePanel, systemMenuOpen]);
 
   return (
     <LazyMotion features={domAnimation} strict>
@@ -367,13 +373,33 @@ export const EditorPage = () => {
               />
               <BatcatButton
                 onClick={() => {
-                  if (isTouchInteraction()) blurEditor();
-                  window.dispatchEvent(new CustomEvent("sp-open-system-section", { detail: "Account & sync" }));
+                  const view = getEditorView();
+                  if (!view) return;
+                  blurEditor();
+                  const store = getDefaultStore();
+                  const page = store.get(documentsAtom)[store.get(activeDocumentIndexAtom)];
+                  setCapture({
+                    destination: editorMode === "multi" && page ? pageTitle(page) : "this page",
+                    add: (text) => {
+                      if (view !== getEditorView() || !view.dom.isConnected || view.state.readOnly) return false;
+                      const end = view.state.doc.length;
+                      const prefix = view.state.doc.lineAt(end).length ? "\n" : "";
+                      const task = prefix + "- [ ] " + text;
+                      view.dispatch({
+                        changes: { from: end, insert: task },
+                        selection: { anchor: end + task.length },
+                        scrollIntoView: true,
+                        userEvent: "input.paste",
+                      });
+                      return true;
+                    },
+                  });
                 }}
               />
             </>
           }
         />
+        {capture && <MewPill {...capture} dismiss={() => setCapture(null)} />}
         <LogDialog />
         <SyncCoordinator />
         {panel === "dashboard" ? (

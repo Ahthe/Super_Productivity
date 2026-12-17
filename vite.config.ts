@@ -84,6 +84,7 @@ export default defineConfig({
             urlPattern: ({ url, request }) =>
               url.hostname.endsWith(".supabase.co") ||
               url.hostname.endsWith(".supabase.in") ||
+              url.pathname === "/auth/google-calendar/callback" ||
               url.pathname.startsWith("/auth/v1/") ||
               url.pathname.startsWith("/rest/v1/") ||
               url.pathname.startsWith("/realtime/v1/") ||

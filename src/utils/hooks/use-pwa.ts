@@ -95,10 +95,13 @@ export function consumeEditorCheckpoint(docId?: string): PwaRestoreCheckpoint | 
  */
 class PwaLifecycleController {
   private initialized = false;
+  private lastRefresh = 0;
+  private firstInteraction = false;
   private registrationPromise: Promise<ServiceWorkerRegistration | null> | null = null;
   private waitingWorker: ServiceWorker | null = null;
   private controllerActivatedPendingReload = false;
   private userRequestedUpdate = false;
+  private automaticActivation = false;
   private reloading = false;
   private promptedUpdateKey: string | null = null;
   private lastEditorInputAt = 0;
@@ -111,6 +114,11 @@ class PwaLifecycleController {
   public ensureInitialized(): void {
     if (this.initialized || typeof window === "undefined") return;
     this.initialized = true;
+
+    const markInteraction = () => { this.firstInteraction = true; };
+    for (const type of ["keydown", "pointerdown", "input", "compositionstart"]) {
+      document.addEventListener(type, markInteraction, { capture: true, passive: true, once: true });
+    }
 
     // Track editor typing and IME composition passively so updates never interrupt writing
     const onInput = (event: Event) => {
@@ -246,7 +254,7 @@ class PwaLifecycleController {
       if (this.userRequestedUpdate) {
         // Re-verify safety immediately before reloading, even on user-initiated update
         void this.isSafeToReloadNow(false).then((safe) => {
-          if (safe) {
+          if (safe && !(this.automaticActivation && this.firstInteraction)) {
             this.performSafeReload();
           } else {
             this.userRequestedUpdate = false;
@@ -265,13 +273,28 @@ class PwaLifecycleController {
 
     navigator.serviceWorker.addEventListener("controllerchange", onControllerChange);
 
+    // A standalone app often comes back from suspension without a navigation.
+    const resume = () => {
+      if (document.hidden || !navigator.onLine || this.reloading) return;
+      void this.registrationPromise?.then((reg) => {
+        if (!reg) return;
+        if (reg.waiting) this.onUpdateDetected(reg.waiting);
+        if (reg.installing || reg.waiting || Date.now() - this.lastRefresh < 60000) return;
+        this.lastRefresh = Date.now();
+        void reg.update().catch(() => { this.lastRefresh = 0; });
+      });
+    };
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("pageshow", resume);
+    window.addEventListener("online", resume);
+
     this.registrationPromise = navigator.serviceWorker
-      .register("/sw.js", { scope: "/" })
+      .register("/sw.js", { scope: "/", updateViaCache: "none" })
       .then((registration) => {
         if (registration.waiting && navigator.serviceWorker.controller) {
           this.onUpdateDetected(registration.waiting);
         }
-        registration.addEventListener("updatefound", () => {
+        const watchInstalling = () => {
           const installing = registration.installing;
           if (!installing) return;
           installing.addEventListener("statechange", () => {
@@ -279,7 +302,13 @@ class PwaLifecycleController {
               this.onUpdateDetected(installing);
             }
           });
-        });
+        };
+        registration.addEventListener("updatefound", watchInstalling);
+        watchInstalling();
+        if (navigator.serviceWorker.controller && !registration.waiting && !registration.installing) {
+          this.lastRefresh = Date.now();
+          void registration.update().catch(() => { this.lastRefresh = 0; });
+        }
         return registration;
       })
       .catch(() => null);
@@ -291,7 +320,7 @@ class PwaLifecycleController {
   }
 
   private scheduleSafePromptCheck(): void {
-    if (this.reloading) return;
+    if (this.reloading || this.userRequestedUpdate) return;
     if (!this.waitingWorker && !this.controllerActivatedPendingReload) return;
 
     if (this.retryTimer) {
@@ -307,7 +336,7 @@ class PwaLifecycleController {
   }
 
   private async tryPromptUpdate(): Promise<void> {
-    if (this.reloading) return;
+    if (this.reloading || this.userRequestedUpdate) return;
     if (!this.waitingWorker && !this.controllerActivatedPendingReload) return;
 
     const safe = await this.isSafeToReloadNow(true);
@@ -320,6 +349,20 @@ class PwaLifecycleController {
         }, IDLE_RETRY_MS);
       }
       return;
+    }
+
+    // Fresh installed launches can finish an update before editing starts.
+    // Once touched, leave the user in control for the rest of this session.
+    if (isRunningStandalone() && !this.firstInteraction && !document.hidden &&
+        !this.userRequestedUpdate && !document.querySelector('[role="dialog"], dialog[open]')) {
+      if (this.controllerActivatedPendingReload) {
+        this.performSafeReload();
+        return;
+      }
+      if (this.waitingWorker) {
+        await this.activateWaitingUpdate(this.waitingWorker, true);
+        return;
+      }
     }
 
     if (this.controllerActivatedPendingReload) {
@@ -361,8 +404,13 @@ class PwaLifecycleController {
     });
   }
 
-  private async activateWaitingUpdate(waiting: ServiceWorker): Promise<void> {
-    const safe = await this.isSafeToReloadNow(false);
+  private async activateWaitingUpdate(waiting: ServiceWorker, automatic = false): Promise<void> {
+    const safe = await this.isSafeToReloadNow(automatic);
+    if (automatic && (!safe || this.firstInteraction || document.hidden)) {
+      this.scheduleSafePromptCheck();
+      return;
+    }
+    this.automaticActivation = automatic;
     if (!safe) {
       toast("Changes are still saving or syncing. Try updating again in a moment.");
       return;

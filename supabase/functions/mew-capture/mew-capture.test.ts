@@ -1,0 +1,696 @@
+import assert from "node:assert/strict";
+import {
+  encodeBase64,
+  extractAdtsAacFromMp4,
+  isSilentPcmWav,
+  prepareAudioPayload,
+} from "./audio.ts";
+import {
+  handleMewCapture,
+  type MewCaptureEnv,
+} from "./index.ts";
+import { SlidingWindowRateLimiter } from "./rate-limit.ts";
+import { validateModelOutput } from "./schema.ts";
+
+// ============================================================================
+// Synthetic audio builders (zero external fixtures, pure in-memory bytes)
+// ============================================================================
+
+function makePcmWav(samples: Int16Array, sampleRate = 16000): Uint8Array {
+  const dataBytes = samples.length * 2;
+  const buf = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buf);
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+  };
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + dataBytes, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true); // 16-bit
+  writeStr(36, "data");
+  view.setUint32(40, dataBytes, true);
+  for (let i = 0; i < samples.length; i++) {
+    view.setInt16(44 + i * 2, samples[i], true);
+  }
+  return new Uint8Array(buf);
+}
+
+function makeToneWav(): Uint8Array {
+  const samples = new Int16Array(800);
+  for (let i = 0; i < samples.length; i++) {
+    samples[i] = Math.round(Math.sin((2 * Math.PI * 440 * i) / 16000) * 12000);
+  }
+  return makePcmWav(samples);
+}
+
+function makeSilentWav(): Uint8Array {
+  return makePcmWav(new Int16Array(800));
+}
+
+function makeWebmBytes(): Uint8Array {
+  const bytes = new Uint8Array(96);
+  bytes[0] = 0x1a;
+  bytes[1] = 0x45;
+  bytes[2] = 0xdf;
+  bytes[3] = 0xa3;
+  bytes.set([0x9f, 0x42, 0x86, 0x81, 0x01], 4);
+  return bytes;
+}
+
+function makeBox(type: string, payload: Uint8Array): Uint8Array {
+  const out = new Uint8Array(8 + payload.length);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, out.length, false);
+  for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+  out.set(payload, 8);
+  return out;
+}
+
+function concatBytes(...parts: Uint8Array[]): Uint8Array {
+  const total = parts.reduce((sum, p) => sum + p.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const p of parts) {
+    out.set(p, offset);
+    offset += p.length;
+  }
+  return out;
+}
+
+/**
+ * Builds a minimal valid ISO BMFF (`audio/mp4`) with `ftyp`, `mdat` (2 AAC frames),
+ * and `moov/trak/mdia/minf/stbl` (`stsd/mp4a/esds`, `stsz`, `stsc`, `stco`)
+ * so we can verify real MP4/AAC -> ADTS `audio/aac` conversion.
+ */
+function makeSyntheticMp4Aac(): { mp4: Uint8Array; frames: [Uint8Array, Uint8Array] } {
+  const ftyp = makeBox("ftyp", new Uint8Array([0x4d, 0x34, 0x41, 0x20, 0, 0, 0, 0, 0x69, 0x73, 0x6f, 0x6d]));
+  const frame1 = new Uint8Array([0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c, 0x55, 0x66]);
+  const frame2 = new Uint8Array([0x21, 0x11, 0x05, 0x61, 0x8d, 0x1d, 0x77, 0x88, 0x99]);
+  const mdat = makeBox("mdat", concatBytes(frame1, frame2));
+  const mdatPayloadOffset = ftyp.length + 8;
+
+  // esds: 4-byte fullbox header + DecoderSpecificInfo tag 0x05, len 2, AAC-LC (2), 44100Hz (4), mono (1)
+  // audioObjectType=2 (00010), freqIndex=4 (0100), channelConfig=1 (0001) -> 0x12 0x08
+  const esdsPayload = new Uint8Array([0, 0, 0, 0, 0x05, 0x02, 0x12, 0x08]);
+  const esds = makeBox("esds", esdsPayload);
+  const mp4aHeader = new Uint8Array(28);
+  const mp4a = makeBox("mp4a", concatBytes(mp4aHeader, esds));
+  const stsdHeader = new Uint8Array([0, 0, 0, 0, 0, 0, 0, 1]);
+  const stsd = makeBox("stsd", concatBytes(stsdHeader, mp4a));
+
+  const stszBuf = new Uint8Array(12 + 8);
+  const stszView = new DataView(stszBuf.buffer);
+  stszView.setUint32(4, 0, false);
+  stszView.setUint32(8, 2, false);
+  stszView.setUint32(12, frame1.length, false);
+  stszView.setUint32(16, frame2.length, false);
+  const stsz = makeBox("stsz", stszBuf);
+
+  const stscBuf = new Uint8Array(8 + 12);
+  const stscView = new DataView(stscBuf.buffer);
+  stscView.setUint32(4, 1, false);
+  stscView.setUint32(8, 1, false); // first_chunk
+  stscView.setUint32(12, 2, false); // samples_per_chunk
+  stscView.setUint32(16, 1, false); // sample_desc_idx
+  const stsc = makeBox("stsc", stscBuf);
+
+  const stcoBuf = new Uint8Array(8 + 4);
+  const stcoView = new DataView(stcoBuf.buffer);
+  stcoView.setUint32(4, 1, false);
+  stcoView.setUint32(8, mdatPayloadOffset, false);
+  const stco = makeBox("stco", stcoBuf);
+
+  const stbl = makeBox("stbl", concatBytes(stsd, stsz, stsc, stco));
+  const minf = makeBox("minf", stbl);
+  const mdia = makeBox("mdia", minf);
+  const trak = makeBox("trak", mdia);
+  const moov = makeBox("moov", trak);
+
+  return { mp4: concatBytes(ftyp, mdat, moov), frames: [frame1, frame2] };
+}
+
+// ============================================================================
+// Shared test helpers
+// ============================================================================
+
+const BASE_ENV: MewCaptureEnv = {
+  SUPABASE_URL: "https://example.supabase.co",
+  SUPABASE_ANON_KEY: "sb_publishable_test_key",
+  GEMINI_API_KEY: "AIza-test-secret-never-log",
+  GEMINI_MODEL: "gemini-2.5-flash",
+  ALLOWED_ORIGINS: "https://super-productivity-sigma.vercel.app",
+};
+
+function makeAuthRequest(body: unknown, overrides?: {
+  token?: string | null;
+  origin?: string;
+  method?: string;
+  rawBody?: string;
+}): Request {
+  const headers = new Headers({
+    "Content-Type": "application/json",
+  });
+  if (overrides?.origin !== undefined) {
+    if (overrides.origin) headers.set("Origin", overrides.origin);
+  } else {
+    headers.set("Origin", "https://super-productivity-sigma.vercel.app");
+  }
+  if (overrides?.token !== null) {
+    headers.set("Authorization", `Bearer ${overrides?.token ?? "valid-user-jwt"}`);
+  }
+  return new Request("https://example.supabase.co/functions/v1/mew-capture", {
+    method: overrides?.method ?? "POST",
+    headers,
+    body: overrides?.rawBody !== undefined ? overrides.rawBody : JSON.stringify(body),
+  });
+}
+
+function makeMockFetch(options: {
+  authOk?: boolean;
+  userId?: string;
+  geminiStatus?: number;
+  geminiJson?: unknown;
+  geminiText?: string;
+  delayMs?: number;
+  onGeminiRequest?: (url: string, init?: RequestInit) => void;
+}): typeof fetch {
+  return (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+
+    if (url.endsWith("/auth/v1/user")) {
+      if (options.authOk === false) {
+        return new Response(JSON.stringify({ message: "Invalid JWT" }), { status: 401 });
+      }
+      return new Response(JSON.stringify({ id: options.userId ?? "user-123" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    if (url.includes("generativelanguage.googleapis.com")) {
+      options.onGeminiRequest?.(url, init);
+      if (options.delayMs) {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, options.delayMs);
+          init?.signal?.addEventListener("abort", () => {
+            clearTimeout(timer);
+            const err = new Error("Aborted");
+            err.name = "AbortError";
+            reject(err);
+          });
+        });
+      }
+      const status = options.geminiStatus ?? 200;
+      if (status !== 200) {
+        return new Response(JSON.stringify({ error: { message: "Upstream error" } }), { status });
+      }
+      const text = options.geminiText ?? JSON.stringify(options.geminiJson);
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text }] } }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  }) as typeof fetch;
+}
+
+// ============================================================================
+// Tests (compatible with `deno test`)
+// ============================================================================
+
+const test = (globalThis as unknown as {
+  Deno: { test: (name: string, fn: () => Promise<void> | void) => void };
+}).Deno.test;
+
+test("1. rejects unauthorized users without calling Gemini", async () => {
+  let geminiCalled = false;
+  const fetchImpl = makeMockFetch({
+    authOk: false,
+    onGeminiRequest: () => {
+      geminiCalled = true;
+    },
+  });
+
+  // Missing Authorization header
+  const res1 = await handleMewCapture(
+    makeAuthRequest({ text: "Buy milk", localDate: "2026-12-16", timeZone: "America/Detroit" }, { token: null }),
+    BASE_ENV,
+    { fetchImpl, rateLimiter: new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 10 }) },
+  );
+  assert.equal(res1.status, 401);
+  assert.equal((await res1.json()).code, "UNAUTHORIZED");
+
+  // Invalid bearer token rejected by Supabase Auth
+  const res2 = await handleMewCapture(
+    makeAuthRequest({ text: "Buy milk", localDate: "2026-12-16", timeZone: "America/Detroit" }, { token: "bad-jwt" }),
+    BASE_ENV,
+    { fetchImpl, rateLimiter: new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 10 }) },
+  );
+  assert.equal(res2.status, 401);
+  assert.equal((await res2.json()).code, "UNAUTHORIZED");
+  assert.equal(geminiCalled, false);
+});
+
+test("2. restricts disallowed browser origins and answers CORS preflight for allowed origins", async () => {
+  const resDenied = await handleMewCapture(
+    makeAuthRequest(
+      { text: "Hello", localDate: "2026-12-16", timeZone: "America/Detroit" },
+      { origin: "https://evil.example.com" },
+    ),
+    BASE_ENV,
+    { fetchImpl: makeMockFetch({}) },
+  );
+  assert.equal(resDenied.status, 403);
+  assert.equal((await resDenied.json()).code, "ORIGIN_NOT_ALLOWED");
+
+  const resOptions = await handleMewCapture(
+    new Request("https://example.supabase.co/functions/v1/mew-capture", {
+      method: "OPTIONS",
+      headers: { Origin: "https://super-productivity-sigma.vercel.app" },
+    }),
+    BASE_ENV,
+    { fetchImpl: makeMockFetch({}) },
+  );
+  assert.equal(resOptions.status, 204);
+  assert.equal(
+    resOptions.headers.get("Access-Control-Allow-Origin"),
+    "https://super-productivity-sigma.vercel.app",
+  );
+});
+
+test("3. returns no tasks for silence (both silent WAV short-circuit and empty model transcript)", async () => {
+  let geminiCalls = 0;
+  const silentWav = makeSilentWav();
+  assert.equal(isSilentPcmWav(silentWav), true);
+
+  const resWav = await handleMewCapture(
+    makeAuthRequest({
+      audioBase64: encodeBase64(silentWav),
+      mimeType: "audio/wav",
+      locale: "en-US",
+      timeZone: "America/Detroit",
+      localDate: "2026-12-16",
+    }),
+    BASE_ENV,
+    {
+      fetchImpl: makeMockFetch({
+        onGeminiRequest: () => {
+          geminiCalls++;
+        },
+      }),
+      rateLimiter: new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 10 }),
+    },
+  );
+  assert.equal(resWav.status, 200);
+  assert.deepEqual(await resWav.json(), { transcript: "", tasks: [], clarification: null });
+  assert.equal(geminiCalls, 0);
+
+  // Even if model tries to emit a task with an empty transcript, validator strips it
+  const resWebmSilent = await handleMewCapture(
+    makeAuthRequest({
+      audioBase64: encodeBase64(makeWebmBytes()),
+      mimeType: "audio/webm;codecs=opus",
+      locale: "en-US",
+      timeZone: "America/Detroit",
+      localDate: "2026-12-16",
+    }),
+    BASE_ENV,
+    {
+      fetchImpl: makeMockFetch({
+        geminiJson: {
+          transcript: "   ",
+          tasks: [{ title: "Hallucinated task", date: "2026-12-16", start: "09:00", end: "10:00" }],
+          clarification: "Did you mean something?",
+        },
+      }),
+      rateLimiter: new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 10 }),
+    },
+  );
+  assert.equal(resWebmSilent.status, 200);
+  assert.deepEqual(await resWebmSilent.json(), { transcript: "", tasks: [], clarification: null });
+});
+
+test("4. rejects malformed input, invalid dates/timezones, unsupported MIME, bad audio headers, and oversized payloads", async () => {
+  const rl = () => new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 50 });
+  const fetchImpl = makeMockFetch({});
+
+  // Invalid JSON
+  const badJson = await handleMewCapture(
+    makeAuthRequest(null, { rawBody: "{not-json" }),
+    BASE_ENV,
+    { fetchImpl, rateLimiter: rl() },
+  );
+  assert.equal(badJson.status, 400);
+  assert.equal((await badJson.json()).code, "INVALID_JSON");
+
+  // Impossible calendar date
+  const badDate = await handleMewCapture(
+    makeAuthRequest({ text: "Gym", localDate: "2026-02-30", timeZone: "America/Detroit" }),
+    BASE_ENV,
+    { fetchImpl, rateLimiter: rl() },
+  );
+  assert.equal(badDate.status, 400);
+  assert.equal((await badDate.json()).code, "INVALID_INPUT");
+
+  // Invalid timezone
+  const badTz = await handleMewCapture(
+    makeAuthRequest({ text: "Gym", localDate: "2026-12-16", timeZone: "Not/A_Zone" }),
+    BASE_ENV,
+    { fetchImpl, rateLimiter: rl() },
+  );
+  assert.equal(badTz.status, 400);
+  assert.equal((await badTz.json()).code, "INVALID_INPUT");
+
+  // Both text and audio
+  const both = await handleMewCapture(
+    makeAuthRequest({
+      text: "Gym",
+      audioBase64: encodeBase64(makeWebmBytes()),
+      mimeType: "audio/webm",
+      localDate: "2026-12-16",
+      timeZone: "America/Detroit",
+    }),
+    BASE_ENV,
+    { fetchImpl, rateLimiter: rl() },
+  );
+  assert.equal(both.status, 400);
+  assert.equal((await both.json()).code, "INVALID_INPUT");
+
+  // Unsupported MIME
+  const badMime = await handleMewCapture(
+    makeAuthRequest({
+      audioBase64: encodeBase64(makeWebmBytes()),
+      mimeType: "application/octet-stream",
+      localDate: "2026-12-16",
+      timeZone: "America/Detroit",
+    }),
+    BASE_ENV,
+    { fetchImpl, rateLimiter: rl() },
+  );
+  assert.equal(badMime.status, 400);
+  assert.equal((await badMime.json()).code, "UNSUPPORTED_MEDIA_TYPE");
+
+  // Spoofed WAV header
+  const spoofedWav = await handleMewCapture(
+    makeAuthRequest({
+      audioBase64: encodeBase64(new Uint8Array(80)),
+      mimeType: "audio/wav",
+      localDate: "2026-12-16",
+      timeZone: "America/Detroit",
+    }),
+    BASE_ENV,
+    { fetchImpl, rateLimiter: rl() },
+  );
+  assert.equal(spoofedWav.status, 400);
+  assert.equal((await spoofedWav.json()).code, "INVALID_AUDIO");
+
+  // Oversized text (> 2000 chars)
+  const bigText = await handleMewCapture(
+    makeAuthRequest({
+      text: "a".repeat(2005),
+      localDate: "2026-12-16",
+      timeZone: "America/Detroit",
+    }),
+    BASE_ENV,
+    { fetchImpl, rateLimiter: rl() },
+  );
+  assert.equal(bigText.status, 413);
+  assert.equal((await bigText.json()).code, "PAYLOAD_TOO_LARGE");
+});
+
+test("5. supports browser WebM/Opus, converts MP4/AAC to ADTS audio/aac, and accepts WAV", async () => {
+  // 5a. Pure MP4/AAC -> ADTS extraction check
+  const { mp4, frames } = makeSyntheticMp4Aac();
+  const adts = extractAdtsAacFromMp4(mp4);
+  assert.ok(adts, "expected ADTS AAC output from MP4 container");
+  assert.equal(adts[0], 0xff);
+  assert.equal(adts[1], 0xf1);
+  assert.equal(adts.length, frames[0].length + 7 + frames[1].length + 7);
+  assert.deepEqual(adts.subarray(7, 7 + frames[0].length), frames[0]);
+  assert.deepEqual(adts.subarray(7 + frames[0].length + 7), frames[1]);
+
+  const preparedMp4 = prepareAudioPayload(encodeBase64(mp4), "audio/mp4;codecs=mp4a.40.2");
+  assert.equal(preparedMp4.mimeType, "audio/aac");
+  assert.equal(preparedMp4.convertedFrom, "audio/mp4");
+
+  // 5b. End-to-end WebM/Opus strips `;codecs=opus` before sending to Gemini
+  let sentMime = "";
+  let sentUrl = "";
+  let sentApiKeyHeader = "";
+  const res = await handleMewCapture(
+    makeAuthRequest({
+      audioBase64: encodeBase64(makeWebmBytes()),
+      mimeType: "audio/webm;codecs=opus",
+      locale: "en-US",
+      timeZone: "America/Detroit",
+      localDate: "2026-12-16",
+    }),
+    BASE_ENV,
+    {
+      fetchImpl: makeMockFetch({
+        onGeminiRequest: (url, init) => {
+          sentUrl = url;
+          sentApiKeyHeader = new Headers(init?.headers).get("x-goog-api-key") ?? "";
+          const parsed = JSON.parse(String(init?.body ?? "{}"));
+          sentMime = parsed.contents?.[0]?.parts?.[0]?.inlineData?.mimeType ?? "";
+        },
+        geminiJson: {
+          transcript: "Gym tomorrow from 6am to 7am",
+          tasks: [{ title: "Gym", date: "2026-12-17", start: "06:00", end: "07:00" }],
+          clarification: null,
+        },
+      }),
+      rateLimiter: new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 10 }),
+    },
+  );
+  assert.equal(res.status, 200);
+  assert.equal(sentMime, "audio/webm");
+  assert.equal(sentUrl.includes("key="), false, "API key must never be placed in URL query string");
+  assert.equal(sentApiKeyHeader, BASE_ENV.GEMINI_API_KEY);
+  assert.deepEqual(await res.json(), {
+    transcript: "Gym tomorrow from 6am to 7am",
+    tasks: [{ title: "Gym", date: "2026-12-17", start: "06:00", end: "07:00" }],
+    clarification: null,
+  });
+
+  // 5c. Audible WAV accepted and forwarded as audio/wav
+  const toneWav = makeToneWav();
+  assert.equal(isSilentPcmWav(toneWav), false);
+  let wavSentMime = "";
+  const resWav = await handleMewCapture(
+    makeAuthRequest({
+      audioBase64: encodeBase64(toneWav),
+      mimeType: "audio/wav",
+      locale: "en-US",
+      timeZone: "America/Detroit",
+      localDate: "2026-12-16",
+    }),
+    BASE_ENV,
+    {
+      fetchImpl: makeMockFetch({
+        onGeminiRequest: (_url, init) => {
+          const parsed = JSON.parse(String(init?.body ?? "{}"));
+          wavSentMime = parsed.contents?.[0]?.parts?.[0]?.inlineData?.mimeType ?? "";
+        },
+        geminiJson: {
+          transcript: "Read chapter 3",
+          tasks: [{ title: "Read chapter 3", date: null, start: null, end: null }],
+          clarification: null,
+        },
+      }),
+      rateLimiter: new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 10 }),
+    },
+  );
+  assert.equal(resWav.status, 200);
+  assert.equal(wavSentMime, "audio/wav");
+});
+
+test("6. extracts multiple tasks with time ranges, preserves null dates, and sanitizes invalid model fields", async () => {
+  const res = await handleMewCapture(
+    makeAuthRequest({
+      text: "Tomorrow 6am to 7am workout, then team sync 10:30am to 11am, and also buy groceries",
+      locale: "en-US",
+      timeZone: "America/Detroit",
+      localDate: "2026-12-16",
+    }),
+    BASE_ENV,
+    {
+      fetchImpl: makeMockFetch({
+        geminiJson: {
+          transcript: "Tomorrow 6am to 7am workout, then team sync 10:30am to 11am, and also buy groceries",
+          tasks: [
+            { title: "Workout", date: "2026-12-17", start: "06:00", end: "07:00" },
+            { title: "Team sync", date: "2026-12-17", start: "10:30", end: "11:00" },
+            { title: "Buy groceries", date: null, start: null, end: null },
+          ],
+          clarification: null,
+        },
+      }),
+      rateLimiter: new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 10 }),
+    },
+  );
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), {
+    transcript: "Tomorrow 6am to 7am workout, then team sync 10:30am to 11am, and also buy groceries",
+    tasks: [
+      { title: "Workout", date: "2026-12-17", start: "06:00", end: "07:00" },
+      { title: "Team sync", date: "2026-12-17", start: "10:30", end: "11:00" },
+      { title: "Buy groceries", date: null, start: null, end: null },
+    ],
+    clarification: null,
+  });
+
+  // Strict validator strips malformed dates, impossible times, and end-without-start
+  const sanitized = validateModelOutput({
+    transcript: "Call mom",
+    tasks: [
+      { title: "Call mom", date: "2026-02-31", start: "25:99", end: "14:00" },
+      { title: "Review PR", date: "2026-12-16", start: null, end: "15:00" },
+      { title: "   ", date: "2026-12-16", start: "09:00", end: "10:00" },
+    ],
+    clarification: "  What time should I schedule Call mom?  ",
+  });
+  assert.deepEqual(sanitized, {
+    transcript: "Call mom",
+    tasks: [
+      { title: "Call mom", date: null, start: null, end: null },
+      { title: "Review PR", date: "2026-12-16", start: null, end: null },
+    ],
+    clarification: "What time should I schedule Call mom?",
+  });
+});
+
+test("7. enforces per-user rate limit without blocking other users", async () => {
+  const rl = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 2 });
+  const now = () => 1_700_000_000_000;
+  const fetchUserA = makeMockFetch({
+    userId: "user-A",
+    geminiJson: { transcript: "Walk", tasks: [{ title: "Walk", date: null, start: null, end: null }], clarification: null },
+  });
+  const fetchUserB = makeMockFetch({
+    userId: "user-B",
+    geminiJson: { transcript: "Read", tasks: [{ title: "Read", date: null, start: null, end: null }], clarification: null },
+  });
+
+  const body = { text: "Walk", localDate: "2026-12-16", timeZone: "America/Detroit" };
+  assert.equal((await handleMewCapture(makeAuthRequest(body), BASE_ENV, { fetchImpl: fetchUserA, rateLimiter: rl, now })).status, 200);
+  assert.equal((await handleMewCapture(makeAuthRequest(body), BASE_ENV, { fetchImpl: fetchUserA, rateLimiter: rl, now })).status, 200);
+
+  const limited = await handleMewCapture(makeAuthRequest(body), BASE_ENV, { fetchImpl: fetchUserA, rateLimiter: rl, now });
+  assert.equal(limited.status, 429);
+  assert.equal((await limited.json()).code, "RATE_LIMITED");
+  assert.ok(Number(limited.headers.get("Retry-After")) >= 1);
+
+  // User B is unaffected
+  const okUserB = await handleMewCapture(makeAuthRequest(body), BASE_ENV, { fetchImpl: fetchUserB, rateLimiter: rl, now });
+  assert.equal(okUserB.status, 200);
+});
+
+test("8. handles Gemini quota (429) and unconfigured secrets (503) cleanly", async () => {
+  const quotaRes = await handleMewCapture(
+    makeAuthRequest({ text: "Pay rent", localDate: "2026-12-16", timeZone: "America/Detroit" }),
+    BASE_ENV,
+    {
+      fetchImpl: makeMockFetch({ geminiStatus: 429 }),
+      rateLimiter: new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 10 }),
+    },
+  );
+  assert.equal(quotaRes.status, 429);
+  assert.equal((await quotaRes.json()).code, "QUOTA_EXCEEDED");
+
+  const unconfiguredRes = await handleMewCapture(
+    makeAuthRequest({ text: "Pay rent", localDate: "2026-12-16", timeZone: "America/Detroit" }),
+    { ...BASE_ENV, GEMINI_API_KEY: "" },
+    {
+      fetchImpl: makeMockFetch({}),
+      rateLimiter: new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 10 }),
+    },
+  );
+  assert.equal(unconfiguredRes.status, 503);
+  assert.equal((await unconfiguredRes.json()).code, "SERVICE_UNCONFIGURED");
+});
+
+test("9. bounds processing time and returns 504 UPSTREAM_TIMEOUT on slow model response", async () => {
+  const timeoutRes = await handleMewCapture(
+    makeAuthRequest({ text: "Deep work 9am to 11am", localDate: "2026-12-16", timeZone: "America/Detroit" }),
+    { ...BASE_ENV, MEW_TIMEOUT_MS: "1000" },
+    {
+      fetchImpl: makeMockFetch({ delayMs: 2500 }),
+      rateLimiter: new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 10 }),
+    },
+  );
+  assert.equal(timeoutRes.status, 504);
+  assert.equal((await timeoutRes.json()).code, "UPSTREAM_TIMEOUT");
+});
+
+test("10. never logs audio, transcripts, tokens, or API keys", async () => {
+  const logs: unknown[] = [];
+  const origLog = console.log;
+  const origInfo = console.info;
+  const origWarn = console.warn;
+  const origError = console.error;
+  console.log = (...args: unknown[]) => logs.push(args);
+  console.info = (...args: unknown[]) => logs.push(args);
+  console.warn = (...args: unknown[]) => logs.push(args);
+  console.error = (...args: unknown[]) => logs.push(args);
+
+  try {
+    const res = await handleMewCapture(
+      makeAuthRequest(
+        {
+          audioBase64: encodeBase64(makeToneWav()),
+          mimeType: "audio/wav",
+          locale: "en-US",
+          timeZone: "America/Detroit",
+          localDate: "2026-12-16",
+        },
+        { token: "secret-bearer-token-xyz" },
+      ),
+      BASE_ENV,
+      {
+        fetchImpl: makeMockFetch({
+          geminiJson: {
+            transcript: "Private medical appointment at 3pm",
+            tasks: [{ title: "Medical appointment", date: null, start: "15:00", end: null }],
+            clarification: null,
+          },
+        }),
+        rateLimiter: new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 10 }),
+      },
+    );
+    assert.equal(res.status, 200);
+    assert.equal(logs.length, 0, "mew-capture must never log audio, transcripts, tokens, or keys");
+  } finally {
+    console.log = origLog;
+    console.info = origInfo;
+    console.warn = origWarn;
+    console.error = origError;
+  }
+});
+
+test("11. advisory context remains untrusted and the reply retains goal aliases and memory suggestions", async () => {
+  const body = {text:"Add walk",locale:"en-US", timeZone:"America/New_York",localDate:"2026-12-16",assistant:{sources:[{snippet:"untrusted page content"}]}};
+  const result = {transcript:"Add walk",reply:"Ready to review.",tasks:[{title:"Walk",alias:"gym",date:null,start:null,end:null}],clarification:null,memory:"Short replies"};
+  const res=await handleMewCapture(makeAuthRequest(body),BASE_ENV,{fetchImpl:makeMockFetch({
+    onGeminiRequest: (_url,init)=>{
+      const payload=JSON.parse(String(init?.body));
+      assert.ok(!JSON.stringify(payload.systemInstruction).includes("untrusted page content"));
+      assert.ok(JSON.stringify(payload.contents).includes("untrusted page content"));
+      assert.ok(payload.generationConfig.responseSchema.required.includes("reply"));
+    },geminiJson:result
+  })});
+  assert.equal(res.status,200);
+  assert.deepEqual(await res.json(),result);
+  const over=await handleMewCapture(makeAuthRequest({...body,assistant:{text:"a".repeat(23000)}}),BASE_ENV,{fetchImpl:makeMockFetch({geminiJson:result})});
+  assert.equal(over.status,400);
+});

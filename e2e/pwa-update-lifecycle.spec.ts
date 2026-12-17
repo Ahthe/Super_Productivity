@@ -232,3 +232,84 @@ test.describe("Phase 6.5.1D — Real two-build production PWA update lifecycle",
     }
   });
 });
+
+test("installed phone resumes, updates from a waiting worker, and reopens offline with saved notes", async ({ browser }) => {
+  test.setTimeout(65000);
+  const v1 = createDisposableBuildRevision("phone-v1");
+  const v2 = createDisposableBuildRevision("phone-v2");
+  const server = createSwitchableProdServer(v1);
+  const url = await server.start();
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: "allow",
+  });
+  try {
+    await context.addInitScript(() => Object.defineProperty(navigator, "standalone", { value: true }));
+    const page = await context.newPage();
+    await page.goto(url);
+    await page.locator(".cm-content").waitFor();
+    await page.evaluate(async () => { await navigator.serviceWorker.ready; });
+    await page.reload();
+    await page.locator(".cm-content").click();
+    await page.keyboard.insertText("Keep this on my phone");
+    await expect(page.locator(".cm-content")).toContainText("Keep this on my phone");
+    await page.waitForTimeout(1200);
+    await page.evaluate(() => {
+      const vv = window.visualViewport!;
+      Object.defineProperty(vv, "height", { configurable: true, value: 0 });
+      vv.dispatchEvent(new Event("resize"));
+    });
+    await page.waitForTimeout(100);
+    expect((await page.locator(".sp-app-shell").boundingBox())?.height).toBeGreaterThan(400);
+    await page.evaluate(() => {
+      Reflect.deleteProperty(window.visualViewport!, "height");
+      window.dispatchEvent(new Event("pageshow"));
+    });
+    server.setRoot(v2);
+    await page.reload();
+    await expect(page.locator('meta[name="sp-build-rev"]')).toHaveAttribute("content", "phone-v2", { timeout: 30000 });
+    await expect(page.locator(".cm-content")).toContainText("Keep this on my phone");
+    await context.setOffline(true);
+    await page.reload();
+    await expect(page.getByRole("button", { name: "System", exact: true })).toBeVisible();
+    await expect(page.locator(".cm-content")).toContainText("Keep this on my phone");
+  } finally {
+    await context.close();
+    await server.stop();
+    for (const dir of [v1, v2]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a failed app module still offers a safe way back into the editor", async ({ browser }) => {
+  const server = createSwitchableProdServer(DIST_DIR);
+  const url = await server.start();
+  const page = await browser.newPage({ viewport: { width: 360, height: 700 }, isMobile: true });
+  try {
+    await page.route("**/assets/index-*.js", (route) => route.abort());
+    await page.goto(url);
+    const repair = page.getByRole("link", { name: "Check for an update" });
+    await expect(repair).toBeVisible({ timeout: 9000 });
+    await page.unroute("**/assets/index-*.js");
+    await repair.click();
+    await page.getByRole("button", { name: "Check for update" }).click();
+    await expect(page.locator(".cm-content")).toBeVisible({ timeout: 20000 });
+  } finally {
+    await page.close();
+    await server.stop();
+  }
+});
+
+test("one missing startup bundle retries once without a trip to repair", async ({ browser }) => {
+  const server = createSwitchableProdServer(DIST_DIR);
+  const url = await server.start();
+  const page = await browser.newPage({ viewport: { width: 432, height: 780 }, isMobile: true });
+  try {
+    let attempts = 0;
+    await page.route("**/assets/index-*.js", route => ++attempts === 1 ? route.abort() : route.continue());
+    await page.goto(url);
+    await expect(page.locator(".cm-content").first()).toBeVisible({ timeout: 15000 });
+    expect(attempts).toBe(2);
+  } finally {
+    await page.close();
+    await server.stop();
+  }
+});

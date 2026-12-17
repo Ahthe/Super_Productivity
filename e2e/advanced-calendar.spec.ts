@@ -120,7 +120,7 @@ test("scoped inline agenda opens the linked day and clears the filter", async ({
     ),
   );
   await p.goto("/");
-  await p.locator(".cm-content").waitFor();
+  await p.locator(".cm-content").click();
   await p.keyboard.insertText("- [ ] Coffee @8am 30m\n#gym\n  - [ ] Swim @9am 1h\n  ");
   await p.keyboard.type("/calendar");
   await p.keyboard.press("Enter");

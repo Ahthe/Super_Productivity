@@ -1005,3 +1005,62 @@ test.describe("Phase 6.6 Invisible Synchronization & Account Simplicity", () => 
     }
   });
 });
+
+test("Mew retrieves notes only on opt-in, remembers a preference and confirms a timed task", async ({browser})=>{
+  const mock=createMockSupabaseServer();
+  const url=await mock.start();
+  const ctx=await browser.newContext({viewport:{width:360,height:740},colorScheme:"dark"});
+  await configureSupabaseContext(ctx,url);
+  const page=await ctx.newPage();
+  const calls: any[]=[];
+  const memories: any[]=[];
+  const headers={"Access-Control-Allow-Origin":"*", "Access-Control-Allow-Headers":"*", "Access-Control-Allow-Methods":"GET, POST, DELETE, OPTIONS"};
+  await page.route("**/rest/v1/sp_mew_memory*",async route=>{
+    const req=route.request();
+    if(req.method()==="POST")memories.push(req.postDataJSON());
+    if(req.method()==="DELETE")memories.pop();
+    await route.fulfill({headers,json:memories});
+  });
+  await page.route("**/functions/v1/mew-capture",async route=>{
+    if(route.request().method()==="OPTIONS")return route.fulfill({headers,status:200});
+    const body=route.request().postDataJSON();
+    calls.push(body);
+    await route.fulfill({headers,json:{transcript:body.text,reply:"A small step today, inshaAllah.",tasks:[{title:"Walk",date:null,start:"06:00",end:"07:00"}],clarification:null}});
+  });
+  try{
+    await page.goto("/");
+    await page.locator(".cm-content").first().waitFor();
+    const switched=page.waitForEvent("load");
+    await signUpViaDialog(page,"mew@example.com","password123");
+    await switched;
+    await page.waitForFunction(()=>localStorage.getItem("sp:workspace")?.startsWith("user-"));
+    const editor=page.locator(".cm-content").first();
+    await editor.click();
+    await page.keyboard.insertText("Orchard plans for Wednesday");
+    await page.waitForTimeout(600);
+    await page.getByRole("button",{name:"Open Mew"}).click();
+    await page.getByText("Ask Mew · Gemini").click();
+    const ask=async()=>{
+      await page.getByRole("textbox",{name:"Ask Mew"}).fill("Find Orchard plans");
+      await page.getByRole("button",{name:"Send to Mew"}).click();
+      await expect(page.getByText("A small step today, inshaAllah.")).toBeVisible();
+    };
+    await ask();
+    expect(calls[0].assistant.sources).toEqual([]);
+    await page.getByRole("button",{name:/Memory ·/}).click();
+    await page.getByLabel("New memory").fill("Use short replies");
+    await page.getByText("Save memory").click();
+    await expect(page.getByText("Forget",{exact:true})).toBeVisible();
+    await page.getByText("Back",{exact:true}).click();
+    await page.getByText("Search my pages").click();
+    await ask();
+    expect(calls[1].assistant.memories).toContain("Use short replies");
+    expect(calls[1].assistant.sources[0].snippet).toContain("Orchard");
+    await expect(editor).not.toContainText("Walk");
+    if(process.env.MEW_CAPTURE)await page.screenshot({path:process.env.TEMP+"/coach-preview.png"});
+    await page.getByRole("button",{name:"Add task",exact:true}).click();
+    await expect(editor).toContainText("- [ ] Walk 6:00–7:00 AM");
+    await page.reload();
+    await expect(editor).toContainText("Walk 6:00–7:00 AM");
+  }finally{await ctx.close();await mock.stop()}
+});

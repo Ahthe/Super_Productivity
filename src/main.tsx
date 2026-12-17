@@ -16,6 +16,23 @@ if (!root) {
   throw new Error("Root element not found");
 }
 
+class WorkspaceBoundary extends React.Component<React.PropsWithChildren, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <main className="mx-auto max-w-lg p-8">
+        <h1>Unable to display your pages</h1>
+        <p>Retry without clearing this device’s saved notes.</p>
+        <a className="mt-4 inline-block underline" href="/repair.html">Check for an update</a>
+      </main>
+    );
+  }
+}
+
 const app = ReactDOM.createRoot(root);
 async function start() {
   if (location.pathname === "/auth/google-calendar/callback") {
@@ -52,14 +69,16 @@ async function start() {
   .then(() =>
     app.render(
       <React.StrictMode>
-        <BrowserRouter>
+        <WorkspaceBoundary>
+          <BrowserRouter>
           <Routes>
             <Route path="/" element={<EditorPage />} />
             <Route path="landing" element={<LandingPage />} />
             <Route path="*" element={<NotFound />} />
           </Routes>
           <ToastContainer />
-        </BrowserRouter>
+          </BrowserRouter>
+        </WorkspaceBoundary>
       </React.StrictMode>,
     ),
   )
@@ -76,6 +95,7 @@ async function start() {
         <button type="button" className="mt-4 underline" onClick={() => location.reload()}>
           Retry
         </button>
+        <a className="ml-4 underline" href="/repair.html">Check for an update</a>
       </main>,
     ),
   );

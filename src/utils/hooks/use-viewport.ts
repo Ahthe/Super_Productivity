@@ -21,6 +21,13 @@ export function useViewportSync(): void {
       rafId = 0;
       const layoutHeight = window.innerHeight;
       const visualHeight = Math.round(vv.height);
+      // Android can report a transient zero-sized viewport while resuming.
+      // Drop any old keyboard offset and let CSS size the app until the next frame.
+      if (!Number.isFinite(visualHeight) || visualHeight <= 0 || layoutHeight <= 0 || vv.offsetTop >= layoutHeight) {
+        root.style.removeProperty("--sp-app-height");
+        root.style.removeProperty("--sp-viewport-top");
+        return;
+      }
       const offsetTop = Math.max(0, Math.round(vv.offsetTop));
 
       // Only override `100dvh` when visualViewport genuinely shrinks relative to innerHeight
@@ -44,12 +51,18 @@ export function useViewportSync(): void {
     vv.addEventListener("resize", schedule);
     vv.addEventListener("scroll", schedule);
     window.addEventListener("orientationchange", schedule);
+    window.addEventListener("resize", schedule);
+    window.addEventListener("pageshow", schedule);
+    document.addEventListener("visibilitychange", schedule);
 
     return () => {
       if (rafId) cancelAnimationFrame(rafId);
       vv.removeEventListener("resize", schedule);
       vv.removeEventListener("scroll", schedule);
       window.removeEventListener("orientationchange", schedule);
+    window.removeEventListener("resize", schedule);
+    window.removeEventListener("pageshow", schedule);
+    document.removeEventListener("visibilitychange", schedule);
       root.style.removeProperty("--sp-app-height");
       root.style.removeProperty("--sp-viewport-top");
     };

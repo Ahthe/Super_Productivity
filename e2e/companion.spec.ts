@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 test.describe("Batcat footer companion stability", () => {
-  test("keeps one permanent accessible button across lazy SVG hydration, stays transparent and compact, and opens Account & sync", async ({
+  test("keeps one permanent accessible button across lazy SVG hydration, stays transparent and compact, and opens Mew", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -12,7 +12,7 @@ test.describe("Batcat footer companion stability", () => {
     await expect(page.locator("footer").getByRole("link", { name: "SP" })).toHaveCount(0);
 
     // Exactly ONE permanent button is mounted — never duplicated during lazy loading
-    const buttons = page.locator('footer button[aria-label="Account and sync"]');
+    const buttons = page.locator('footer button[aria-label="Open Mew"]');
     await expect(buttons).toHaveCount(1);
     const btn = buttons.first();
     await expect(btn).toBeVisible();
@@ -75,10 +75,11 @@ test.describe("Batcat footer companion stability", () => {
     // Still strictly 1 button after hydration
     await expect(buttons).toHaveCount(1);
 
-    // Clicking Batcat opens Account & sync cleanly
+    // Clicking Batcat opens Mew cleanly
     await btn.click();
-    await expect(page.locator(".cosmos-menu-panel")).toBeVisible();
-    await expect(page.locator(".cosmos-menu-panel").getByText("Account & sync")).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Mew quick capture" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(btn).toBeVisible();
   });
 
   test("renders static version under reduced motion and keeps 44x44 touch target on mobile", async ({ page }) => {
@@ -87,7 +88,7 @@ test.describe("Batcat footer companion stability", () => {
     await page.goto("/");
     await page.locator(".cm-content").waitFor();
 
-    const btn = page.locator('footer button[aria-label="Account and sync"]');
+    const btn = page.locator('footer button[aria-label="Open Mew"]');
     await expect(btn).toHaveCount(1);
     const svg = btn.locator('svg[data-companion="batcat"]');
     await expect(svg).toBeVisible();
@@ -123,7 +124,7 @@ test.describe("Batcat footer companion stability", () => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
 
-    await expect(page.locator('footer button[aria-label="Account and sync"]')).toHaveCount(1);
+    await expect(page.locator('footer button[aria-label="Open Mew"]')).toHaveCount(1);
     expect(errors).toEqual([]);
   });
 

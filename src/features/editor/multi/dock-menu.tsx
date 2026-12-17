@@ -216,6 +216,20 @@ export const DocumentDock = memo(({ onNavigate, onNew }: DocumentDockProps) => {
       }}
     >
       <nav aria-label="Document navigation" className="relative flex items-center justify-center">
+        {/* Absolute cards and the add button extend beyond the toolbar. Keep their
+            gutters inside one continuous pointer target, only while expanded. */}
+        {dockActive && (
+          <div
+            aria-hidden="true"
+            className="absolute"
+            style={{
+              left: -newButtonOffsetX,
+              width: newButtonOffsetX * 2 + 48,
+              bottom: 0,
+              height: cardHeight / 2 + 38,
+            }}
+          />
+        )}
         {visible.map((index, position) => {
           const doc = documents[index];
           if (!doc) return null;
@@ -314,7 +328,10 @@ export const DocumentDock = memo(({ onNavigate, onNew }: DocumentDockProps) => {
           <button
             type="button"
             aria-label="New page"
-            onClick={onNew}
+            onClick={() => {
+              handleDockMouseLeave();
+              onNew();
+            }}
             className="absolute z-[130] flex size-11 items-center justify-center rounded-full border border-[var(--sp-border-strong)] bg-[var(--sp-elevated)] text-[var(--sp-text)] shadow-[var(--sp-shadow-menu)] transition-colors duration-150 hover:bg-[var(--sp-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sp-focus-ring)]"
             style={{
               left: `calc(50% + ${newButtonOffsetX}px)`,

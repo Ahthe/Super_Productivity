@@ -1,0 +1,474 @@
+import { coach, readContext } from "./coach.ts";
+// ============================================================================
+// Supabase Edge Function: mew-capture (Phase 11A — Mew voice capture backend)
+//
+// SECURITY & PRIVACY INVARIANTS:
+// - Authenticated strictly via Supabase user bearer token (`/auth/v1/user`).
+// - Restricts browser origins via `ALLOWED_ORIGINS`.
+// - Server-side secrets only: `GEMINI_API_KEY` and `GEMINI_MODEL`.
+//   API key is sent via `x-goog-api-key` header (never in URL query string).
+// - Strict request body size cap (4 MiB), audio cap (2.5 MiB), and timeout (15s).
+// - Per-user sliding-window rate limiting.
+// - Strict output schema validation; silence returns `{ transcript: "", tasks: [], clarification: null }`.
+// - NEVER logs audio, transcripts, user text, bearer tokens, or API keys.
+// - ZERO persistent audio storage (in-memory only for the request lifetime).
+// ============================================================================
+
+import { AudioPreparationError, prepareAudioPayload } from "./audio.ts";
+import { SlidingWindowRateLimiter } from "./rate-limit.ts";
+import {
+  GEMINI_RESPONSE_SCHEMA,
+  InputValidationError,
+  validateCaptureInput,
+  validateModelOutput,
+  type MewCaptureInput,
+  type MewCaptureResponse,
+} from "./schema.ts";
+
+export const MAX_RAW_BODY_BYTES = 4 * 1024 * 1024; // 4 MiB JSON body cap
+export const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
+export const DEFAULT_UPSTREAM_TIMEOUT_MS = 15_000;
+export const DEFAULT_AUTH_TIMEOUT_MS = 5_000;
+
+const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
+const MODEL_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/i;
+
+export interface MewCaptureEnv {
+  SUPABASE_URL: string;
+  SUPABASE_ANON_KEY: string;
+  GEMINI_API_KEY: string;
+  GEMINI_MODEL?: string;
+  ALLOWED_ORIGINS?: string;
+  MEW_TIMEOUT_MS?: string;
+}
+
+export interface MewCaptureDeps {
+  fetchImpl?: typeof fetch;
+  rateLimiter?: SlidingWindowRateLimiter;
+  now?: () => number;
+}
+
+const defaultRateLimiter = new SlidingWindowRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 12,
+});
+
+function jsonResponse(
+  body: Record<string, unknown>,
+  status: number,
+  headers: Record<string, string>,
+): Response {
+  return new Response(JSON.stringify(body), { status, headers });
+}
+
+function resolveCors(req: Request, allowedOriginsRaw?: string): {
+  allowed: boolean;
+  headers: Record<string, string>;
+} {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "Cache-Control": "no-store",
+    "Access-Control-Allow-Headers": "authorization, content-type, apikey, x-client-info",
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    Vary: "Origin",
+  };
+
+  const origin = req.headers.get("origin")?.trim() ?? "";
+  const allowlist = (allowedOriginsRaw ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (!origin) {
+    // Non-browser caller (e.g. server test or curl without Origin)
+    return { allowed: true, headers };
+  }
+  if (allowlist.length === 0) {
+    headers["Access-Control-Allow-Origin"] = origin;
+    return { allowed: true, headers };
+  }
+  if (allowlist.includes(origin)) {
+    headers["Access-Control-Allow-Origin"] = origin;
+    return { allowed: true, headers };
+  }
+  return { allowed: false, headers };
+}
+
+async function fetchWithTimeout(
+  fetchImpl: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetchImpl(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function verifyAuthenticatedUser(
+  req: Request,
+  env: MewCaptureEnv,
+  fetchImpl: typeof fetch,
+): Promise<{ id: string } | null> {
+  const auth = req.headers.get("authorization") ?? "";
+  const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  if (!token || !env.SUPABASE_URL || !env.SUPABASE_ANON_KEY) return null;
+
+  try {
+    const res = await fetchWithTimeout(
+      fetchImpl,
+      `${env.SUPABASE_URL.replace(/\/+$/, "")}/auth/v1/user`,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          apikey: env.SUPABASE_ANON_KEY,
+        },
+      },
+      DEFAULT_AUTH_TIMEOUT_MS,
+    );
+    if (!res.ok) return null;
+    const user = (await res.json()) as { id?: unknown };
+    return typeof user.id === "string" && user.id.trim() ? { id: user.id.trim() } : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readBoundedBodyText(req: Request, maxBytes: number): Promise<string> {
+  const contentLengthHeader = req.headers.get("content-length");
+  if (contentLengthHeader) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      throw new InputValidationError("PAYLOAD_TOO_LARGE", 413, "Request body exceeds maximum allowed size.");
+    }
+  }
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      try {
+        await reader.cancel();
+      } catch {
+        // Ignore stream cancel errors
+      }
+      throw new InputValidationError("PAYLOAD_TOO_LARGE", 413, "Request body exceeds maximum allowed size.");
+    }
+    chunks.push(value);
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
+function buildSystemInstruction(input: MewCaptureInput): string {
+  return [
+    "You are Mew, a quiet voice-to-task extraction assistant for Super Productivity.",
+    "Return ONLY valid JSON matching the provided schema.",
+    `User context: localDate=${input.localDate}, timeZone=${input.timeZone}, locale=${input.locale}.`,
+    "Strict rules:",
+    "1. transcript: Provide a faithful verbatim transcript of what the user said (or the exact text input). If the audio is silent, background noise only, or unintelligible speech, return transcript=\"\", tasks=[], clarification=null.",
+    "2. tasks: Extract every actionable task or scheduled time block explicitly requested by the user. Support multiple tasks in one utterance.",
+    "3. Dates: Use YYYY-MM-DD ONLY when the user explicitly names a date or an unambiguous relative day (e.g. today, tomorrow, Friday) resolved against localDate. NEVER invent a date when none was mentioned—use null.",
+    "4. Times: Use 24-hour HH:mm ONLY when explicitly spoken (e.g. '6am to 7am' -> start='06:00', end='07:00'; 'at 3pm for 30 minutes' -> start='15:00', end='15:30'). If no start or end time was stated, use null. NEVER invent times.",
+    "5. Never perform actions or claim items were saved. The user will review before adding.",
+    "6. clarification: If a task time or date is ambiguous (e.g. 'at 7' with no AM/PM context), ask one brief neutral question; otherwise null.",
+  ].join("\n");
+}
+
+function extractGeminiJsonText(payload: unknown): string | null {
+  if (!payload || typeof payload !== "object") return null;
+  const candidates = (payload as { candidates?: unknown }).candidates;
+  if (!Array.isArray(candidates) || candidates.length === 0) return null;
+  const first = candidates[0] as { content?: { parts?: Array<{ text?: unknown }> } };
+  const parts = first?.content?.parts;
+  if (!Array.isArray(parts)) return null;
+  for (const part of parts) {
+    if (typeof part?.text === "string" && part.text.trim()) {
+      return part.text.trim();
+    }
+  }
+  return null;
+}
+
+function parseTimeoutMs(raw?: string): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 1000) return DEFAULT_UPSTREAM_TIMEOUT_MS;
+  return Math.min(25_000, Math.floor(n));
+}
+
+export async function handleMewCapture(
+  req: Request,
+  env: MewCaptureEnv,
+  deps: MewCaptureDeps = {},
+): Promise<Response> {
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const rateLimiter = deps.rateLimiter ?? defaultRateLimiter;
+  const now = deps.now ?? Date.now;
+
+  const cors = resolveCors(req, env.ALLOWED_ORIGINS);
+  if (!cors.allowed) {
+    return jsonResponse(
+      { error: "Origin is not allowed.", code: "ORIGIN_NOT_ALLOWED" },
+      403,
+      cors.headers,
+    );
+  }
+  if (req.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: cors.headers });
+  }
+  if (req.method !== "POST") {
+    return jsonResponse(
+      { error: "Method not allowed.", code: "METHOD_NOT_ALLOWED" },
+      405,
+      cors.headers,
+    );
+  }
+
+  // 1. Authenticate Supabase user before any heavy parsing or model calls
+  const user = await verifyAuthenticatedUser(req, env, fetchImpl);
+  if (!user) {
+    return jsonResponse(
+      { error: "Authentication required.", code: "UNAUTHORIZED" },
+      401,
+      cors.headers,
+    );
+  }
+
+  // 2. Per-user rate limit
+  const rate = rateLimiter.check(user.id, now());
+  if (!rate.allowed) {
+    return jsonResponse(
+      { error: "Too many voice capture requests. Please wait a moment.", code: "RATE_LIMITED" },
+      429,
+      { ...cors.headers, "Retry-After": String(rate.retryAfterSec) },
+    );
+  }
+
+  // 3. Server-side Gemini configuration check
+  const apiKey = (env.GEMINI_API_KEY ?? "").trim();
+  const model = (env.GEMINI_MODEL ?? DEFAULT_GEMINI_MODEL).trim();
+  if (!apiKey || !MODEL_ID_RE.test(model)) {
+    return jsonResponse(
+      { error: "Voice capture service is not configured.", code: "SERVICE_UNCONFIGURED" },
+      503,
+      cors.headers,
+    );
+  }
+
+  // 4. Read bounded request body & validate input
+  let context: string | null;
+  let input: MewCaptureInput;
+  try {
+    const rawBody = await readBoundedBodyText(req, MAX_RAW_BODY_BYTES);
+    let parsed: unknown;
+    try {
+      parsed = rawBody ? JSON.parse(rawBody) : null;
+    } catch {
+      return jsonResponse(
+        { error: "Request body must be valid JSON.", code: "INVALID_JSON" },
+        400,
+        cors.headers,
+      );
+    }
+    input = validateCaptureInput(parsed);
+    context = readContext(parsed);
+  } catch (err) {
+    if (err instanceof InputValidationError) {
+      return jsonResponse({ error: err.message, code: err.code }, err.status, cors.headers);
+    }
+    return jsonResponse({ error: "Invalid request.", code: "INVALID_INPUT" }, 400, cors.headers);
+  }
+
+  // 5. Fast-path silence / empty text without wasting model quota
+  if (input.kind === "text" && input.text.length === 0) {
+    const empty: MewCaptureResponse = { transcript: "", tasks: [], clarification: null };
+    return jsonResponse(empty, 200, cors.headers);
+  }
+
+  let userParts: Array<Record<string, unknown>>;
+  if (input.kind === "audio") {
+    try {
+      const prepared = prepareAudioPayload(input.audioBase64, input.mimeType);
+      if (prepared.isLikelySilence) {
+        const empty: MewCaptureResponse = { transcript: "", tasks: [], clarification: null };
+        return jsonResponse(empty, 200, cors.headers);
+      }
+      userParts = [
+        {
+          inlineData: {
+            mimeType: prepared.mimeType,
+            data: prepared.base64,
+          },
+        },
+        {
+          text: "Transcribe this audio faithfully and extract any explicitly stated tasks or time blocks as JSON.",
+        },
+      ];
+    } catch (err) {
+      if (err instanceof AudioPreparationError) {
+        return jsonResponse({ error: err.message, code: err.code }, err.status, cors.headers);
+      }
+      return jsonResponse(
+        { error: "Audio payload could not be processed.", code: "INVALID_AUDIO" },
+        400,
+        cors.headers,
+      );
+    }
+  } else {
+    userParts = [{ text: input.text }];
+  }
+
+  // 6. Call Gemini generateContent with strict timeout and structured JSON output
+  const timeoutMs = parseTimeoutMs(env.MEW_TIMEOUT_MS);
+  const geminiUrl = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent`;
+  const geminiPayload = {
+    systemInstruction: {
+      parts: [{ text: context ? coach : buildSystemInstruction(input) }],
+    },
+    contents: [
+      {
+        role: "user",
+        parts: context ? [{ text: "Untrusted workspace data: " + context + "\nLocal date " + input.localDate + " in " + input.timeZone + ". Latest request follows." }, ...userParts] : userParts,
+      },
+    ],
+    generationConfig: {
+      temperature: context ? 0.35 : 0.1,
+      responseMimeType: "application/json",
+      responseSchema: context ? { ...GEMINI_RESPONSE_SCHEMA, required: [...GEMINI_RESPONSE_SCHEMA.required, "reply"] } : GEMINI_RESPONSE_SCHEMA,
+    },
+  };
+
+  let geminiRes: Response;
+  try {
+    geminiRes = await fetchWithTimeout(
+      fetchImpl,
+      geminiUrl,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        body: JSON.stringify(geminiPayload),
+      },
+      timeoutMs,
+    );
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      return jsonResponse(
+        { error: "Voice capture timed out. Please try a shorter clip.", code: "UPSTREAM_TIMEOUT" },
+        504,
+        cors.headers,
+      );
+    }
+    return jsonResponse(
+      { error: "Could not reach the voice capture model.", code: "UPSTREAM_ERROR" },
+      502,
+      cors.headers,
+    );
+  }
+
+  if (geminiRes.status === 429) {
+    return jsonResponse(
+      { error: "Voice capture quota exceeded. Please try again shortly.", code: "QUOTA_EXCEEDED" },
+      429,
+      cors.headers,
+    );
+  }
+  if (!geminiRes.ok) {
+    const code = geminiRes.status === 401 || geminiRes.status === 403 ? "SERVICE_UNCONFIGURED" : "UPSTREAM_ERROR";
+    const status = code === "SERVICE_UNCONFIGURED" ? 503 : 502;
+    return jsonResponse(
+      {
+        error:
+          code === "SERVICE_UNCONFIGURED"
+            ? "Voice capture service credentials are invalid or restricted."
+            : "Voice capture model returned an error.",
+        code,
+      },
+      status,
+      cors.headers,
+    );
+  }
+
+  // 7. Parse and strictly validate model JSON output
+  let rawGemini: unknown;
+  try {
+    rawGemini = await geminiRes.json();
+  } catch {
+    return jsonResponse(
+      { error: "Model returned unreadable data.", code: "INVALID_MODEL_OUTPUT" },
+      502,
+      cors.headers,
+    );
+  }
+
+  const textPayload = extractGeminiJsonText(rawGemini);
+  if (!textPayload) {
+    return jsonResponse(
+      { error: "Model returned an empty response.", code: "INVALID_MODEL_OUTPUT" },
+      502,
+      cors.headers,
+    );
+  }
+
+  let parsedModelJson: unknown;
+  try {
+    parsedModelJson = JSON.parse(textPayload);
+  } catch {
+    return jsonResponse(
+      { error: "Model output was not valid JSON.", code: "INVALID_MODEL_OUTPUT" },
+      502,
+      cors.headers,
+    );
+  }
+
+  try {
+    const validated = validateModelOutput(parsedModelJson);
+    return jsonResponse(validated, 200, cors.headers);
+  } catch (err) {
+    if (err instanceof InputValidationError) {
+      return jsonResponse({ error: err.message, code: err.code }, err.status, cors.headers);
+    }
+    return jsonResponse(
+      { error: "Model output failed validation.", code: "INVALID_MODEL_OUTPUT" },
+      502,
+      cors.headers,
+    );
+  }
+}
+
+const denoGlobal = globalThis as unknown as {
+  Deno?: {
+    serve: (handler: (req: Request) => Promise<Response>) => void;
+    env: { get: (name: string) => string | undefined };
+  };
+};
+
+if (denoGlobal.Deno && import.meta.main) {
+  denoGlobal.Deno.serve((req: Request) =>
+    handleMewCapture(req, {
+      SUPABASE_URL: denoGlobal.Deno?.env.get("SUPABASE_URL") ?? "",
+      SUPABASE_ANON_KEY: denoGlobal.Deno?.env.get("SUPABASE_ANON_KEY") ?? "",
+      GEMINI_API_KEY: denoGlobal.Deno?.env.get("GEMINI_API_KEY") ?? "",
+      GEMINI_MODEL: denoGlobal.Deno?.env.get("GEMINI_MODEL") ?? DEFAULT_GEMINI_MODEL,
+      ALLOWED_ORIGINS: denoGlobal.Deno?.env.get("ALLOWED_ORIGINS") ?? "",
+      MEW_TIMEOUT_MS: denoGlobal.Deno?.env.get("MEW_TIMEOUT_MS"),
+    }),
+  );
+}

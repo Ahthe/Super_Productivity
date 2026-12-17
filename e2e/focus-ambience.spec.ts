@@ -329,8 +329,8 @@ test.describe("Phase 8 — Focus & Ambience E2E", () => {
 
     await openFreshApp(page);
 
-    // Batcat preserves 44x44 touch target and Account & sync click
-    const batcatBtn = page.getByRole("button", { name: "Account and sync" });
+    // Batcat preserves 44x44 touch target and Mew click
+    const batcatBtn = page.getByRole("button", { name: "Open Mew" });
     await expect(batcatBtn).toBeVisible();
     const box = await batcatBtn.boundingBox();
     expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
@@ -354,9 +354,9 @@ test.describe("Phase 8 — Focus & Ambience E2E", () => {
       timeout: 5000,
     });
 
-    // Clicking Batcat still opens Account & sync cleanly
+    // Clicking Batcat opens Mew cleanly
     await batcatBtn.click();
-    await expect(page.getByText(/Guest mode|Account/i).first()).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Mew quick capture" })).toBeVisible();
 
     await context.close();
     guard.assertClean("8E Batcat & Mobile 390px");

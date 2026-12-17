@@ -16,7 +16,7 @@ describe("Phase 8E — Contextual Batcat behavior", () => {
     host.remove();
   });
 
-  it("enters calm focused resting pose during focus sessions, reacts once on completion, and preserves Account click", async () => {
+  it("enters calm focused resting pose during focus sessions, reacts once on completion, and preserves Mew click", async () => {
     const onClick = vi.fn();
     const root = createRoot(host);
     root.render(createElement(BatcatButton, { onClick }));
@@ -29,9 +29,9 @@ describe("Phase 8E — Contextual Batcat behavior", () => {
 
     const btn = host.querySelector<HTMLButtonElement>("button.sp-companion-btn");
     expect(btn).not.toBeNull();
-    expect(btn?.getAttribute("aria-label")).toBe("Account and sync");
+    expect(btn?.getAttribute("aria-label")).toBe("Open Mew");
 
-    // Preserve existing Account & sync click handler
+    // Preserve existing Mew click handler
     btn?.click();
     expect(onClick).toHaveBeenCalledTimes(1);
 

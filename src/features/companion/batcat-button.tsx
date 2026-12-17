@@ -24,8 +24,9 @@ function BatcatButtonImpl({ onClick }: BatcatButtonProps) {
     <button
       type="button"
       onClick={onClick}
-      aria-label="Account and sync"
-      title="Mew · Account &amp; sync"
+      aria-label="Open Mew"
+      aria-haspopup="dialog"
+      title="Mew · Quick capture"
       className="sp-companion-btn inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full bg-transparent p-2 transition-colors duration-150 hover:bg-[var(--sp-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sp-focus-ring)]"
       style={{ WebkitTapHighlightColor: "transparent" }}
     >

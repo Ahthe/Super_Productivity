@@ -245,7 +245,8 @@ export function startCompanionMind(
       return;
     }
 
-    if (inFocusComplete) {
+    // Let a completion reaction finish before the next typing tick restores the writing pose.
+    if (inFocusComplete || (mode === "curious" && now - lastTaskReactionAt < 650)) {
       return;
     }
 
