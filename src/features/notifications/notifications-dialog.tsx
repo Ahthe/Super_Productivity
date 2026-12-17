@@ -1,3 +1,4 @@
+import { MewCheckins } from "./mew-checkins";
 import { useEffect, useRef, useState } from "react";
 import { Sheet } from "../goals/goals-dialog";
 import {
@@ -136,6 +137,7 @@ export function NotificationsDialog({ close, backend: providedBackend }: Notific
               Lock-screen privacy: {status.showTitleOnLockScreen ? "Block titles shown" : "Generic text only (private)"}.
               Operating system battery saver or offline conditions may delay delivery.
             </p>
+            <MewCheckins />
 
             <div className="sp-actions">
               <button type="button" disabled={busy} onClick={() => void handleSendTest()}>

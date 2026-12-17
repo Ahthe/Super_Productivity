@@ -83,7 +83,7 @@ function pruneTombstones(raw?: Record<string, number>): Record<string, number> |
   if (!raw || typeof raw !== "object") return undefined;
   const entries = Object.entries(raw)
     .filter(([id, ts]) => typeof id === "string" && id.length > 0 && typeof ts === "number" && Number.isFinite(ts))
-    .sort((a, b) => b[1] - a[1])
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .slice(0, MAX_TOMBSTONES);
   if (!entries.length) return undefined;
   return Object.fromEntries(entries);
@@ -133,7 +133,7 @@ export function normalizeFitnessData(raw: unknown): FitnessData {
           if (t.kind === "calories") return { kind: "calories", deletedAt, item: normalizeCalorie(t.item) };
           return { kind: "bodyweight", deletedAt, item: normalizeBodyWeight(t.item) };
         })
-        .sort((a, b) => b.deletedAt - a.deletedAt)
+        .sort((a, b) => b.deletedAt - a.deletedAt || a.item.id.localeCompare(b.item.id))
         .slice(0, MAX_TRASH_ITEMS)
     : [];
 
@@ -201,7 +201,7 @@ export function mergeFitnessData(localRaw: FitnessData, remoteRaw: FitnessData):
       if (deletedAt !== undefined && deletedAt >= item.createdAt) continue;
       live.push(item);
     }
-    return live.sort((x, y) => x.createdAt - y.createdAt);
+    return live.sort((x, y) => x.createdAt - y.createdAt || x.id.localeCompare(y.id));
   };
 
   const workouts = mergeById(local.workouts, remote.workouts).slice(-500);
@@ -223,21 +223,18 @@ export function mergeFitnessData(localRaw: FitnessData, remoteRaw: FitnessData):
     }
   }
   const trashed = [...trashById.values()]
-    .sort((a, b) => b.deletedAt - a.deletedAt)
+    .sort((a, b) => b.deletedAt - a.deletedAt || a.item.id.localeCompare(b.item.id))
     .slice(0, MAX_TRASH_ITEMS);
 
   const localTs = local.targetsUpdatedAt ?? 0;
   const remoteTs = remote.targetsUpdatedAt ?? 0;
-  const useLocalTargets =
-    localTs > remoteTs ||
-    (localTs === remoteTs &&
-      local.calorieTarget !== DEFAULT_FITNESS_DATA.calorieTarget &&
-      remote.calorieTarget === DEFAULT_FITNESS_DATA.calorieTarget);
-
-  const calorieTarget = useLocalTargets ? local.calorieTarget : remote.calorieTarget;
-  const bodyWeightGoalLbs = useLocalTargets
-    ? (local.bodyWeightGoalLbs ?? remote.bodyWeightGoalLbs)
-    : (remote.bodyWeightGoalLbs ?? local.bodyWeightGoalLbs);
+  // Equal timestamps must converge regardless of which device initiated sync.
+  const rank = (d: FitnessData) =>
+    [Number(d.calorieTarget !== DEFAULT_FITNESS_DATA.calorieTarget), d.calorieTarget, d.bodyWeightGoalLbs ?? 0].join(
+      "|",
+    );
+  const winner = localTs > remoteTs || (localTs === remoteTs && rank(local) > rank(remote)) ? local : remote;
+  const { calorieTarget, bodyWeightGoalLbs } = winner;
   const targetsUpdatedAt = Math.max(localTs, remoteTs) || undefined;
   const deletedIds = pruneTombstones(mergedDeleted);
 
@@ -332,12 +329,10 @@ export function removeWorkoutEntry(id: string): boolean {
   return true;
 }
 
-export function logCalorieEntry(input: {
-  calories: number;
-  proteinG?: number;
-  label?: string;
-  date?: string | null;
-}): { entry: CalorieLog; undo: () => boolean } {
+export function logCalorieEntry(input: { calories: number; proteinG?: number; label?: string; date?: string | null }): {
+  entry: CalorieLog;
+  undo: () => boolean;
+} {
   const entry: CalorieLog = {
     id: crypto.randomUUID(),
     date: normalizeDate(input.date),
@@ -375,10 +370,10 @@ export function removeCalorieEntry(id: string): boolean {
   return true;
 }
 
-export function logBodyWeightEntry(input: {
-  weightLbs: number;
-  date?: string | null;
-}): { entry: BodyWeightLog; undo: () => boolean } {
+export function logBodyWeightEntry(input: { weightLbs: number; date?: string | null }): {
+  entry: BodyWeightLog;
+  undo: () => boolean;
+} {
   const entry: BodyWeightLog = {
     id: crypto.randomUUID(),
     date: normalizeDate(input.date),
@@ -530,9 +525,7 @@ export function buildFitnessAnalytics(
   const buckets: SuperlogDayBucket[] = dates.map((day) => {
     const dayWorkouts = data.workouts.filter((w) => w.date === day);
     const dayCalories = data.calories.filter((c) => c.date === day);
-    const dayBodyWeights = data.bodyWeights
-      .filter((b) => b.date === day)
-      .sort((a, b) => b.createdAt - a.createdAt);
+    const dayBodyWeights = data.bodyWeights.filter((b) => b.date === day).sort((a, b) => b.createdAt - a.createdAt);
 
     const totalCalories = dayCalories.reduce((sum, c) => sum + c.calories, 0);
     const totalVolumeLbs = dayWorkouts.reduce((sum, w) => sum + Math.round(w.weightLbs * w.sets * w.reps), 0);
@@ -618,9 +611,7 @@ export function buildFitnessAnalytics(
   const last7Dates = new Set<string>();
   for (let i = 0; i < 7; i++) last7Dates.add(shiftIsoDate(today, -i));
 
-  const todayCalories = data.calories
-    .filter((c) => c.date === today)
-    .reduce((sum, c) => sum + c.calories, 0);
+  const todayCalories = data.calories.filter((c) => c.date === today).reduce((sum, c) => sum + c.calories, 0);
 
   const calByDay7 = new Map<string, number>();
   for (const c of data.calories) {
@@ -635,10 +626,7 @@ export function buildFitnessAnalytics(
 
   const weekWorkouts = data.workouts.filter((w) => last7Dates.has(w.date));
   const workoutsThisWeek = new Set(weekWorkouts.map((w) => w.date)).size;
-  const totalVolumeThisWeekLbs = weekWorkouts.reduce(
-    (sum, w) => sum + Math.round(w.weightLbs * w.sets * w.reps),
-    0,
-  );
+  const totalVolumeThisWeekLbs = weekWorkouts.reduce((sum, w) => sum + Math.round(w.weightLbs * w.sets * w.reps), 0);
 
   const sortedBw = [...data.bodyWeights].sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
   const latestBodyWeightLbs = sortedBw.length ? sortedBw[sortedBw.length - 1].weightLbs : null;
@@ -674,8 +662,7 @@ export function buildFitnessAnalytics(
 
 export function buildMewFitnessSnapshot(data: FitnessData, today = dateKey(new Date())) {
   const analytics = buildFitnessAnalytics(data, today, 14, "combined");
-  const hasAny =
-    data.workouts.length > 0 || data.calories.length > 0 || data.bodyWeights.length > 0;
+  const hasAny = data.workouts.length > 0 || data.calories.length > 0 || data.bodyWeights.length > 0;
   if (!hasAny) return undefined;
 
   return {

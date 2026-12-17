@@ -198,3 +198,17 @@ describe("Gym Weight & Calorie Tracker model & Superlog analytics", () => {
     expect(validateBackup(withFitness).fitnessRecords).toBe(1);
   });
 });
+
+it("converges for same-millisecond logs and targets, and preserves an explicitly cleared goal", () => {
+  const make = (id: string, target: number) => ({
+    ...DEFAULT_FITNESS_DATA,
+    targetsUpdatedAt: 5,
+    calorieTarget: target,
+    bodyWeightGoalLbs: 165,
+    calories: [{ id, date: "2026-12-16", createdAt: 2, calories: 200 }],
+  });
+  const a = make("a", 2100),
+    b = make("b", 2200);
+  expect(mergeFitnessData(a, b)).toEqual(mergeFitnessData(b, a));
+  expect(mergeFitnessData(a, { ...b, targetsUpdatedAt: 6, bodyWeightGoalLbs: null }).bodyWeightGoalLbs).toBeNull();
+});

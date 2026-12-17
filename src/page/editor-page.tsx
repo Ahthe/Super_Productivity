@@ -404,23 +404,29 @@ export const EditorPage = () => {
                       });
                       return true;
                     },
-                    removeLines: (lines) => {
+                    removeLines: (lines, ids) => {
                       const activeView = getEditorView();
                       if (!activeView?.dom.isConnected || activeView.state.readOnly) return false;
                       const doc = activeView.state.doc;
                       const remaining = lines.map((l) => `- [ ] ${l}`);
                       const changes: { from: number; to: number }[] = [];
-                      // Scan from the bottom up so we remove the most recently added matching lines cleanly
+                      const store = getDefaultStore();
+                      const page = store.get(documentsAtom)[store.get(activeDocumentIndexAtom)];
+                      const offsets = new Set(page?.tasks?.filter(t=>ids.includes(t.id)).map(t=>t.from));
+                      if(ids.length && page?.content !== doc.toString()) return false;
+                      const allLines = ids.length ? [] : doc.toString().split("\n");
                       for (let lineNo = doc.lines; lineNo >= 1 && remaining.length > 0; lineNo--) {
                         const line = doc.line(lineNo);
+                        if(ids.length && !offsets.has(line.from))continue;
                         const idx = remaining.indexOf(line.text);
+                        if(idx>=0 && !ids.length && allLines.filter(x=>x===line.text).length!==1)continue;
                         if (idx === -1) continue;
                         remaining.splice(idx, 1);
                         const from = lineNo > 1 ? line.from - 1 : line.from;
                         const to = lineNo === 1 && doc.lines > 1 ? line.to + 1 : line.to;
                         changes.push({ from, to });
                       }
-                      if (!changes.length) return false;
+                      if (!changes.length || remaining.length) return false;
                       changes.sort((a, b) => a.from - b.from);
                       activeView.dispatch({ changes, userEvent: "delete.mewUndo" });
                       return true;
@@ -457,9 +463,13 @@ export const EditorPage = () => {
                           undo: () => {
                             const v = getEditorView();
                             if (!v?.dom.isConnected || v.state.readOnly) return false;
+                            const store = getDefaultStore();
+                            const page = store.get(documentsAtom)[store.get(activeDocumentIndexAtom)];
+                            const completed = page?.tasks?.find(t=>t.id===target?.id);
+                            if(target && (page?.id!==target.page || !completed || page.content!==v.state.doc.toString()))return false;
                             for (let n = 1; n <= v.state.doc.lines; n++) {
                               const l = v.state.doc.line(n);
-                              if (l.text === updated) {
+                              if (l.text === updated && (!target || l.from===completed?.from)) {
                                 v.dispatch({
                                   changes: { from: l.from, to: l.to, insert: originalText },
                                   userEvent: "delete.mewUndo",

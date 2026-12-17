@@ -499,6 +499,7 @@ function removeTasksFromDocumentById(
       const task = doc.tasks.find((t) => t.id === id);
       if (!task) continue;
       const idx = lineIndexForOffset(lines, task.from);
+      if (!fallbackLines.some((line) => lines[idx] === "- [ ] " + line)) continue;
       if (idx !== -1 && !removeIndices.has(idx)) {
         removeIndices.add(idx);
         removedIds.add(id);
@@ -564,7 +565,7 @@ export function addProposalsWithUndo(
   items: { line: string; date: string | null }[],
   currentId: string,
   add: (s: string) => boolean,
-  removeLocalLines?: (lines: string[]) => boolean,
+  removeLocalLines?: (lines: string[], ids: string[]) => boolean,
 ): AddProposalsResult {
   const noop = () => false;
   const store = getDefaultStore();
@@ -624,7 +625,7 @@ export function addProposalsWithUndo(
       const latestDocs = store.get(documentsAtom);
       const activeDoc = latestDocs[store.get(activeDocumentIndexAtom)];
       if (activeDoc?.id === current.id && removeLocalLines) {
-        reverted = removeLocalLines(local) || reverted;
+        reverted = removeLocalLines(local, localAddedTaskIds) || reverted;
       } else if (localAddedTaskIds.length > 0) {
         store.set(documentsAtom, (latest) =>
           latest.map((doc) => {

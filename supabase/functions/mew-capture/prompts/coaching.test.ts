@@ -11,3 +11,9 @@ Deno.test("prayer anchors require confirmed times for clock scheduling",()=>{
  for(const fact of ["Fajr","Dhuhr","Asr","Maghrib","Isha","Never guess clock times"])if(!guide.includes(fact))throw Error(fact);
  }
 });
+Deno.test("coaching supports voluntary activation and optional journaling",()=>{
+ const guide=composeCoachPrompt("coaching");
+ for(const key of ["3, 2, 1","Stop if they decline","Journal only on request","Never claim a university","Never infer failure"]){
+ if(!guide.includes(key))throw Error(key);
+ }
+});

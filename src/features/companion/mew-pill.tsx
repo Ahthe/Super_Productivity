@@ -208,7 +208,7 @@ async function resolveOptionalClient(owner: string | null) {
 export type MewCaptureProps = {
   destination: string;
   add: (text: string) => boolean;
-  removeLines?: (lines: string[]) => boolean;
+  removeLines?: (lines: string[], ids: string[]) => boolean;
   completeLine?: (query: string, target?: Candidate) => { title: string; undo: () => boolean } | null;
   openView?: (target: MewViewTarget) => boolean;
   dismiss: () => void;

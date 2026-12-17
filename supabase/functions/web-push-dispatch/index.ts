@@ -1,3 +1,4 @@
+import { checkinPayload } from "./checkin.ts";
 // ============================================================================
 // Supabase Edge Function: web-push-dispatch
 // Server-side Web Push scheduler & test-delivery endpoint using VAPID (ES256).
@@ -185,7 +186,21 @@ export async function handleWebPushDispatch(
     }
   }
 
-  return new Response(JSON.stringify({ delivered, expired, retired, failed }), { status: 200, headers });
+  // A separate, authenticated claim preserves the user's start-alert channel.
+  let checkins = 0;
+  try {
+    const res = await fetchImpl(env.SUPABASE_URL + "/rest/v1/rpc/sp_claim_mew_due", {
+      method:"POST",headers:serviceHeaders,body:"{}",
+    });
+    if(!res.ok) throw Error("Claim unavailable");
+    const due = await res.json() as Array<Parameters<typeof checkinPayload>[0] & Pick<ClaimedJob,"endpoint"|"p256dh"|"authSecret">>;
+    for(const job of due){
+      const sent=await deliver(job,checkinPayload(job),env,fetchImpl,300);
+      if(sent.ok)checkins++;
+      else failed++;
+    }
+  }catch{console.error("Mew check-in dispatch unavailable");failed++;}
+  return new Response(JSON.stringify({ delivered, expired, retired, failed, checkins }), { status: 200, headers });
 }
 
 const denoGlobal = globalThis as unknown as {
