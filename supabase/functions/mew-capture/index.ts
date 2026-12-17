@@ -383,6 +383,7 @@ export async function handleMewCapture(
     ? composeCoachPrompt(resolvedIntent, { hasSources: assistantCtx.hasSources, includeMemory: true })
     : buildSystemInstruction(input);
 
+  const supportsThinkingBudget = /^gemini-(?:2\.5|3)/i.test(model);
   const geminiPayload = {
     systemInstruction: {
       parts: [{ text: systemText }],
@@ -415,6 +416,8 @@ export async function handleMewCapture(
           ? 0.25
           : 0.45
         : 0.1,
+      maxOutputTokens: 512,
+      ...(supportsThinkingBudget ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
       responseMimeType: "application/json",
       responseSchema: assistantCtx
         ? { ...GEMINI_RESPONSE_SCHEMA, required: [...GEMINI_RESPONSE_SCHEMA.required, "reply"] }

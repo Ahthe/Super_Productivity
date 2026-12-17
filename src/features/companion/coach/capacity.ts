@@ -75,13 +75,14 @@ export function capacity(docs: Document[], manual: Block[] | null, notes: MewMem
           if (e.start < last) overlaps++;
           last = Math.max(last, e.end);
         }
+        const unscheduled = loose.filter((d) => d === date).length;
         return {
           date,
-          unscheduled: loose.filter((d) => d === date).length,
-          overlaps,
-          routine: routine.map(range),
-          gaps: open.slice(0, 8).map(range),
-          more: open.length > 8,
+          ...(unscheduled > 0 ? { unscheduled } : {}),
+          ...(overlaps > 0 ? { overlaps } : {}),
+          ...(routine.length > 0 ? { routine: routine.map(range) } : {}),
+          gaps: open.slice(0, 6).map(range),
+          ...(open.length > 6 ? { more: true } : {}),
         };
       }),
     };

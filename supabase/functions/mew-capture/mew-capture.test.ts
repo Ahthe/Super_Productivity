@@ -1171,3 +1171,64 @@ test("18. validates and sanitizes gym workout, calorie, bodyweight, and fitness 
     { type: "open_view", target: "fitness" },
   ]);
 });
+
+test("19. disables runaway thinking tokens on Gemini 2.5/3.x and keeps coaching prompt compact for low TTFT", async () => {
+  let capturedGenConfig: Record<string, unknown> = {};
+  let capturedPromptLen = 0;
+
+  const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/auth/v1/user")) {
+      return new Response(JSON.stringify({ id: "user-fast-1" }), { status: 200 });
+    }
+    const body = JSON.parse(String(init?.body ?? "{}")) as {
+      systemInstruction?: { parts?: Array<{ text?: string }> };
+      generationConfig?: Record<string, unknown>;
+    };
+    capturedGenConfig = body.generationConfig ?? {};
+    capturedPromptLen = body.systemInstruction?.parts?.[0]?.text?.length ?? 0;
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [{ text: JSON.stringify({ transcript: "Hey Mew", reply: "Assalamu alaykum! Ready when you are.", tasks: [], clarification: null }) }],
+            },
+          },
+        ],
+      }),
+      { status: 200 },
+    );
+  }) as typeof fetch;
+
+  const req = new Request("https://example.supabase.co/functions/v1/mew-capture", {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer valid-jwt",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      text: "Hey Mew",
+      localDate: "2026-12-17",
+      timeZone: "America/New_York",
+      locale: "en-US",
+      assistant: { intent: "coaching", todayOpen: 2 },
+    }),
+  });
+
+  const res = await handleMewCapture(
+    req,
+    {
+      SUPABASE_URL: "https://example.supabase.co",
+      SUPABASE_ANON_KEY: "anon-key",
+      GEMINI_API_KEY: "test-gemini-key",
+      GEMINI_MODEL: "gemini-3.5-flash-lite",
+    },
+    { fetchImpl: mockFetch, rateLimiter: new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 100 }) },
+  );
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(capturedGenConfig.thinkingConfig, { thinkingBudget: 0 });
+  assert.equal(capturedGenConfig.maxOutputTokens, 512);
+  assert.ok(capturedPromptLen < 8500, `coaching prompt should stay compact for fast TTFT, got ${capturedPromptLen}`);
+});

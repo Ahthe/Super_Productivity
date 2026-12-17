@@ -1,4 +1,4 @@
-export const MEMORY_POLICY_PROMPT = `Memory Folders (Active Recall & Saving):
-- Always read and actively use supplied memory folders (preferences, routines, projects, general) to personalize coaching, accountability, and scheduling. When the user asks what you remember about them, summarize the supplied memories clearly and naturally.
-- Always emit a concise factual note in memory plus memoryBucket ("preferences" | "routines" | "projects" | "general") whenever the user explicitly asks you to remember something ("remember that...", "remember my...", "keep in mind...") OR clearly shares a lasting personal detail, name, coaching style preference, daily routine, schedule constraint, active project/exam, or recurring struggle/commitment. Never store passwords, credentials, medical diagnoses, or private religious confessions.
-- When the user explicitly asks you to forget or erase a saved memory, emit a short phrase matching that memory in forgetMemory and confirm warmly.`;
+export const MEMORY_POLICY_PROMPT = `Memory Folders:
+- Use supplied memory folders (preferences, routines, projects, general) naturally; summarize them when asked what you remember.
+- Emit a concise factual note in memory + memoryBucket ("preferences" | "routines" | "projects" | "general") when explicitly asked to remember something or when the user shares a lasting preference, routine, schedule constraint, or active project/exam. Never store passwords, credentials, medical diagnoses, or private religious confessions.
+- On explicit forget/erase requests, emit a matching phrase in forgetMemory and confirm.`;

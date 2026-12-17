@@ -622,23 +622,28 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
     const localDate = dateKey(new Date());
 
     try {
-      const client = await clientForUser(owner);
-      const loadedMem = owner
-        ? await loadMewMemories(owner, async () => client)
-        : { items: savedMemories, synced: false };
-      const notes = loadedMem.items;
-      const manual = prefs.share ? await readManualBlocks() : null;
+      // Use already-loaded/cached local memories immediately (0ms) instead of blocking every turn
+      // on a redundant Supabase REST round-trip; refresh cloud memories in the background if needed.
+      const notes = savedMemories.length > 0 ? savedMemories : owner ? readLocalMemories(owner) : [];
+      const [client, manual, encoded] = await Promise.all([
+        clientForUser(owner),
+        prefs.share ? readManualBlocks() : Promise.resolve(null),
+        payload.audioBlob ? encodeAudioForMew(payload.audioBlob) : Promise.resolve(null),
+      ]);
+      if (owner && !memorySynced) {
+        void loadMewMemories(owner, async () => client).then(({ items, synced }) => {
+          if (!mountedRef.current) return;
+          setSavedMemories(items);
+          setMemorySynced(synced);
+        });
+      }
       const availability = prefs.share ? capacity(store.get(documentsAtom), manual, notes).snapshot() : undefined;
       if (signal.aborted) return;
-      setSavedMemories(notes);
-      setMemorySynced(loadedMem.synced);
 
       let requestBody: Record<string, unknown>;
       let sources: ReturnType<typeof retrieve> = [];
 
       if (payload.audioBlob) {
-        const encoded = await encodeAudioForMew(payload.audioBlob);
-        if (signal.aborted) return;
         const interimFallback = payload.interimText?.trim() ?? "";
         if (!encoded) {
           if (interimFallback) {
