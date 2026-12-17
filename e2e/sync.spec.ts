@@ -196,6 +196,16 @@ function createMockSupabaseServer() {
       const body = await readJson(req);
       const b = bucket(auth.userId);
 
+      // Production feature flags also reconcile reminders after every successful sync.
+      if (url.pathname === "/rest/v1/rpc/sp_schedule_snapshot") {
+        send(res, 200, { owner: auth.userId, stamp: "test", generation: 1, seq: 0, channel: "both",
+          private: true, minutes: null, documents: [], calendarBlocks: [] });
+        return;
+      }
+      if (url.pathname === "/rest/v1/rpc/sp_commit_schedule") {
+        send(res, 200, true);
+        return;
+      }
       if (url.pathname === "/rest/v1/rpc/sync_bootstrap") {
         b.bootstrapCalls++;
         const docs: Record<string, unknown>[] = [];
