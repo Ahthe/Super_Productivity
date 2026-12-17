@@ -1,3 +1,8 @@
+/* ============================================================================
+ * Mew — Unified Voice-First Conversational Pill & Floating Glass Stage
+ * Designed for calm, tactile, Apple-grade voice interaction in light & dark mode.
+ * ============================================================================ */
+
 .mew-capture {
   position: fixed;
   inset: auto max(12px, env(safe-area-inset-right)) auto auto;
@@ -7,14 +12,19 @@
   padding: 0;
   border: 0;
   background: transparent;
-  width: min(382px, calc(100vw - 24px));
+  width: min(396px, calc(100vw - 24px));
   max-width: none;
   overflow: visible;
   color: var(--sp-text);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
 }
+
 .mew-capture::backdrop {
   background: rgb(9 15 21 / 9%);
 }
+
+/* ── THE ICONIC HERO PILL ─────────────────────────────────────────────────── */
+
 .mew-pill {
   position: relative;
   display: flex;
@@ -23,57 +33,144 @@
   min-height: 74px;
   padding: 8px 10px 8px 9px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--sp-elevated) 96%, transparent);
-  backdrop-filter: blur(24px);
+  background: color-mix(in srgb, var(--sp-elevated) 95%, transparent);
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
   box-shadow:
     inset 0 0 0 1px var(--sp-border),
-    0 10px 40px rgb(0 0 0 / 16%);
+    0 12px 42px rgb(0 0 0 / 14%),
+    0 2px 8px rgb(0 0 0 / 6%);
   transform-origin: right bottom;
   animation: mew-in 250ms cubic-bezier(0.2, 0.85, 0.23, 1);
+  transition: box-shadow 220ms var(--sp-ease-out, ease);
 }
+
 .dark .mew-pill {
-  background: rgb(29 30 32 / 0.93);
+  background: rgb(26 29 34 / 0.92);
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.08),
+    inset 0 1px 0 rgb(255 255 255 / 0.07),
+    0 16px 48px rgb(0 0 0 / 52%),
+    0 2px 10px rgb(0 0 0 / 32%);
 }
+
+.mew-pill[data-state="listening"] {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--sp-text) 24%, var(--sp-border)),
+    0 14px 44px rgb(0 0 0 / 18%);
+}
+
+.mew-pill[data-state="speaking"] {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--sp-accent) 44%, var(--sp-border)),
+    0 14px 46px color-mix(in srgb, var(--sp-accent) 16%, rgb(0 0 0 / 16%));
+}
+
 .mew-pill button {
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
+  width: 42px;
+  height: 42px;
   border-radius: 50%;
   color: var(--sp-text-secondary);
   cursor: pointer;
   flex: none;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    transform 120ms ease;
 }
+
+.mew-pill button:active:enabled {
+  transform: scale(0.94);
+}
+
 .mew-pill button:focus-visible {
   outline: 2px solid var(--sp-focus-ring);
+  outline-offset: 1px;
 }
+
 .mew-pill button:disabled {
   cursor: default;
 }
+
+/* ── ANIMATED CIRCLE ORB + ACOUSTIC HALO ──────────────────────────────────── */
+
 .mew-pill .mew-orb {
+  --mew-level: 0;
   position: relative;
   height: 56px;
   width: 56px;
   margin-right: 6px;
+  overflow: visible;
 }
+
+.mew-orb-halo {
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  pointer-events: none;
+  opacity: 0;
+  transform: scale(calc(0.94 + var(--mew-level, 0) * 0.24));
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--sp-text) 16%, transparent) 38%,
+    transparent 72%
+  );
+  transition:
+    opacity 200ms ease,
+    transform 65ms linear;
+}
+
+.mew-pill[data-state="listening"] .mew-orb-halo {
+  opacity: calc(0.32 + var(--mew-level, 0) * 0.68);
+}
+
+.mew-pill[data-state="speaking"] .mew-orb-halo {
+  opacity: calc(0.4 + var(--mew-level, 0) * 0.6);
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--sp-accent) 34%, transparent) 36%,
+    transparent 72%
+  );
+}
+
 .mew-orb canvas {
+  position: relative;
+  z-index: 1;
   width: 56px !important;
   height: 56px !important;
 }
+
 .mew-stop {
   position: absolute;
+  z-index: 2;
   color: var(--sp-text);
 }
+
+/* ── PILL TEXT, STATUS & INLINE COMPOSER ──────────────────────────────────── */
+
 .mew-copy {
+  position: relative;
   flex: 1;
   min-width: 0;
 }
+
+.mew-status-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .mew-copy strong {
   font:
-    500 17px / 1.4 Inter,
+    500 16.5px / 1.35 Inter,
+    -apple-system,
     system-ui,
     sans-serif;
+  letter-spacing: -0.012em;
 }
+
 .mew-copy small,
 .mew-copy input {
   display: block;
@@ -82,27 +179,556 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
 .mew-copy small {
   color: var(--sp-text-secondary);
   font-size: 13px;
   line-height: 20px;
 }
+
 .mew-copy input {
-  font-size: 16px;
+  font-size: 15.5px;
+  line-height: 24px;
+  color: var(--sp-text);
   background: transparent;
   border: 0;
   outline: none;
+  padding: 6px 2px;
 }
+
+.mew-copy input::placeholder {
+  color: var(--sp-text-muted);
+}
+
 .mew-copy input[hidden] {
   display: none;
 }
+
+.mew-pill .mew-speak {
+  display: block;
+  width: 100%;
+  height: 44px;
+  padding-top: 23px;
+  text-align: left;
+  margin-top: -23px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--sp-text-secondary);
+}
+
+.mew-pill .mew-speak:enabled:hover {
+  background: transparent;
+  color: var(--sp-text);
+}
+
+.mew-pill .mew-speak:focus-visible {
+  outline-offset: 3px;
+}
+
+/* Subtle 3-bar speaking equalizer */
+.mew-eq {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  height: 12px;
+}
+
+.mew-eq i {
+  display: block;
+  width: 2.5px;
+  height: 5px;
+  border-radius: 99px;
+  background: var(--sp-accent);
+  animation: mew-eq 780ms ease-in-out infinite;
+}
+
+.mew-eq i:nth-child(2) {
+  animation-delay: 140ms;
+}
+
+.mew-eq i:nth-child(3) {
+  animation-delay: 280ms;
+}
+
+@keyframes mew-eq {
+  0%,
+  100% {
+    height: 4px;
+    opacity: 0.55;
+  }
+  50% {
+    height: 12px;
+    opacity: 1;
+  }
+}
+
 .mew-pill .mew-submit:not(:disabled) {
-  background: var(--sp-text);
-  color: var(--sp-elevated);
+  background: var(--sp-primary-button, var(--sp-text));
+  color: var(--sp-primary-button-text, var(--sp-elevated));
 }
+
 .mew-pill .mew-submit:disabled {
-  opacity: 0.4;
+  background: var(--sp-hover);
+  color: var(--sp-text-muted);
+  opacity: 0.7;
 }
+
+.mew-settings-btn {
+  position: relative;
+}
+
+.mew-settings-btn[data-active="true"] {
+  background: var(--sp-selected);
+  color: var(--sp-text);
+}
+
+.mew-dot {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--sp-accent);
+}
+
+/* ── FLOATING GLASS CONVERSATION STAGE (ANCHORED ABOVE PILL) ──────────────── */
+
+.mew-stage {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  max-height: min(440px, calc(var(--sp-app-height, 100dvh) - 132px));
+  border-radius: 24px;
+  background: color-mix(in srgb, var(--sp-elevated) 95%, transparent);
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  box-shadow:
+    inset 0 0 0 1px var(--sp-border),
+    0 20px 56px rgb(0 0 0 / 16%),
+    0 4px 14px rgb(0 0 0 / 6%);
+  overflow: hidden;
+  transform-origin: center bottom;
+  animation: mew-stage-in 210ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.dark .mew-stage {
+  background: rgb(23 26 32 / 0.94);
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.08),
+    inset 0 1px 0 rgb(255 255 255 / 0.06),
+    0 24px 64px rgb(0 0 0 / 58%),
+    0 4px 16px rgb(0 0 0 / 32%);
+}
+
+.mew-stage-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px 9px 14px;
+  border-bottom: 1px solid var(--sp-border);
+  flex: none;
+}
+
+.mew-stage-id {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--sp-text);
+}
+
+.mew-voice-chip {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--sp-accent);
+  background: var(--sp-accent-soft);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.mew-stage-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mew-icon-sm {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  color: var(--sp-text-secondary);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.mew-icon-sm:hover {
+  background: var(--sp-hover);
+  color: var(--sp-text);
+}
+
+.mew-text-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--sp-text-secondary);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.mew-text-btn:hover {
+  background: var(--sp-hover);
+  color: var(--sp-text);
+}
+
+/* ── CONVERSATION FEED ────────────────────────────────────────────────────── */
+
+.mew-feed {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 12px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.mew-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  animation: mew-turn-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.mew-user-msg {
+  align-self: flex-end;
+  max-width: 86%;
+  padding: 7px 12px;
+  border-radius: 16px 16px 4px 16px;
+  background: var(--sp-hover);
+  color: var(--sp-text-secondary);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.mew-reply-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.mew-reply-text {
+  flex: 1;
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 1.52;
+  color: var(--sp-text);
+  overflow-wrap: anywhere;
+}
+
+.mew-replay-btn {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-top: -1px;
+  border-radius: 50%;
+  color: var(--sp-text-muted);
+  cursor: pointer;
+  flex: none;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.mew-replay-btn:hover {
+  background: var(--sp-hover);
+  color: var(--sp-text);
+}
+
+/* ── SMART AGENT EXECUTION BADGES (AUTO-EXECUTED + 1-TAP UNDO) ────────────── */
+
+.mew-badges {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.mew-badge {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px 8px 11px;
+  border-radius: 14px;
+  background: var(--sp-accent-soft);
+  border: 1px solid color-mix(in srgb, var(--sp-accent) 22%, transparent);
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.mew-badge--warning {
+  background: var(--sp-warning-soft);
+  border-color: color-mix(in srgb, var(--sp-warning) 24%, transparent);
+}
+
+.mew-badge[data-undone="true"] {
+  background: var(--sp-hover);
+  border-color: var(--sp-border);
+  opacity: 0.72;
+}
+
+.mew-badge-icon {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--sp-accent) 18%, transparent);
+  color: var(--sp-accent);
+  flex: none;
+}
+
+.mew-badge--warning .mew-badge-icon {
+  background: color-mix(in srgb, var(--sp-warning) 18%, transparent);
+  color: var(--sp-warning);
+}
+
+.mew-badge-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.mew-badge-copy span {
+  display: block;
+  font-weight: 500;
+  color: var(--sp-text);
+}
+
+.mew-badge-copy small {
+  display: block;
+  font-size: 12px;
+  color: var(--sp-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.mew-undo-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--sp-elevated) 85%, transparent);
+  border: 1px solid var(--sp-border);
+  color: var(--sp-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  flex: none;
+  transition: background-color 120ms ease;
+}
+
+.mew-undo-btn:hover {
+  background: var(--sp-elevated);
+}
+
+/* ── PAGE SEARCH SOURCES ──────────────────────────────────────────────────── */
+
+.mew-sources {
+  font-size: 12px;
+  color: var(--sp-text-secondary);
+  border-top: 1px solid var(--sp-border);
+  padding-top: 6px;
+}
+
+.mew-sources summary {
+  cursor: pointer;
+  user-select: none;
+  font-weight: 500;
+  padding: 4px 0;
+}
+
+.mew-sources p {
+  margin: 6px 0 0;
+  line-height: 1.45;
+}
+
+/* ── SETTINGS & MEMORY DRAWER INSIDE STAGE ────────────────────────────────── */
+
+.mew-settings {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 10px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mew-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 2px;
+  cursor: pointer;
+  border-bottom: 1px solid color-mix(in srgb, var(--sp-border) 65%, transparent);
+}
+
+.mew-toggle strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--sp-text);
+}
+
+.mew-toggle small {
+  display: block;
+  font-size: 12px;
+  color: var(--sp-text-secondary);
+}
+
+/* Crisp iOS-style pill toggle */
+.mew-toggle input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 38px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--sp-border-strong);
+  cursor: pointer;
+  flex: none;
+  transition: background-color 180ms ease;
+}
+
+.mew-toggle input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 26%);
+  transition: transform 180ms cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+.mew-toggle input[type="checkbox"]:checked {
+  background: var(--sp-accent);
+}
+
+.mew-toggle input[type="checkbox"]:checked::after {
+  transform: translateX(16px);
+}
+
+.mew-toggle input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--sp-focus-ring);
+  outline-offset: 2px;
+}
+
+.mew-memory-block {
+  padding-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mew-memory-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.mew-memory-head strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mew-memory-head small {
+  font-size: 12px;
+  color: var(--sp-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.mew-memory-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--sp-hover);
+  font-size: 12.5px;
+}
+
+.mew-memory-form {
+  display: flex;
+  gap: 6px;
+}
+
+.mew-memory-form input {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--sp-input-border);
+  background: var(--sp-input-bg);
+  color: var(--sp-text);
+  font-size: 13px;
+  outline: none;
+}
+
+.mew-memory-form input:focus {
+  border-color: var(--sp-input-border-focus);
+}
+
+.mew-save-btn {
+  padding: 0 12px;
+  min-height: 36px;
+  border-radius: 10px;
+  background: var(--sp-primary-button);
+  color: var(--sp-primary-button-text);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  flex: none;
+}
+
+.mew-save-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* ── ALERTS & SIGNED-OUT NOTICE ───────────────────────────────────────────── */
+
+.mew-stage-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 14px;
+  border-top: 1px solid var(--sp-border);
+  background: var(--sp-danger-soft);
+  color: var(--sp-text);
+  font-size: 13px;
+}
+
 .mew-notice {
   position: absolute;
   bottom: calc(100% + 10px);
@@ -112,23 +738,52 @@
   border-radius: 14px;
   padding: 10px 16px;
   font-size: 14px;
+  box-shadow: var(--sp-shadow-menu);
 }
+
+/* ── FOOTER COORDINATION & ANIMATIONS ─────────────────────────────────────── */
+
 .sp-app-footer > div > :last-child {
   transition:
     opacity 150ms ease,
     transform 180ms ease;
 }
+
 .sp-app-shell:has(.mew-capture[open]) .sp-app-footer > div > :last-child {
   opacity: 0;
   transform: translateX(6px);
   pointer-events: none;
 }
+
 @keyframes mew-rise {
   from {
     opacity: 0;
     transform: translateY(8px) scale(0.97);
   }
 }
+
+@keyframes mew-stage-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mew-turn-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 @keyframes mew-in {
   from {
     clip-path: inset(24% 0 0 85% round 50px);
@@ -141,11 +796,12 @@
     transform: translateY(0);
   }
 }
+
 @media (max-width: 620px), (pointer: coarse) {
   .mew-capture {
     inset-inline: 0;
     margin-inline: auto;
-    width: min(382px, calc(100vw - 40px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+    width: min(396px, calc(100vw - 40px - env(safe-area-inset-left) - env(safe-area-inset-right)));
     top: calc(var(--sp-viewport-top, 0px) + var(--sp-app-height, 100dvh) - max(20px, env(safe-area-inset-bottom)));
   }
   .mew-pill {
@@ -153,203 +809,36 @@
     transform-origin: center bottom;
   }
   .mew-pill .mew-orb {
-    margin-right: 0;
+    margin-right: 2px;
+  }
+  .mew-pill button {
+    width: 44px;
+    height: 44px;
   }
   .sp-app-shell:has(.mew-capture[open]) .sp-app-footer {
     visibility: hidden;
     opacity: 0;
   }
 }
+
 @media (hover: hover) {
   .mew-pill button:enabled:hover {
     background-color: var(--sp-hover);
   }
+  .mew-pill .mew-submit:not(:disabled):hover {
+    background-color: var(--sp-primary-button-hover, var(--sp-text));
+  }
 }
+
 @media (prefers-reduced-motion: reduce) {
-  .mew-pill {
+  .mew-pill,
+  .mew-stage,
+  .mew-turn,
+  .mew-eq i {
     animation: none;
   }
+  .mew-orb-halo,
   .sp-app-footer > div > :last-child {
     transition: none;
   }
 }
-
-.mew-copy {
-  position: relative;
-}
-.mew-pill .mew-speak {
-  display: block;
-  width: 100%;
-  height: 44px;
-  padding-top: 24px;
-  text-align: left;
-  margin-top: -24px;
-  border-radius: 6px;
-  font-size: 13px;
-  line-height: 20px;
-}
-.mew-pill .mew-speak:enabled:hover {
-  background: transparent;
-  color: var(--sp-text);
-}
-.mew-pill .mew-speak:focus-visible {
-  outline-offset: 3px;
-}
-
-.mew-pill .mew-cloud {
-  width: auto;
-  min-height: 44px;
-  height: auto;
-  font-size: 13px;
-  border-radius: 8px;
-}
-
-.mew-notice:has(.mew-cloud) {
-  padding: 0 14px;
-  border-radius: 22px;
-}
-.mew-notice [role="alert"] {
-  padding-block: 10px;
-}
-.mew-assist {
-  background: var(--sp-elevated);
-  color: var(--sp-text);
-  border: 1px solid var(--sp-border);
-  box-shadow: 0 14px 52px #0002;
-  border-radius: 26px;
-  padding: 8px 14px 14px;
-  display: flex;
-  flex-direction: column;
-  max-height: calc(var(--sp-app-height, 100dvh) - 64px);
-  font:
-    14px / 1.5 Inter,
-    system-ui,
-    sans-serif;
-  overflow-wrap: anywhere;
-}
-.mew-assist header,
-.mew-assist form,
-.mew-row,
-.mew-options {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-.mew-assist header strong {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-  pointer-events: none;
-}
-.mew-assist button,
-.mew-assist label,
-.mew-assist summary {
-  min-height: 44px;
-  min-width: 44px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  cursor: pointer;
-  font-size: 13px;
-  border-radius: 14px;
-}
-.mew-assist button:hover {
-  background: var(--sp-hover);
-}
-.mew-assist button:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-.mew-assist small,
-.mew-assist header button,
-.mew-assist details {
-  font-size: 12px;
-  color: var(--sp-text-secondary);
-}
-.mew-assist small {
-  display: block;
-}
-.mew-body {
-  overflow: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
-  padding: 6px;
-}
-.mew-body p {
-  margin: 6px 0;
-}
-.mew-options {
-  flex-wrap: wrap;
-  gap: 0 12px;
-  margin: 8px 0;
-  border-top: 1px solid var(--sp-border);
-}
-.mew-assist form,
-.mew-task,
-.mew-assist .mew-action {
-  margin-top: 10px;
-  background: var(--sp-hover);
-  padding: 6px;
-  border-radius: 22px;
-}
-.mew-task {
-  padding: 10px 14px;
-  border-radius: 14px;
-}
-.mew-assist .mew-action {
-  width: 100%;
-  background: var(--sp-text);
-  color: var(--sp-elevated);
-}
-.mew-assist input:not([type="checkbox"]) {
-  min-width: 0;
-  width: 100%;
-  font-size: 16px;
-  background: transparent;
-  min-height: 44px;
-  padding: 4px;
-}
-.mew-assist form canvas {
-  width: 44px !important;
-  height: 44px !important;
-}
-.mew-assist :focus-visible {
-  outline: 2px solid var(--sp-focus-ring);
-  outline-offset: -2px;
-}
-@media (max-width: 380px) {
-  .mew-assist header strong {
-    position: static;
-    transform: none;
-    order: -1;
-  }
-  .mew-assist header button:first-child {
-    margin-left: auto;
-  }
-}
-.mew-assist summary::after {
-  content: " +";
-  margin-left: 4px;
-}
-.mew-assist details[open] summary::after {
-  content: " −";
-}
-.mew-options input {
-  accent-color: #238467;
-}
-.mew-assist .mew-body p {
-  font-weight: 400;
-}
-.mew-assist .mew-task span {
-  font-variant-numeric: tabular-nums;
-  color: var(--sp-text-secondary);
-}
-@media (prefers-reduced-motion: no-preference) {
-  .mew-assist {
-    animation: mew-rise 0.18s ease-out;
-  }
-}
-
-.mew-assist header strong {display:flex;align-items:center;gap:7px}

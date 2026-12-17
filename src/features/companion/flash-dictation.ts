@@ -2,6 +2,51 @@ import { dateKey } from "../pages/navigation";
 import { accountIdFromScope, scope } from "../sync/scope";
 import { getSupabaseClient } from "../sync/supabase";
 
+const PREFERRED_RECORDING_MIMES = [
+  "audio/webm;codecs=opus",
+  "audio/webm",
+  "audio/mp4;codecs=mp4a.40.2",
+  "audio/mp4",
+  "audio/ogg;codecs=opus",
+  "audio/ogg",
+];
+
+export function pickRecorderMimeType(): string | undefined {
+  if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
+    return undefined;
+  }
+  for (const mime of PREFERRED_RECORDING_MIMES) {
+    try {
+      if (MediaRecorder.isTypeSupported(mime)) return mime;
+    } catch {
+      // Ignore browser quirks
+    }
+  }
+  return undefined;
+}
+
+function detectMimeFromBytes(bytes: Uint8Array, fallbackType: string): string {
+  if (fallbackType) return fallbackType;
+  if (bytes.length >= 4) {
+    if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return "audio/webm";
+    const ascii4 = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
+    if (ascii4 === "OggS") return "audio/ogg";
+    if (ascii4 === "RIFF") return "audio/wav";
+  }
+  if (bytes.length >= 12 && String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]) === "ftyp") {
+    return "audio/mp4";
+  }
+  return "audio/webm";
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  }
+  return btoa(binary);
+}
+
 // Short mono PCM clips keep the endpoint independent of browser recording codecs.
 export async function wavBase64(blob: Blob) {
   const ctx = new OfflineAudioContext(1, 1, 16000);
@@ -29,20 +74,28 @@ export async function wavBase64(blob: Blob) {
     view.setInt16(44 + i * 2, Math.round(Math.max(-1, Math.min(1, sample)) * 32767), true);
   });
   if (peak < 0.001) return "";
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 8192) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-  }
-  return btoa(binary);
+  return bytesToBase64(bytes);
 }
 
-async function blobToBase64(blob: Blob): Promise<string> {
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 8192) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+/**
+ * Encodes a recorded browser audio Blob into `{ audioBase64, mimeType }` ready for `mew-capture`.
+ * Prefers compact 16kHz mono WAV (with client-side silence check), and cleanly falls back to
+ * the raw browser container with magic-byte MIME detection if Web Audio decoding fails.
+ */
+export async function encodeAudioForMew(blob: Blob): Promise<{ audioBase64: string; mimeType: string } | null> {
+  if (!blob.size) return null;
+  try {
+    const wav = await wavBase64(blob);
+    if (!wav) return null;
+    return { audioBase64: wav, mimeType: "audio/wav" };
+  } catch {
+    if (blob.size > 0 && blob.size <= 2.5 * 1024 * 1024) {
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const mimeType = detectMimeFromBytes(bytes, blob.type);
+      return { audioBase64: bytesToBase64(bytes), mimeType };
+    }
+    throw new Error("Audio decode failed");
   }
-  return btoa(binary);
 }
 
 export async function transcribe(blob: Blob, signal: AbortSignal) {
@@ -50,25 +103,13 @@ export async function transcribe(blob: Blob, signal: AbortSignal) {
   const account = accountIdFromScope(scope);
   if (!client || !account || (await client.auth.getSession()).data.session?.user.id !== account)
     throw new Error("Sign in again");
-  let audioBase64 = "";
-  let mimeType = "audio/wav";
-  try {
-    audioBase64 = await wavBase64(blob);
-  } catch {
-    // Fallback to raw browser recording (WebM/Opus, MP4/AAC, OGG/Opus) when AudioContext decode fails
-    if (blob.size > 0 && blob.size <= 2.5 * 1024 * 1024 && blob.type) {
-      audioBase64 = await blobToBase64(blob);
-      mimeType = blob.type;
-    } else {
-      throw new Error("Audio decode failed");
-    }
-  }
-  if (!audioBase64 || signal.aborted) return "";
+  const encoded = await encodeAudioForMew(blob);
+  if (!encoded || signal.aborted) return "";
   const { data, error } = await client.functions.invoke("mew-capture", {
     signal,
     body: {
-      audioBase64,
-      mimeType,
+      audioBase64: encoded.audioBase64,
+      mimeType: encoded.mimeType,
       locale: navigator.language,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       localDate: dateKey(new Date()),
@@ -79,7 +120,7 @@ export async function transcribe(blob: Blob, signal: AbortSignal) {
   return data.transcript.replace(/[\r\n]+/g, " ").trim();
 }
 
-function micErrorMessage(err: unknown): string {
+export function micErrorMessage(err: unknown): string {
   const name = err instanceof Error ? err.name : "";
   if (name === "NotFoundError" || name === "DevicesNotFoundError") {
     return "No microphone detected on this device. Check system sound input settings.";
@@ -138,7 +179,8 @@ export function recordClip(
         return;
       }
       try {
-        recorder = new MediaRecorder(stream);
+        const mimeType = pickRecorderMimeType();
+        recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
         const pieces: Blob[] = [];
         recorder.ondataavailable = (e) => {
           if (e.data.size) pieces.push(e.data);
@@ -155,7 +197,7 @@ export function recordClip(
             fail("Gemini couldn’t transcribe this clip. Retry or type instead.");
           }
         };
-        recorder.start();
+        recorder.start(250);
         callbacks.started();
         timer = setTimeout(stop, 30000);
       } catch {

@@ -694,3 +694,276 @@ test("11. advisory context remains untrusted and the reply retains goal aliases 
   const over=await handleMewCapture(makeAuthRequest({...body,assistant:{text:"a".repeat(23000)}}),BASE_ENV,{fetchImpl:makeMockFetch({geminiJson:result})});
   assert.equal(over.status,400);
 });
+
+test("12. supports single-turn audio+assistant conversation, sanitizes smart agent actions, and forwards endConversation", async () => {
+  let sawAudioInline = false;
+  let sawAssistantSystem = false;
+  const res = await handleMewCapture(
+    makeAuthRequest({
+      audioBase64: encodeBase64(makeToneWav()),
+      mimeType: "audio/wav",
+      locale: "en-US",
+      timeZone: "America/Detroit",
+      localDate: "2026-12-16",
+      assistant: { todayOpen: 2, recent: [{ question: "Hi", reply: "Hey!" }] },
+    }),
+    BASE_ENV,
+    {
+      fetchImpl: makeMockFetch({
+        onGeminiRequest: (_url, init) => {
+          const parsed = JSON.parse(String(init?.body ?? "{}"));
+          sawAssistantSystem = String(parsed.systemInstruction?.parts?.[0]?.text ?? "").includes("Super Productivity");
+          const parts = parsed.contents?.[0]?.parts ?? [];
+          sawAudioInline = parts.some((p: { inlineData?: { mimeType?: string } }) => p.inlineData?.mimeType === "audio/wav");
+        },
+        geminiJson: {
+          transcript: "Mark walk done and open my calendar, thanks bye",
+          reply: "Done! I checked off Walk and opened your calendar. Take care!",
+          tasks: [],
+          actions: [
+            { type: "complete_task", query: "walk" },
+            { type: "open_view", target: "calendar" },
+            { type: "open_view", target: "delete_everything" },
+          ],
+          endConversation: true,
+          clarification: null,
+        },
+      }),
+      rateLimiter: new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 10 }),
+    },
+  );
+  assert.equal(res.status, 200);
+  assert.equal(sawAudioInline, true);
+  assert.equal(sawAssistantSystem, true);
+  assert.deepEqual(await res.json(), {
+    transcript: "Mark walk done and open my calendar, thanks bye",
+    reply: "Done! I checked off Walk and opened your calendar. Take care!",
+    tasks: [],
+    actions: [
+      { type: "complete_task", query: "walk" },
+      { type: "open_view", target: "calendar" },
+    ],
+    endConversation: true,
+    clarification: null,
+  });
+});
+
+test("13. synthesizes Fish Audio MP3 inline when wantAudio=true and FISH_AUDIO_API_KEY is configured", async () => {
+  const fakeMp3 = new Uint8Array([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00, 0xff, 0xfb]);
+  let fishAuth = "";
+  let fishModel = "";
+  let fishBody: Record<string, unknown> = {};
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith("/auth/v1/user")) {
+      return new Response(JSON.stringify({ id: "user-voice-1" }), { status: 200 });
+    }
+    if (url === "https://api.fish.audio/v1/tts") {
+      const headers = new Headers(init?.headers);
+      fishAuth = headers.get("authorization") ?? "";
+      fishModel = headers.get("model") ?? "";
+      fishBody = JSON.parse(String(init?.body ?? "{}"));
+      return new Response(fakeMp3, { status: 200, headers: { "Content-Type": "audio/mpeg" } });
+    }
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    transcript: "What's left today?",
+                    reply: "You have two tasks left today [1].",
+                    tasks: [],
+                    clarification: null,
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  };
+
+  const res = await handleMewCapture(
+    makeAuthRequest({
+      text: "What's left today?",
+      locale: "en-US",
+      timeZone: "America/Detroit",
+      localDate: "2026-12-16",
+      wantAudio: true,
+      assistant: { todayOpen: 2 },
+    }),
+    {
+      ...BASE_ENV,
+      FISH_AUDIO_API_KEY: "fish-secret-key",
+      FISH_AUDIO_VOICE_ID: "933563129e564b19a115bedd57b7406a",
+      FISH_AUDIO_MODEL: "s3-pro",
+    },
+    {
+      fetchImpl: mockFetch,
+      rateLimiter: new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 10 }),
+    },
+  );
+
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(fishAuth, "Bearer fish-secret-key");
+  assert.equal(fishModel, "s3-pro");
+  assert.equal(fishBody.reference_id, "933563129e564b19a115bedd57b7406a");
+  assert.equal(fishBody.format, "mp3");
+  assert.equal(fishBody.text, "You have two tasks left today.");
+  assert.equal(data.speechProvider, "fish-audio");
+  assert.equal(data.speechMimeType, "audio/mpeg");
+  assert.equal(data.speechAudioBase64, encodeBase64(fakeMp3));
+});
+
+test("14. falls back to Gemini Native TTS (wrapping PCM into RIFF/WAVE) and degrades cleanly on TTS failure", async () => {
+  const pcmBytes = new Uint8Array(64);
+  for (let i = 0; i < pcmBytes.length; i++) pcmBytes[i] = i;
+
+  const mockFetchGeminiTts: typeof fetch = async (input) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith("/auth/v1/user")) {
+      return new Response(JSON.stringify({ id: "user-voice-2" }), { status: 200 });
+    }
+    if (url.includes("flash-tts:generateContent")) {
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: "audio/L16;codec=pcm;rate=24000",
+                      data: encodeBase64(pcmBytes),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    transcript: "Hey Mew",
+                    reply: "Salam! Ready whenever you are.",
+                    tasks: [],
+                    clarification: null,
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  };
+
+  const okRes = await handleMewCapture(
+    makeAuthRequest({
+      text: "Hey Mew",
+      locale: "en-US",
+      timeZone: "America/Detroit",
+      localDate: "2026-12-16",
+      wantAudio: true,
+      assistant: {},
+    }),
+    BASE_ENV,
+    {
+      fetchImpl: mockFetchGeminiTts,
+      rateLimiter: new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 10 }),
+    },
+  );
+  assert.equal(okRes.status, 200);
+  const okData = await okRes.json();
+  assert.equal(okData.speechProvider, "gemini-tts");
+  assert.equal(okData.speechMimeType, "audio/wav");
+  const wavHeader = atob(okData.speechAudioBase64).slice(0, 12);
+  assert.equal(wavHeader.slice(0, 4), "RIFF");
+  assert.equal(wavHeader.slice(8, 12), "WAVE");
+
+  // Standalone ttsText mode also works cleanly
+  const ttsOnly = await handleMewCapture(
+    makeAuthRequest({
+      ttsText: "Bismillah, let's focus.",
+      locale: "en-US",
+      timeZone: "America/Detroit",
+      localDate: "2026-12-16",
+    }),
+    BASE_ENV,
+    {
+      fetchImpl: mockFetchGeminiTts,
+      rateLimiter: new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 10 }),
+    },
+  );
+  assert.equal(ttsOnly.status, 200);
+  assert.equal((await ttsOnly.json()).speechProvider, "gemini-tts");
+
+  // If TTS upstream returns 500, the conversation turn still succeeds with text reply
+  const mockTtsFails: typeof fetch = async (input) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith("/auth/v1/user")) {
+      return new Response(JSON.stringify({ id: "user-voice-3" }), { status: 200 });
+    }
+    if (url.includes("tts")) {
+      return new Response("upstream error", { status: 500 });
+    }
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    transcript: "Plan my day",
+                    reply: "Let's start with your top priority.",
+                    tasks: [],
+                    clarification: null,
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  };
+
+  const gracefulRes = await handleMewCapture(
+    makeAuthRequest({
+      text: "Plan my day",
+      locale: "en-US",
+      timeZone: "America/Detroit",
+      localDate: "2026-12-16",
+      wantAudio: true,
+      assistant: {},
+    }),
+    BASE_ENV,
+    {
+      fetchImpl: mockTtsFails,
+      rateLimiter: new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 10 }),
+    },
+  );
+  assert.equal(gracefulRes.status, 200);
+  const gracefulData = await gracefulRes.json();
+  assert.equal(gracefulData.reply, "Let's start with your top priority.");
+  assert.equal(gracefulData.speechAudioBase64, undefined);
+});

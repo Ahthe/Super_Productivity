@@ -4,15 +4,33 @@
 // Invariants:
 // - Dates are strictly calendar-valid `YYYY-MM-DD` or `null`.
 // - Times are strictly 24-hour `HH:mm` (`00:00`–`23:59`) or `null`.
-// - Empty/silent transcript NEVER emits tasks.
-// - Never invents dates or performs actions; output is strictly for user review.
+// - Empty/silent transcript NEVER emits tasks or actions.
+// - Agent actions are strictly allowlisted and sanitized.
 // ============================================================================
 
 export const MAX_TEXT_LENGTH = 2000;
+export const MAX_TTS_TEXT_LENGTH = 1200;
 export const MAX_TRANSCRIPT_LENGTH = 4000;
 export const MAX_TITLE_LENGTH = 240;
 export const MAX_CLARIFICATION_LENGTH = 500;
 export const MAX_TASKS = 25;
+export const MAX_ACTIONS = 4;
+
+export const ALLOWED_VIEW_TARGETS = [
+  "calendar",
+  "dashboard",
+  "goals",
+  "unfinished",
+  "today",
+  "focus",
+  "deepwork",
+] as const;
+
+export type AllowedViewTarget = (typeof ALLOWED_VIEW_TARGETS)[number];
+
+export type MewAgentAction =
+  | { type: "complete_task"; query: string }
+  | { type: "open_view"; target: AllowedViewTarget };
 
 export type MewCaptureInput =
   | {
@@ -22,10 +40,19 @@ export type MewCaptureInput =
       locale: string;
       timeZone: string;
       localDate: string;
+      wantAudio: boolean;
     }
   | {
       kind: "text";
       text: string;
+      locale: string;
+      timeZone: string;
+      localDate: string;
+      wantAudio: boolean;
+    }
+  | {
+      kind: "tts";
+      ttsText: string;
       locale: string;
       timeZone: string;
       localDate: string;
@@ -45,6 +72,11 @@ export type MewCaptureResponse = {
   clarification: string | null;
   reply?: string;
   memory?: string;
+  actions?: MewAgentAction[];
+  endConversation?: boolean;
+  speechAudioBase64?: string;
+  speechMimeType?: string;
+  speechProvider?: "fish-audio" | "gemini-tts";
 };
 
 export class InputValidationError extends Error {
@@ -111,23 +143,50 @@ export function validateCaptureInput(raw: unknown): MewCaptureInput {
     throw new InputValidationError("INVALID_INPUT", 400, "timeZone must be a valid IANA time zone.");
   }
   const locale = normalizeLocale(obj.locale);
+  const wantAudio = obj.wantAudio === true;
 
   const hasAudio = obj.audioBase64 !== undefined || obj.mimeType !== undefined;
   const hasText = obj.text !== undefined;
+  const hasTts = obj.ttsText !== undefined;
 
-  if (hasAudio && hasText) {
+  const modeCount = Number(hasAudio) + Number(hasText) + Number(hasTts);
+  if (modeCount > 1) {
     throw new InputValidationError(
       "INVALID_INPUT",
       400,
-      "Provide either {audioBase64, mimeType} or {text}, not both.",
+      "Provide only one of {audioBase64, mimeType}, {text}, or {ttsText}.",
     );
   }
-  if (!hasAudio && !hasText) {
+  if (modeCount === 0) {
     throw new InputValidationError(
       "INVALID_INPUT",
       400,
-      "Request must include either {audioBase64, mimeType} or {text}.",
+      "Request must include {audioBase64, mimeType}, {text}, or {ttsText}.",
     );
+  }
+
+  if (hasTts) {
+    if (typeof obj.ttsText !== "string") {
+      throw new InputValidationError("INVALID_INPUT", 400, "ttsText must be a string.");
+    }
+    const trimmed = obj.ttsText.trim();
+    if (!trimmed) {
+      throw new InputValidationError("INVALID_INPUT", 400, "ttsText must be a non-empty string.");
+    }
+    if (trimmed.length > MAX_TTS_TEXT_LENGTH) {
+      throw new InputValidationError(
+        "PAYLOAD_TOO_LARGE",
+        413,
+        `ttsText exceeds maximum length of ${MAX_TTS_TEXT_LENGTH} characters.`,
+      );
+    }
+    return {
+      kind: "tts",
+      ttsText: trimmed,
+      locale,
+      timeZone: obj.timeZone.trim(),
+      localDate: obj.localDate,
+    };
   }
 
   if (hasText) {
@@ -148,6 +207,7 @@ export function validateCaptureInput(raw: unknown): MewCaptureInput {
       locale,
       timeZone: obj.timeZone.trim(),
       localDate: obj.localDate,
+      wantAudio,
     };
   }
 
@@ -165,7 +225,30 @@ export function validateCaptureInput(raw: unknown): MewCaptureInput {
     locale,
     timeZone: obj.timeZone.trim(),
     localDate: obj.localDate,
+    wantAudio,
   };
+}
+
+const VIEW_SET = new Set<string>(ALLOWED_VIEW_TARGETS);
+
+function sanitizeActions(rawActions: unknown): MewAgentAction[] {
+  if (!Array.isArray(rawActions)) return [];
+  const actions: MewAgentAction[] = [];
+  for (const item of rawActions) {
+    if (actions.length >= MAX_ACTIONS) break;
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    if (rec.type === "complete_task" && typeof rec.query === "string") {
+      const query = rec.query.replace(/\s+/g, " ").trim().slice(0, 120);
+      if (query) actions.push({ type: "complete_task", query });
+    } else if (rec.type === "open_view" && typeof rec.target === "string") {
+      const target = rec.target.trim().toLowerCase();
+      if (VIEW_SET.has(target)) {
+        actions.push({ type: "open_view", target: target as AllowedViewTarget });
+      }
+    }
+  }
+  return actions;
 }
 
 /**
@@ -188,7 +271,7 @@ export function validateModelOutput(raw: unknown): MewCaptureResponse {
       ? obj.clarification.trim().slice(0, MAX_CLARIFICATION_LENGTH)
       : null;
 
-  // Silence invariant: empty transcript must NEVER produce tasks.
+  // Silence invariant: empty transcript must NEVER produce tasks or actions.
   if (!transcript) {
     return { transcript: "", tasks: [], clarification: null };
   }
@@ -217,7 +300,18 @@ export function validateModelOutput(raw: unknown): MewCaptureResponse {
 
   const reply = typeof obj.reply === "string" ? obj.reply.trim().slice(0, 1200) : "";
   const memory = typeof obj.memory === "string" ? obj.memory.trim().slice(0, 200) : "";
-  return { transcript, tasks, clarification, ...(memory ? {memory} : {}), ...(reply ? { reply } : {}) };
+  const actions = sanitizeActions(obj.actions);
+  const endConversation = obj.endConversation === true;
+
+  return {
+    transcript,
+    tasks,
+    clarification,
+    ...(memory ? { memory } : {}),
+    ...(reply ? { reply } : {}),
+    ...(actions.length ? { actions } : {}),
+    ...(endConversation ? { endConversation: true } : {}),
+  };
 }
 
 export const GEMINI_RESPONSE_SCHEMA = {
@@ -225,6 +319,11 @@ export const GEMINI_RESPONSE_SCHEMA = {
   properties: {
     memory: { type: "STRING", nullable: true },
     reply: { type: "STRING" },
+    endConversation: {
+      type: "BOOLEAN",
+      nullable: true,
+      description: "True only when the user clearly says goodbye, thanks/that's all, or asks to stop talking.",
+    },
     transcript: {
       type: "STRING",
       description:
@@ -233,7 +332,7 @@ export const GEMINI_RESPONSE_SCHEMA = {
     tasks: {
       type: "ARRAY",
       description:
-        "Extracted tasks or time blocks explicitly mentioned by the user. Empty array for silence or if no actionable tasks were spoken.",
+        "Extracted tasks or time blocks explicitly requested by the user to be added immediately. Empty array for silence or if no tasks were requested.",
       items: {
         type: "OBJECT",
         properties: {
@@ -259,6 +358,20 @@ export const GEMINI_RESPONSE_SCHEMA = {
           },
         },
         required: ["title", "date", "start", "end"],
+      },
+    },
+    actions: {
+      type: "ARRAY",
+      nullable: true,
+      description: "Direct non-destructive workspace actions explicitly requested by the user.",
+      items: {
+        type: "OBJECT",
+        properties: {
+          type: { type: "STRING", enum: ["complete_task", "open_view"] },
+          query: { type: "STRING", nullable: true },
+          target: { type: "STRING", nullable: true, enum: [...ALLOWED_VIEW_TARGETS] },
+        },
+        required: ["type"],
       },
     },
     clarification: {

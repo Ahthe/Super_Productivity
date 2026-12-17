@@ -1,13 +1,43 @@
 import { flushSync } from "react-dom";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowUpIcon, KeyboardIcon, XIcon, StopIcon } from "@phosphor-icons/react";
-import ThinkingOrb from "../../components/ui/thinking-orbs";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { getDefaultStore } from "jotai";
+import {
+  ArrowCounterClockwiseIcon,
+  ArrowSquareOutIcon,
+  ArrowUpIcon,
+  CheckIcon,
+  KeyboardIcon,
+  SlidersHorizontalIcon,
+  SparkleIcon,
+  SpeakerHighIcon,
+  SpeakerSlashIcon,
+  StopIcon,
+  TrashIcon,
+  XIcon,
+} from "@phosphor-icons/react";
+import ThinkingOrb, { type OrbState } from "../../components/ui/thinking-orbs";
+import { activeDocumentIndexAtom, documentsAtom } from "../../utils/atoms/multi-document";
 import { usePrefersReducedMotion } from "../../utils/hooks/use-cursor-motion";
 import { timeRange } from "../calendar/schedule";
-import { isAccountScope, scope } from "../sync/scope";
-import { recordClip } from "./flash-dictation";
-import { MewAssistant } from "./mew-assistant";
+import { goalsAtom } from "../goals/model";
+import { dateKey } from "../pages/navigation";
+import { accountIdFromScope, isAccountScope, scope } from "../sync/scope";
+import { getSupabaseClient } from "../sync/supabase";
+import { BatcatStaticSvg } from "./batcat-static";
+import { encodeAudioForMew, type recordClip } from "./flash-dictation";
+import {
+  addProposalsWithUndo,
+  completeTaskInWorkspace,
+  contextForMew,
+  taskLine,
+  type Answer,
+  type MewViewTarget,
+} from "./mew-context";
+import { retrieve } from "./retrieve";
+import { MewVoicePlayer, startSmartVoiceTurn, type SmartVoiceTurnHandle } from "./voice-engine";
 import "./mew-pill.css";
+
+const LiveCat = lazy(() => import("./batcat-live-svg").catch(() => ({ default: BatcatStaticSvg })));
 
 interface Dictation {
   processLocally?: boolean;
@@ -26,6 +56,67 @@ type SpeechWindow = Window & {
   webkitSpeechRecognition?: new () => Dictation;
 };
 
+type Memory = { revision: string; slot: number; note: string };
+
+type ExecutedBadge = {
+  id: string;
+  kind: "added" | "completed" | "opened" | "memory" | "warning";
+  label: string;
+  detail?: string;
+  undone?: boolean;
+  undo?: () => boolean | Promise<boolean>;
+};
+
+type ConversationTurn = {
+  id: string;
+  userText: string;
+  reply: string;
+  sources: ReturnType<typeof retrieve>;
+  badges: ExecutedBadge[];
+  speechAudioBase64?: string;
+  speechMimeType?: string;
+  speechProvider?: "fish-audio" | "gemini-tts";
+};
+
+type MewPrefs = {
+  voice: boolean;
+  handsFree: boolean;
+  share: boolean;
+  search: boolean;
+};
+
+const PREFS_KEY = "sp:mew:prefs:v2";
+const DEFAULT_PREFS: MewPrefs = {
+  voice: true,
+  handsFree: true,
+  share: true,
+  search: false,
+};
+
+function loadPrefs(): MewPrefs {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (!raw) return DEFAULT_PREFS;
+    const parsed = JSON.parse(raw) as Partial<MewPrefs>;
+    return {
+      voice: typeof parsed.voice === "boolean" ? parsed.voice : DEFAULT_PREFS.voice,
+      handsFree: typeof parsed.handsFree === "boolean" ? parsed.handsFree : DEFAULT_PREFS.handsFree,
+      share: typeof parsed.share === "boolean" ? parsed.share : DEFAULT_PREFS.share,
+      search: typeof parsed.search === "boolean" ? parsed.search : DEFAULT_PREFS.search,
+    };
+  } catch {
+    return DEFAULT_PREFS;
+  }
+}
+
+function savePrefs(next: MewPrefs) {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
 function prepareTask(text: string) {
   const plain = text.trim().replace(/^- \[ \]\s*/, "");
   const candidate = plain.replace(
@@ -35,147 +126,839 @@ function prepareTask(text: string) {
   return timeRange(candidate) ? candidate : plain;
 }
 
-type Mode = "ready" | "starting" | "listening" | "thinking" | "review";
+function formatClockRange(start: string | null, end: string | null): string {
+  if (!start) return "";
+  const fmt = (hhmm: string) => {
+    const [h, m] = hhmm.split(":").map(Number);
+    const suffix = h < 12 ? "AM" : "PM";
+    const h12 = h % 12 || 12;
+    return m ? `${h12}:${String(m).padStart(2, "0")} ${suffix}` : `${h12} ${suffix}`;
+  };
+  return end ? `${fmt(start)}–${fmt(end)}` : fmt(start);
+}
 
-export function MewPill({
-  destination,
-  add,
-  dismiss,
-}: {
+function formatFriendlyDate(iso: string | null, destination: string): string {
+  if (!iso) return destination;
+  const today = dateKey(new Date());
+  if (iso === today) return "Today";
+  const tomorrowDate = new Date();
+  tomorrowDate.setDate(tomorrowDate.getDate() + 1);
+  if (iso === dateKey(tomorrowDate)) return "Tomorrow";
+  return iso;
+}
+
+const VIEW_LABELS: Record<MewViewTarget, string> = {
+  calendar: "Calendar",
+  dashboard: "Dashboard",
+  goals: "Goals",
+  unfinished: "Unfinished tasks",
+  today: "Today",
+  focus: "Focus timer",
+  deepwork: "Deep Work",
+};
+
+const store = getDefaultStore();
+
+function activeDocId() {
+  return store.get(documentsAtom)[store.get(activeDocumentIndexAtom)]?.id;
+}
+
+async function clientForUser(owner: string | null) {
+  const client = getSupabaseClient();
+  if (!owner || !client || (await client.auth.getSession()).data.session?.user.id !== owner) {
+    throw new Error("Sign in required");
+  }
+  return client;
+}
+
+async function fetchMemories(owner: string | null): Promise<Memory[]> {
+  const client = await clientForUser(owner);
+  const { data, error } = await client
+    .from("sp_mew_memory")
+    .select("slot,note,revision")
+    .eq("owner_id", owner)
+    .order("slot");
+  if (error) throw error;
+  return (data ?? []) as Memory[];
+}
+
+export type MewCaptureProps = {
   destination: string;
   add: (text: string) => boolean;
+  removeLines?: (lines: string[]) => boolean;
+  completeLine?: (query: string) => { title: string; undo: () => boolean } | null;
+  openView?: (target: MewViewTarget) => boolean;
   dismiss: () => void;
-}) {
+};
+
+type Mode = "ready" | "starting" | "listening" | "thinking" | "speaking" | "review";
+
+export function MewPill({ destination, add, removeLines, completeLine, openView, dismiss }: MewCaptureProps) {
+  const signedIn = isAccountScope(scope);
+  const owner = accountIdFromScope(scope);
+
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
+  const orbWrapRef = useRef<HTMLButtonElement>(null);
+  const feedRef = useRef<HTMLDivElement>(null);
+
+  // Voice & transport refs
   const speech = useRef<Dictation | null>(null);
   const clip = useRef<ReturnType<typeof recordClip> | null>(null);
-  const preferClip = useRef(false);
-  const [assistant, setAssistant] = useState(false);
-  const resume = useRef(false);
-  const committed = useRef(false);
+  const smartTurn = useRef<SmartVoiceTurnHandle | null>(null);
+  const requestCtrl = useRef<AbortController | null>(null);
+  const playerRef = useRef<MewVoicePlayer | null>(null);
+  const followUpTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const recentRef = useRef<{ question: string; reply: string }[]>([]);
+  const resumeRef = useRef(false);
+  const committedRef = useRef(false);
+  const mountedRef = useRef(true);
+
   const [mode, setMode] = useState<Mode>("ready");
   const [draft, setDraft] = useState("");
+  const [interim, setInterim] = useState("");
   const [notice, setNotice] = useState("");
+  const [typingOpen, setTypingOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [prefs, setPrefs] = useState<MewPrefs>(() => loadPrefs());
+  const [turns, setTurns] = useState<ConversationTurn[]>([]);
+  const [activeReplayId, setActiveReplayId] = useState<string | null>(null);
+  const [savedMemories, setSavedMemories] = useState<Memory[]>([]);
+  const [newMemory, setNewMemory] = useState("");
+  const [savingMemory, setSavingMemory] = useState(false);
+  const [fallbackTaskText, setFallbackTaskText] = useState("");
+
   const reduced = usePrefersReducedMotion();
   const api = window as SpeechWindow;
   const Recognition = api.SpeechRecognition ?? api.webkitSpeechRecognition;
-  const canCloudRecord =
-    isAccountScope(scope) && Boolean(navigator.mediaDevices?.getUserMedia) && typeof MediaRecorder !== "undefined";
-  const canVoice = Boolean(Recognition) || canCloudRecord;
+  const canRecord = Boolean(navigator.mediaDevices?.getUserMedia) && typeof MediaRecorder !== "undefined";
+  const canVoice = signedIn ? canRecord || Boolean(Recognition) : Boolean(Recognition);
   const busy = mode === "starting" || mode === "listening";
   const review = mode === "review";
 
-  function abort() {
-    resume.current = false;
-    const current = speech.current;
+  function getPlayer(): MewVoicePlayer {
+    if (!playerRef.current) playerRef.current = new MewVoicePlayer();
+    return playerRef.current;
+  }
+
+  function setAudioLevel(level: number) {
+    orbWrapRef.current?.style.setProperty("--mew-level", level.toFixed(3));
+  }
+
+  function clearFollowUp() {
+    if (followUpTimer.current) {
+      clearTimeout(followUpTimer.current);
+      followUpTimer.current = null;
+    }
+  }
+
+  function updatePref<K extends keyof MewPrefs>(key: K, value: MewPrefs[K]) {
+    setPrefs((prev) => {
+      const next = { ...prev, [key]: value };
+      savePrefs(next);
+      return next;
+    });
+  }
+
+  function abortAllAudioAndNetwork() {
+    clearFollowUp();
+    resumeRef.current = false;
+    requestCtrl.current?.abort();
+    requestCtrl.current = null;
+
+    const currentSpeech = speech.current;
     speech.current = null;
     try {
-      current?.abort();
+      currentSpeech?.abort();
     } catch {
-      /* Already stopped by the browser. */
+      /* Already stopped by browser */
     }
+
     const activeClip = clip.current;
     clip.current = null;
     try {
       activeClip?.abort();
     } catch {
-      /* Already stopped by the browser. */
+      /* Already stopped */
     }
+
+    const activeSmart = smartTurn.current;
+    smartTurn.current = null;
+    try {
+      activeSmart?.abort();
+    } catch {
+      /* Already stopped */
+    }
+
+    playerRef.current?.stop();
+    setAudioLevel(0);
+    setActiveReplayId(null);
   }
 
   useLayoutEffect(() => {
-    const el = dialog.current!;
-    el.showModal();
+    mountedRef.current = true;
+    const el = dialog.current;
+    el?.showModal();
     return () => {
-      abort();
-      el.close();
+      mountedRef.current = false;
+      abortAllAudioAndNetwork();
+      playerRef.current?.dispose();
+      playerRef.current = null;
+      el?.close();
     };
   }, []);
 
+  // Load account memories silently on open when signed in
   useEffect(() => {
-    if (mode === "starting" || mode === "listening") {
-      const timeout = setTimeout(
-        () => {
-          abort();
-          setNotice(
-            mode === "starting"
-              ? "Check microphone permissions, then tap the orb to retry."
-              : "Recording stopped. Tap the orb to continue.",
-          );
-          setMode("review");
-        },
-        mode === "starting" ? 12000 : 60000,
-      );
-      return () => clearTimeout(timeout);
-    }
-    if (mode !== "thinking") return;
-    // Cloud Gemini transcription may take a few seconds; browser SpeechRecognition settles quickly.
-    const timer = setTimeout(() => {
-      abort();
-      setNotice("Check the transcript before adding it.");
-      setMode("review");
-    }, clip.current ? 18000 : 4500);
-    return () => clearTimeout(timer);
-  }, [mode]);
+    if (!signedIn || !owner) return;
+    let active = true;
+    fetchMemories(owner)
+      .then((rows) => {
+        if (active) setSavedMemories(rows);
+      })
+      .catch(() => {
+        /* Memory stays empty until reachable */
+      });
+    return () => {
+      active = false;
+    };
+  }, [signedIn, owner]);
 
+  // Auto-scroll conversation feed smoothly when new turns arrive
+  useEffect(() => {
+    const el = feedRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: reduced ? "auto" : "smooth" });
+  }, [turns, interim, reduced]);
+
+  // Pause mic/speech cleanly if browser tab is backgrounded
   useEffect(() => {
     function hide() {
-      if (document.hidden && (speech.current || clip.current)) {
-        abort();
-        setMode("review");
-        setNotice("Microphone stopped while the app was in the background.");
+      if (document.hidden && (speech.current || clip.current || smartTurn.current || mode === "speaking")) {
+        abortAllAudioAndNetwork();
+        setMode(signedIn ? "ready" : "review");
+        if (!signedIn) setNotice("Microphone stopped while the app was in the background.");
       }
     }
     document.addEventListener("visibilitychange", hide);
     return () => document.removeEventListener("visibilitychange", hide);
-  }, []);
+  }, [mode, signedIn]);
 
-  function typeInstead() {
-    abort();
-    flushSync(() => setMode("review"));
-    input.current?.focus();
+  // Safety timeouts for signed-out dictation or stuck connecting states
+  useEffect(() => {
+    if (mode === "starting") {
+      const t = setTimeout(() => {
+        abortAllAudioAndNetwork();
+        setNotice("Check microphone permissions, then tap the orb to retry.");
+        setMode(signedIn ? "ready" : "review");
+      }, 12000);
+      return () => clearTimeout(t);
+    }
+    if (!signedIn && mode === "listening") {
+      const t = setTimeout(() => {
+        abortAllAudioAndNetwork();
+        setNotice("Recording stopped. Tap the orb to continue.");
+        setMode("review");
+      }, 60000);
+      return () => clearTimeout(t);
+    }
+    if (!signedIn && mode === "thinking") {
+      const t = setTimeout(() => {
+        abortAllAudioAndNetwork();
+        setNotice("Check the transcript before adding it.");
+        setMode("review");
+      }, 4500);
+      return () => clearTimeout(t);
+    }
+  }, [mode, signedIn]);
+
+  // ==========================================================================
+  // SMART AGENT EXECUTION (Signed-In Unified Voice & Text Engine)
+  // ==========================================================================
+
+  async function saveMemoryDirect(noteText: string): Promise<{ ok: boolean; undo?: () => Promise<boolean> }> {
+    const trimmed = noteText.trim().slice(0, 200);
+    if (!trimmed || !owner) return { ok: false };
+    try {
+      const client = await clientForUser(owner);
+      const current = await fetchMemories(owner);
+      if (current.some((m) => m.note.toLowerCase() === trimmed.toLowerCase())) {
+        setSavedMemories(current);
+        return { ok: true };
+      }
+      const slot = Array.from({ length: 12 }, (_, i) => i + 1).find((i) => !current.some((m) => m.slot === i));
+      if (!slot) return { ok: false };
+      const { error } = await client.from("sp_mew_memory").insert({ owner_id: owner, slot, note: trimmed });
+      if (error) return { ok: false };
+      const updated = await fetchMemories(owner);
+      if (mountedRef.current) setSavedMemories(updated);
+      const created = updated.find((m) => m.slot === slot);
+      return {
+        ok: true,
+        undo: async () => {
+          try {
+            const c = await clientForUser(owner);
+            const q = c.from("sp_mew_memory").delete().eq("owner_id", owner).eq("slot", slot);
+            const { error: delErr } = created?.revision ? await q.eq("revision", created.revision) : await q;
+            if (delErr) return false;
+            const after = await fetchMemories(owner);
+            if (mountedRef.current) setSavedMemories(after);
+            return true;
+          } catch {
+            return false;
+          }
+        },
+      };
+    } catch {
+      return { ok: false };
+    }
   }
 
-  function recordWithGemini() {
-    if (clip.current || !canCloudRecord) return;
-    input.current?.blur();
-    const prefix = draft.trim();
-    setMode("starting");
+  async function speakReplyAudio(
+    replyText: string,
+    audio?: { base64?: string; mimeType?: string },
+    turnId?: string,
+  ): Promise<boolean> {
+    if (!replyText) return false;
+    const player = getPlayer();
+    setMode("speaking");
+    if (turnId) setActiveReplayId(turnId);
+
+    let outcome: "completed" | "interrupted" | "error" = "error";
+    if (audio?.base64 && audio?.mimeType) {
+      outcome = await player.playBase64Audio(audio.base64, audio.mimeType, {
+        onLevel: setAudioLevel,
+      });
+    }
+    if (outcome === "error" && mountedRef.current && playerRef.current) {
+      outcome = await player.speakFallback(replyText, {
+        onLevel: setAudioLevel,
+      });
+    }
+
+    if (mountedRef.current) {
+      setAudioLevel(0);
+      setActiveReplayId(null);
+    }
+    return outcome === "completed";
+  }
+
+  async function replayTurn(turn: ConversationTurn) {
+    getPlayer().unlock();
+    if (activeReplayId === turn.id && mode === "speaking") {
+      getPlayer().stop();
+      setMode("ready");
+      setActiveReplayId(null);
+      return;
+    }
+    clearFollowUp();
+    getPlayer().stop();
+
+    let audioBase64 = turn.speechAudioBase64;
+    let mimeType = turn.speechMimeType;
+
+    // On-demand neural TTS fetch if this turn was previously fetched without audio
+    if (!audioBase64 && signedIn) {
+      try {
+        const client = await clientForUser(owner);
+        const { data } = await client.functions.invoke<{
+          speechAudioBase64?: string;
+          speechMimeType?: string;
+          speechProvider?: "fish-audio" | "gemini-tts";
+        }>("mew-capture", {
+          body: {
+            ttsText: turn.reply,
+            locale: navigator.language,
+            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+            localDate: dateKey(new Date()),
+          },
+        });
+        if (data?.speechAudioBase64 && data?.speechMimeType) {
+          audioBase64 = data.speechAudioBase64;
+          mimeType = data.speechMimeType;
+          setTurns((prev) =>
+            prev.map((t) =>
+              t.id === turn.id
+                ? {
+                    ...t,
+                    speechAudioBase64: audioBase64,
+                    speechMimeType: mimeType,
+                    speechProvider: data.speechProvider,
+                  }
+                : t,
+            ),
+          );
+        }
+      } catch {
+        // Fall through smoothly to browser speech
+      }
+    }
+
+    if (!mountedRef.current) return;
+    await speakReplyAudio(turn.reply, { base64: audioBase64, mimeType }, turn.id);
+    if (mountedRef.current) setMode("ready");
+  }
+
+  async function executeAgentTurn(payload: {
+    text?: string;
+    audioBlob?: Blob;
+    interimText?: string;
+    originWasVoice: boolean;
+  }) {
+    if (requestCtrl.current) return;
+    clearFollowUp();
+    getPlayer().stop();
     setNotice("");
-    clip.current = recordClip({
-      started: () => setMode("listening"),
-      thinking: () => setMode("thinking"),
-      done: (text) => {
-        clip.current = null;
-        const combined = [prefix, text].filter(Boolean).join(" ").trim();
-        setDraft(prepareTask(combined));
-        if (!text) setNotice("No speech heard. Tap the orb to try again.");
-        setMode("review");
+    setFallbackTaskText("");
+    setInterim("");
+    setMode("thinking");
+
+    const controller = new AbortController();
+    requestCtrl.current = controller;
+    const signal = controller.signal;
+    const locale = navigator.language || "en-US";
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const localDate = dateKey(new Date());
+
+    try {
+      const client = await clientForUser(owner);
+      const notes = await fetchMemories(owner).catch(() => savedMemories);
+      if (signal.aborted) return;
+      setSavedMemories(notes);
+
+      let requestBody: Record<string, unknown>;
+      let sources: ReturnType<typeof retrieve> = [];
+
+      if (payload.audioBlob) {
+        const encoded = await encodeAudioForMew(payload.audioBlob);
+        if (signal.aborted) return;
+        if (!encoded) {
+          requestCtrl.current = null;
+          setMode("ready");
+          setNotice("Didn’t catch that — tap the orb to speak again.");
+          return;
+        }
+
+        // Fast-path: single round-trip audio + assistant + inline neural TTS!
+        // Only do a quick pre-transcribe if "Search my pages" is enabled AND we have no local interim words to index locally.
+        if (prefs.search && !payload.interimText?.trim()) {
+          const { data: txData, error: txErr } = await client.functions.invoke<Answer>("mew-capture", {
+            signal,
+            body: {
+              audioBase64: encoded.audioBase64,
+              mimeType: encoded.mimeType,
+              locale,
+              timeZone,
+              localDate,
+            },
+          });
+          if (signal.aborted) return;
+          if (txErr || typeof txData?.transcript !== "string") throw txErr ?? new Error("Transcription unavailable");
+          const spoken = txData.transcript.trim();
+          if (!spoken) {
+            requestCtrl.current = null;
+            setMode("ready");
+            setNotice("Didn’t catch that — tap the orb to speak again.");
+            return;
+          }
+          sources = retrieve(store.get(documentsAtom), spoken);
+          requestBody = {
+            text: spoken,
+            locale,
+            timeZone,
+            localDate,
+            wantAudio: prefs.voice,
+            assistant: {
+              ...contextForMew(prefs.share),
+              sources,
+              memories: notes.map((m) => m.note),
+              recent: recentRef.current,
+            },
+          };
+        } else {
+          if (prefs.search && payload.interimText?.trim()) {
+            sources = retrieve(store.get(documentsAtom), payload.interimText.trim());
+          }
+          requestBody = {
+            audioBase64: encoded.audioBase64,
+            mimeType: encoded.mimeType,
+            locale,
+            timeZone,
+            localDate,
+            wantAudio: prefs.voice,
+            assistant: {
+              ...contextForMew(prefs.share),
+              sources,
+              memories: notes.map((m) => m.note),
+              recent: recentRef.current,
+            },
+          };
+        }
+      } else {
+        const cleanedText = (payload.text ?? "").trim();
+        if (!cleanedText) {
+          requestCtrl.current = null;
+          setMode("ready");
+          return;
+        }
+        if (cleanedText.length > 2000) {
+          requestCtrl.current = null;
+          setMode("ready");
+          setNotice("Shorten your message to 2,000 characters.");
+          return;
+        }
+        sources = prefs.search ? retrieve(store.get(documentsAtom), cleanedText) : [];
+        requestBody = {
+          text: cleanedText,
+          locale,
+          timeZone,
+          localDate,
+          wantAudio: prefs.voice,
+          assistant: {
+            ...contextForMew(prefs.share),
+            sources,
+            memories: notes.map((m) => m.note),
+            recent: recentRef.current,
+          },
+        };
+      }
+
+      const { data, error } = await client.functions.invoke<Answer>("mew-capture", {
+        signal,
+        body: requestBody,
+      });
+      if (signal.aborted) return;
+      if (error || !data || !Array.isArray(data.tasks)) throw error ?? new Error("Invalid response");
+
+      const transcript = data.transcript?.trim() ?? "";
+      if (!transcript) {
+        requestCtrl.current = null;
+        setMode("ready");
+        setNotice("No speech detected. Tap the orb to try again.");
+        return;
+      }
+
+      // 1. SMART AGENT EXECUTION — Automatically perform unambiguous actions with 1-tap Undo!
+      const badges: ExecutedBadge[] = [];
+      let openedFullscreenView = false;
+
+      if (data.tasks.length > 0 && !data.clarification) {
+        const goalData = store.get(goalsAtom);
+        const aliases = [...goalData.categories, ...goalData.goals.filter((g) => !g.archived)].map((x) => x.alias);
+        const formatted = data.tasks.map((item) => ({
+          item,
+          line: taskLine(item, aliases),
+        }));
+        const valid = formatted.filter((x): x is { item: Answer["tasks"][number]; line: string } => Boolean(x.line));
+        const invalid = formatted.filter((x) => !x.line);
+
+        const docId = activeDocId();
+        if (valid.length > 0 && docId) {
+          const result = addProposalsWithUndo(
+            valid.map((v) => ({ line: v.line, date: v.item.date })),
+            docId,
+            add,
+            removeLines,
+          );
+          if (result.ok) {
+            const summary = valid
+              .map((v) => {
+                const when = [
+                  formatFriendlyDate(v.item.date, destination),
+                  formatClockRange(v.item.start, v.item.end),
+                  v.item.alias ? `#${v.item.alias}` : "",
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
+                return when ? `${v.item.title} (${when})` : v.item.title;
+              })
+              .join(", ");
+            badges.push({
+              id: crypto.randomUUID(),
+              kind: "added",
+              label: valid.length === 1 ? `Added ${valid[0].item.title}` : `Added ${valid.length} tasks`,
+              detail:
+                valid.length === 1
+                  ? [
+                      formatFriendlyDate(valid[0].item.date, destination),
+                      formatClockRange(valid[0].item.start, valid[0].item.end),
+                      valid[0].item.alias ? `#${valid[0].item.alias}` : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")
+                  : summary,
+              undo: result.undo,
+            });
+          } else {
+            badges.push({
+              id: crypto.randomUUID(),
+              kind: "warning",
+              label: "Couldn’t write to this page",
+              detail: "Check dates, Trash, or open code fences.",
+            });
+          }
+        }
+        if (invalid.length > 0) {
+          badges.push({
+            id: crypto.randomUUID(),
+            kind: "warning",
+            label: "Needs a quick detail",
+            detail: invalid.map((x) => x.item.title).join(", ") + " — check time range or category.",
+          });
+        }
+      }
+
+      if (data.actions?.length) {
+        for (const action of data.actions) {
+          if (action.type === "complete_task") {
+            const done = completeTaskInWorkspace(action.query, completeLine);
+            if (done.ok && done.matchedTitle) {
+              badges.push({
+                id: crypto.randomUUID(),
+                kind: "completed",
+                label: `Completed ${done.matchedTitle}`,
+                undo: done.undo,
+              });
+            }
+          } else if (action.type === "open_view" && openView) {
+            if (openView(action.target)) {
+              openedFullscreenView = action.target !== "today";
+              badges.push({
+                id: crypto.randomUUID(),
+                kind: "opened",
+                label: `Opened ${VIEW_LABELS[action.target]}`,
+              });
+            }
+          }
+        }
+      }
+
+      if (data.memory) {
+        const memRes = await saveMemoryDirect(data.memory);
+        if (memRes.ok) {
+          badges.push({
+            id: crypto.randomUUID(),
+            kind: "memory",
+            label: "Remembered",
+            detail: data.memory,
+            undo: memRes.undo,
+          });
+        }
+      }
+
+      const replyText = [data.reply, data.clarification]
+        .filter((x, i, a): x is string => Boolean(x) && a.indexOf(x) === i)
+        .join(" ") || (badges.length ? "Done." : "I’m here — what’s next?");
+
+      recentRef.current = [
+        ...recentRef.current,
+        { question: transcript.slice(0, 450), reply: replyText.slice(0, 350) },
+      ].slice(-8);
+
+      const turnId = crypto.randomUUID();
+      const newTurn: ConversationTurn = {
+        id: turnId,
+        userText: transcript,
+        reply: replyText,
+        sources,
+        badges,
+        speechAudioBase64: data.speechAudioBase64,
+        speechMimeType: data.speechMimeType,
+        speechProvider: data.speechProvider,
+      };
+
+      setTurns((prev) => [...prev.slice(-11), newTurn]);
+      setDraft("");
+      requestCtrl.current = null;
+
+      // 2. SPEAK REPLY NATURALLY & CONTINUE REAL-TIME CONVERSATION!
+      if (prefs.voice && replyText) {
+        const finishedCleanly = await speakReplyAudio(
+          replyText,
+          { base64: data.speechAudioBase64, mimeType: data.speechMimeType },
+          turnId,
+        );
+        if (!mountedRef.current) return;
+
+        if (openedFullscreenView && finishedCleanly) {
+          dismiss();
+          return;
+        }
+
+        // Hands-free conversational turn-taking (like Gemini Voice Mode!)
+        if (
+          finishedCleanly &&
+          prefs.handsFree &&
+          payload.originWasVoice &&
+          !data.endConversation &&
+          !openedFullscreenView &&
+          canRecord &&
+          !settingsOpen
+        ) {
+          setMode("ready");
+          followUpTimer.current = setTimeout(() => {
+            if (mountedRef.current && !smartTurn.current && !requestCtrl.current) {
+              startSignedInListening({ isFollowUp: true });
+            }
+          }, 360);
+          return;
+        }
+      } else if (openedFullscreenView) {
+        followUpTimer.current = setTimeout(() => {
+          if (mountedRef.current) dismiss();
+        }, 900);
+      }
+
+      if (mountedRef.current) setMode("ready");
+    } catch (err) {
+      if (signal.aborted) return;
+      requestCtrl.current = null;
+      const status = (err as { context?: Response })?.context?.status;
+      if (payload.text?.trim()) {
+        setFallbackTaskText(payload.text.trim());
+      }
+      setNotice(
+        status === 429
+          ? "Mew reached its rate limit. Try again in a moment."
+          : "Mew couldn’t connect right now. Check sign-in and retry.",
+      );
+      setMode("ready");
+    }
+  }
+
+  function startSignedInListening(opts: { isFollowUp?: boolean } = {}) {
+    if (smartTurn.current || requestCtrl.current) return;
+    clearFollowUp();
+    getPlayer().unlock();
+    getPlayer().stop();
+    setNotice("");
+    setInterim("");
+    setTypingOpen(false);
+    setSettingsOpen(false);
+
+    if (!canRecord) {
+      // Rare browser without MediaRecorder: fall back to Web Speech API -> Mew text turn
+      if (!Recognition) {
+        setTypingOpen(true);
+        return;
+      }
+      startSignedOutSpeech(false, (heard) => {
+        if (heard) void executeAgentTurn({ text: heard, originWasVoice: true });
+        else setMode("ready");
+      });
+      return;
+    }
+
+    setMode("starting");
+    smartTurn.current = startSmartVoiceTurn({
+      autoVad: prefs.handsFree,
+      noSpeechTimeoutMs: opts.isFollowUp ? 7500 : 14000,
+      silenceAfterSpeechMs: 1300,
+      onStarted: () => {
+        if (mountedRef.current) setMode("listening");
       },
-      error: (message) => {
-        clip.current = null;
-        setNotice(message);
-        setMode("review");
+      onLevel: setAudioLevel,
+      onInterim: (text) => {
+        if (mountedRef.current) setInterim(text);
+      },
+      onCaptured: (blob, interimText) => {
+        smartTurn.current = null;
+        if (mountedRef.current) {
+          void executeAgentTurn({ audioBlob: blob, interimText, originWasVoice: true });
+        }
+      },
+      onNoSpeech: () => {
+        smartTurn.current = null;
+        if (mountedRef.current) {
+          setInterim("");
+          setMode("ready");
+          if (!opts.isFollowUp) {
+            setNotice("No speech heard. Tap the orb to try again.");
+          }
+        }
+      },
+      onError: (msg) => {
+        smartTurn.current = null;
+        if (mountedRef.current) {
+          setInterim("");
+          setMode("ready");
+          setNotice(msg);
+        }
       },
     });
   }
 
-  function listen(local = false) {
-    if (speech.current || clip.current) return;
-    if ((!Recognition || preferClip.current) && canCloudRecord) {
-      recordWithGemini();
-      return;
+  async function handleUndoBadge(turnId: string, badgeId: string) {
+    const turn = turns.find((t) => t.id === turnId);
+    const badge = turn?.badges.find((b) => b.id === badgeId);
+    if (!badge?.undo || badge.undone) return;
+    const ok = await badge.undo();
+    if (!mountedRef.current) return;
+    if (ok) {
+      setTurns((prev) =>
+        prev.map((t) =>
+          t.id === turnId
+            ? {
+                ...t,
+                badges: t.badges.map((b) => (b.id === badgeId ? { ...b, undone: true } : b)),
+              }
+            : t,
+        ),
+      );
+    } else {
+      setNotice("Couldn’t undo — the page may have changed.");
     }
+  }
+
+  async function handleSaveManualMemory() {
+    if (savingMemory || !newMemory.trim()) return;
+    setSavingMemory(true);
+    setNotice("");
+    try {
+      const res = await saveMemoryDirect(newMemory);
+      if (res.ok) setNewMemory("");
+      else setNotice("Forget a memory to make room (max 12).");
+    } finally {
+      if (mountedRef.current) setSavingMemory(false);
+    }
+  }
+
+  async function handleForgetMemory(mem: Memory) {
+    if (savingMemory || !owner) return;
+    setSavingMemory(true);
+    setNotice("");
+    try {
+      const client = await clientForUser(owner);
+      const { error } = await client
+        .from("sp_mew_memory")
+        .delete()
+        .eq("owner_id", owner)
+        .eq("slot", mem.slot)
+        .eq("revision", mem.revision);
+      if (error) throw error;
+      setSavedMemories(await fetchMemories(owner));
+    } catch {
+      setNotice("Couldn’t update memory. Reopen Mew and retry.");
+    } finally {
+      if (mountedRef.current) setSavingMemory(false);
+    }
+  }
+
+  // ==========================================================================
+  // SIGNED-OUT / OFFLINE QUICK CAPTURE (100% Preserved & Clean)
+  // ==========================================================================
+
+  function startSignedOutSpeech(local = false, onAgentText?: (heard: string) => void) {
+    if (speech.current || clip.current) return;
     if (!Recognition) return;
     input.current?.blur();
-    const prefix = draft.trim();
+    const prefix = onAgentText ? "" : draft.trim();
     let heard = "";
     const combined = () => [prefix, heard].filter(Boolean).join(" ");
     const fallback = (message: string) => {
-      abort();
+      abortAllAudioAndNetwork();
       setNotice(message);
-      setMode("review");
+      setMode(onAgentText ? "ready" : "review");
     };
     try {
       const session = new Recognition();
@@ -193,26 +976,15 @@ export function MewPill({
         heard = Array.from(results, (r) => r[0].transcript)
           .join(" ")
           .trim();
-        setDraft(combined());
+        if (onAgentText) setInterim(heard);
+        else setDraft(combined());
         if (results[results.length - 1]?.isFinal) setMode("thinking");
       };
       session.onerror = ({ error }) => {
         if (speech.current !== session) return;
         if (error === "network" && !local && !heard && "processLocally" in session) {
-          abort();
-          listen(true);
-          return;
-        }
-        // On browsers where Google's SpeechRecognition service is unavailable (e.g. Helium/Brave),
-        // seamlessly fall back to MediaRecorder + Gemini mew-capture when signed in.
-        if (
-          canCloudRecord &&
-          !heard &&
-          (error === "network" || error === "service-not-allowed")
-        ) {
-          preferClip.current = true;
-          abort();
-          recordWithGemini();
+          abortAllAudioAndNetwork();
+          startSignedOutSpeech(true, onAgentText);
           return;
         }
         const hint = /Windows/.test(navigator.userAgent)
@@ -231,45 +1003,165 @@ export function MewPill({
       session.onend = () => {
         if (speech.current !== session) return;
         speech.current = null;
+        if (onAgentText) {
+          onAgentText(heard);
+          return;
+        }
         setDraft(prepareTask(combined()));
         if (!heard) setNotice("No speech heard. Tap the orb to try again.");
         setMode("review");
       };
       session.start();
     } catch {
-      if (canCloudRecord) {
-        preferClip.current = true;
-        abort();
-        recordWithGemini();
-        return;
-      }
       fallback("Couldn’t start the microphone. Tap the orb to retry.");
     }
   }
 
   useEffect(() => {
-    if (mode === "review" && resume.current) {
-      resume.current = false;
-      listen();
+    if (!signedIn && mode === "review" && resumeRef.current) {
+      resumeRef.current = false;
+      startSignedOutSpeech();
     }
-  }, [mode]);
+  }, [mode, signedIn]);
 
-  function submit() {
+  function openTypeInput() {
+    abortAllAudioAndNetwork();
+    if (signedIn) {
+      setMode("ready");
+      flushSync(() => setTypingOpen(true));
+      input.current?.focus();
+    } else {
+      flushSync(() => setMode("review"));
+      input.current?.focus();
+    }
+  }
+
+  function submitDraft() {
+    if (signedIn) {
+      const msg = draft.trim();
+      if (!msg || mode === "thinking") return;
+      getPlayer().unlock();
+      void executeAgentTurn({ text: msg, originWasVoice: false });
+      return;
+    }
     const text = prepareTask(draft);
-    if (committed.current || !text || !review) return;
-    committed.current = true;
+    if (committedRef.current || !text || !review) return;
+    committedRef.current = true;
     if (add(text)) dismiss();
     else {
-      committed.current = false;
+      committedRef.current = false;
       setNotice("The page changed. Copy your draft before closing.");
     }
   }
 
+  function handleOrbClick() {
+    if (signedIn) {
+      getPlayer().unlock();
+      if (mode === "speaking") {
+        // Instant zero-latency barge-in!
+        getPlayer().stop();
+        setMode("ready");
+        startSignedInListening();
+        return;
+      }
+      if (mode === "listening") {
+        if (smartTurn.current) {
+          smartTurn.current.finishNow();
+          return;
+        }
+        if (speech.current) {
+          setMode("thinking");
+          try {
+            speech.current.stop();
+          } catch {
+            setMode("ready");
+          }
+        }
+        return;
+      }
+      if (mode === "starting" || mode === "thinking") {
+        abortAllAudioAndNetwork();
+        setMode("ready");
+        return;
+      }
+      if (canVoice) startSignedInListening();
+      else openTypeInput();
+      return;
+    }
+
+    // Signed-out quick capture orb behavior
+    if (mode === "thinking") {
+      resumeRef.current = true;
+      return;
+    }
+    if (busy) {
+      if (mode === "starting") {
+        abortAllAudioAndNetwork();
+        setMode("review");
+        return;
+      }
+      setMode("thinking");
+      try {
+        speech.current?.stop();
+      } catch {
+        openTypeInput();
+      }
+    } else if (canVoice) {
+      startSignedOutSpeech();
+    } else {
+      openTypeInput();
+    }
+  }
+
+  const orbState: OrbState =
+    mode === "speaking"
+      ? "weaving"
+      : mode === "listening"
+        ? "listening"
+        : mode === "starting"
+          ? "connecting"
+          : mode === "thinking"
+            ? "composing"
+            : signedIn
+              ? "breathing"
+              : "working";
+
+  const showInput = signedIn ? typingOpen : review;
+  const showStage = signedIn && (turns.length > 0 || settingsOpen || Boolean(notice));
+  const lastTurn = turns[turns.length - 1];
+  const isDark = document.documentElement.classList.contains("dark");
+
+  const statusHeadline =
+    mode === "speaking"
+      ? "Mew"
+      : mode === "thinking"
+        ? "Thinking…"
+        : mode === "starting"
+          ? "Connecting…"
+          : mode === "listening"
+            ? "Listening…"
+            : "Mew";
+
+  const statusSubline =
+    mode === "speaking"
+      ? "Tap orb to interrupt"
+      : mode === "listening"
+        ? interim || (signedIn && prefs.handsFree ? "Speak naturally — I’ll reply" : "Tap orb to finish")
+        : mode === "thinking"
+          ? interim || (signedIn ? "Thinking…" : "Preparing task")
+          : mode === "starting"
+            ? "Opening microphone…"
+            : canVoice
+              ? "Tap to speak"
+              : "Use keyboard";
+
   return (
     <dialog
       ref={dialog}
-      aria-label="Mew quick capture"
+      aria-label={signedIn ? "Mew" : "Mew quick capture"}
       className="mew-capture"
+      data-signed-in={signedIn ? "true" : "false"}
+      data-mode={mode}
       onCancel={(e) => {
         e.preventDefault();
         dismiss();
@@ -278,27 +1170,318 @@ export function MewPill({
         if (e.key === "Escape") {
           e.preventDefault();
           dismiss();
+          return;
+        }
+        if (
+          signedIn &&
+          e.code === "Space" &&
+          document.activeElement?.tagName !== "INPUT" &&
+          document.activeElement?.tagName !== "TEXTAREA" &&
+          document.activeElement?.tagName !== "BUTTON"
+        ) {
+          e.preventDefault();
+          handleOrbClick();
         }
       }}
       onClick={(e) => {
-        if (e.target === dialog.current && !assistant && !draft) dismiss();
+        if (e.target === dialog.current && !draft && turns.length === 0 && !settingsOpen) {
+          dismiss();
+        }
       }}
     >
-      {assistant ? (
-        <MewAssistant
-          initial={draft}
-          add={add}
-          dismiss={dismiss}
-          destination={destination}
-          back={() => setAssistant(false)}
-        />
-      ) : (
-        <div className="mew-pill">
-          <button
-            type="button"
-            className="mew-orb"
-            aria-label={
-              mode === "thinking"
+      {/* Floating Glass Conversation & Controls Stage — rises seamlessly above the iconic pill */}
+      {showStage && (
+        <section className="mew-stage" aria-label="Mew conversation">
+          <div className="mew-stage-bar">
+            <div className="mew-stage-id">
+              <Suspense fallback={<BatcatStaticSvg size={18} />}>
+                {reduced ? <BatcatStaticSvg size={18} /> : <LiveCat size={18} />}
+              </Suspense>
+              <span>{settingsOpen ? "Mew settings" : "Mew"}</span>
+              {!settingsOpen && prefs.voice && (
+                <span className="mew-voice-chip">
+                  {lastTurn?.speechProvider === "fish-audio"
+                    ? "Fish Audio"
+                    : lastTurn?.speechProvider === "gemini-tts"
+                      ? "Voice"
+                      : "Voice on"}
+                </span>
+              )}
+            </div>
+            <div className="mew-stage-actions">
+              {!settingsOpen && (
+                <button
+                  type="button"
+                  className="mew-icon-sm"
+                  aria-label={prefs.voice ? "Mute Mew voice" : "Unmute Mew voice"}
+                  title={prefs.voice ? "Mute voice" : "Speak replies"}
+                  onClick={() => {
+                    if (prefs.voice && mode === "speaking") {
+                      getPlayer().stop();
+                      setMode("ready");
+                    }
+                    updatePref("voice", !prefs.voice);
+                  }}
+                >
+                  {prefs.voice ? <SpeakerHighIcon size={16} /> : <SpeakerSlashIcon size={16} />}
+                </button>
+              )}
+              {!settingsOpen && turns.length > 0 && (
+                <button
+                  type="button"
+                  className="mew-icon-sm"
+                  aria-label="Clear conversation"
+                  title="New conversation"
+                  onClick={() => {
+                    abortAllAudioAndNetwork();
+                    recentRef.current = [];
+                    setTurns([]);
+                    setNotice("");
+                    setMode("ready");
+                  }}
+                >
+                  <TrashIcon size={15} />
+                </button>
+              )}
+              {settingsOpen && (
+                <button
+                  type="button"
+                  className="mew-text-btn"
+                  onClick={() => setSettingsOpen(false)}
+                >
+                  Done
+                </button>
+              )}
+            </div>
+          </div>
+
+          {settingsOpen ? (
+            <div className="mew-settings">
+              <label className="mew-toggle">
+                <div>
+                  <strong>Natural voice</strong>
+                  <small>Mew speaks replies aloud</small>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={prefs.voice}
+                  onChange={(e) => {
+                    if (!e.target.checked && mode === "speaking") {
+                      getPlayer().stop();
+                      setMode("ready");
+                    }
+                    updatePref("voice", e.target.checked);
+                  }}
+                />
+              </label>
+              <label className="mew-toggle">
+                <div>
+                  <strong>Hands-free conversation</strong>
+                  <small>Auto-listen after Mew finishes speaking</small>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={prefs.handsFree}
+                  onChange={(e) => updatePref("handsFree", e.target.checked)}
+                />
+              </label>
+              <label className="mew-toggle">
+                <div>
+                  <strong>Share task context</strong>
+                  <small>Today’s tasks, schedule, categories & goals</small>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={prefs.share}
+                  onChange={(e) => {
+                    recentRef.current = [];
+                    updatePref("share", e.target.checked);
+                  }}
+                />
+              </label>
+              <label className="mew-toggle">
+                <div>
+                  <strong>Search my pages</strong>
+                  <small>Local BM25 note snippets (ignores Trash)</small>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={prefs.search}
+                  onChange={(e) => {
+                    recentRef.current = [];
+                    updatePref("search", e.target.checked);
+                  }}
+                />
+              </label>
+
+              <div className="mew-memory-block">
+                <div className="mew-memory-head">
+                  <strong>Memory</strong>
+                  <small>{savedMemories.length} / 12</small>
+                </div>
+                {savedMemories.map((m) => (
+                  <div className="mew-memory-row" key={m.slot}>
+                    <span>{m.note}</span>
+                    <button
+                      type="button"
+                      className="mew-text-btn"
+                      disabled={savingMemory}
+                      onClick={() => void handleForgetMemory(m)}
+                    >
+                      Forget
+                    </button>
+                  </div>
+                ))}
+                <form
+                  className="mew-memory-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleSaveManualMemory();
+                  }}
+                >
+                  <input
+                    aria-label="New memory"
+                    placeholder="Add a preference (e.g. keep briefings short)"
+                    maxLength={200}
+                    value={newMemory}
+                    onChange={(e) => setNewMemory(e.target.value)}
+                  />
+                  <button
+                    type="submit"
+                    className="mew-save-btn"
+                    disabled={!newMemory.trim() || savingMemory}
+                  >
+                    Save memory
+                  </button>
+                </form>
+              </div>
+            </div>
+          ) : (
+            <>
+              {turns.length > 0 && (
+                <div className="mew-feed" ref={feedRef}>
+                  {turns.map((turn) => (
+                    <div className="mew-turn" key={turn.id}>
+                      <div className="mew-user-msg">{turn.userText}</div>
+                      <div className="mew-reply-row">
+                        <p className="mew-reply-text" aria-live="polite">
+                          {turn.reply}
+                        </p>
+                        <button
+                          type="button"
+                          className="mew-replay-btn"
+                          aria-label={activeReplayId === turn.id && mode === "speaking" ? "Stop speaking" : "Read aloud"}
+                          title={activeReplayId === turn.id && mode === "speaking" ? "Stop" : "Replay voice"}
+                          onClick={() => void replayTurn(turn)}
+                        >
+                          {activeReplayId === turn.id && mode === "speaking" ? (
+                            <StopIcon size={13} weight="fill" />
+                          ) : (
+                            <SpeakerHighIcon size={14} />
+                          )}
+                        </button>
+                      </div>
+
+                      {turn.badges.length > 0 && (
+                        <div className="mew-badges">
+                          {turn.badges.map((badge) => (
+                            <div
+                              key={badge.id}
+                              className={`mew-badge mew-badge--${badge.kind}`}
+                              data-undone={badge.undone ? "true" : "false"}
+                            >
+                              <span className="mew-badge-icon" aria-hidden="true">
+                                {badge.kind === "opened" ? (
+                                  <ArrowSquareOutIcon size={14} weight="bold" />
+                                ) : badge.kind === "memory" ? (
+                                  <SparkleIcon size={14} weight="fill" />
+                                ) : (
+                                  <CheckIcon size={14} weight="bold" />
+                                )}
+                              </span>
+                              <div className="mew-badge-copy">
+                                <span>{badge.undone ? "Undone" : badge.label}</span>
+                                {badge.detail && !badge.undone && <small>{badge.detail}</small>}
+                              </div>
+                              {badge.undo && !badge.undone && (
+                                <button
+                                  type="button"
+                                  className="mew-undo-btn"
+                                  onClick={() => void handleUndoBadge(turn.id, badge.id)}
+                                >
+                                  <ArrowCounterClockwiseIcon size={13} />
+                                  Undo
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {turn.sources.length > 0 && (
+                        <details className="mew-sources">
+                          <summary>Sources · {turn.sources.length}</summary>
+                          {turn.sources.map((r) => (
+                            <p key={r.ref}>
+                              <strong>
+                                [{r.ref}] {r.source} · line {r.line}
+                              </strong>
+                              <br />
+                              {r.snippet}
+                            </p>
+                          ))}
+                        </details>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {notice && (
+                <div className="mew-stage-alert" role="alert">
+                  <span>{notice}</span>
+                  {fallbackTaskText && (
+                    <button
+                      type="button"
+                      className="mew-text-btn"
+                      onClick={() => {
+                        const task = prepareTask(fallbackTaskText);
+                        if (task && add(task)) {
+                          setFallbackTaskText("");
+                          setDraft("");
+                          setNotice("");
+                        }
+                      }}
+                    >
+                      Add as task
+                    </button>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      )}
+
+      {/* THE ICONIC MEW PILL — Always present, reactive, voice-first */}
+      <div className="mew-pill" data-state={mode}>
+        <button
+          ref={orbWrapRef}
+          type="button"
+          className="mew-orb"
+          data-live={mode === "listening" || mode === "speaking" ? "true" : "false"}
+          aria-label={
+            signedIn
+              ? mode === "speaking"
+                ? "Interrupt Mew and speak"
+                : mode === "listening"
+                  ? "Finish speaking"
+                  : mode === "thinking" || mode === "starting"
+                    ? "Cancel"
+                    : canVoice
+                      ? "Start listening"
+                      : "Type to Mew"
+              : mode === "thinking"
                 ? "Continue listening"
                 : busy
                   ? "Stop listening"
@@ -307,111 +1490,130 @@ export function MewPill({
                       ? "Continue listening"
                       : "Start listening"
                     : "Type a task"
-            }
-            onClick={() => {
-              if (mode === "thinking") {
-                resume.current = true;
-                return;
-              }
-              if (busy) {
-                if (mode === "starting") {
-                  abort();
-                  setMode("review");
-                  return;
-                }
-                if (clip.current) {
-                  clip.current.stop();
-                  return;
-                }
-                setMode("thinking");
-                try {
-                  speech.current?.stop();
-                } catch {
-                  typeInstead();
-                }
-              } else if (canVoice) listen();
-              else typeInstead();
-            }}
-          >
-            <ThinkingOrb
-              size={64}
-              state={busy ? "listening" : mode === "thinking" ? "composing" : "working"}
-              theme={document.documentElement.classList.contains("dark") ? "dark" : "light"}
-              paused={reduced}
-              aria-hidden="true"
-            />
-            {busy && <StopIcon weight="fill" size={13} className="mew-stop" />}
-          </button>
-          <div className="mew-copy">
-            <div role="status" aria-live="polite">
-              {review ? (
-                <small title={destination}>Add to {destination}</small>
-              ) : (
-                <strong>
-                  {mode === "ready"
-                    ? "Mew"
-                    : mode === "thinking"
-                      ? "Thinking…"
-                      : mode === "starting"
-                        ? "Starting…"
-                        : "Listening…"}
-                </strong>
+          }
+          onClick={handleOrbClick}
+        >
+          <span className="mew-orb-halo" aria-hidden="true" />
+          <ThinkingOrb
+            size={64}
+            state={orbState}
+            theme={isDark ? "dark" : "light"}
+            color={mode === "speaking" ? (isDark ? "#83d5b6" : "#176b54") : undefined}
+            paused={reduced}
+            aria-hidden="true"
+          />
+          {mode === "listening" && <StopIcon weight="fill" size={12} className="mew-stop" />}
+        </button>
+
+        <div className="mew-copy">
+          {!showInput && (
+            <div role="status" aria-live="polite" className="mew-status-line">
+              <strong>{statusHeadline}</strong>
+              {mode === "speaking" && (
+                <span className="mew-eq" aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                </span>
               )}
             </div>
-            <input
-              hidden={!review}
-              aria-label="Task text"
-              ref={input}
-              value={draft}
-              placeholder="What needs doing?"
-              onChange={(e) => {
-                setNotice("");
-                setDraft(e.target.value);
-              }}
-              autoComplete="off"
-              enterKeyHint="done"
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) submit();
-              }}
-            />
-            {mode === "ready" ? (
-              <button type="button" className="mew-speak" onClick={canVoice ? () => listen() : typeInstead}>
+          )}
+
+          {review && !signedIn && (
+            <div role="status" aria-live="polite">
+              <small title={destination}>Add to {destination}</small>
+            </div>
+          )}
+
+          <input
+            hidden={!showInput}
+            aria-label={signedIn ? "Ask Mew" : "Task text"}
+            ref={input}
+            value={draft}
+            maxLength={2000}
+            placeholder={signedIn ? "Ask Mew…" : "What needs doing?"}
+            onChange={(e) => {
+              setNotice("");
+              setDraft(e.target.value);
+            }}
+            autoComplete="off"
+            enterKeyHint={signedIn ? "send" : "done"}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                submitDraft();
+              }
+            }}
+          />
+
+          {!showInput &&
+            (mode === "ready" ? (
+              <button
+                type="button"
+                className="mew-speak"
+                onClick={
+                  canVoice
+                    ? () => {
+                        if (signedIn) startSignedInListening();
+                        else startSignedOutSpeech();
+                      }
+                    : openTypeInput
+                }
+              >
                 {canVoice ? "Tap to speak" : "Use keyboard"}
               </button>
             ) : (
-              !review && <small>{draft || (busy ? "Tap to finish" : "Preparing task")}</small>
-            )}
-          </div>
-          {review ? (
-            <button
-              type="button"
-              className="mew-submit"
-              aria-label="Add task"
-              disabled={!draft.trim()}
-              onClick={submit}
-            >
-              <ArrowUpIcon size={19} weight="bold" />
-            </button>
-          ) : (
-            <button type="button" aria-label="Type a task instead" onClick={typeInstead}>
-              <KeyboardIcon size={21} />
-            </button>
-          )}
-          <button type="button" aria-label="Close Mew" onClick={dismiss}>
-            <XIcon size={17} />
-          </button>
-          {(notice || (isAccountScope(scope) && (mode === "ready" || review))) && (
-            <div className="mew-notice">
-              {notice && <div role="alert">{notice}</div>}
-              {isAccountScope(scope) && (mode === "ready" || review) && (
-                <button className="mew-cloud" type="button" onClick={() => setAssistant(true)}>
-                  Ask Mew · Gemini
-                </button>
-              )}
-            </div>
-          )}
+              <small className="mew-sub">{statusSubline}</small>
+            ))}
         </div>
-      )}
+
+        {showInput ? (
+          <button
+            type="button"
+            className="mew-submit"
+            aria-label={signedIn ? "Send to Mew" : "Add task"}
+            disabled={!draft.trim() || mode === "thinking"}
+            onClick={submitDraft}
+          >
+            <ArrowUpIcon size={19} weight="bold" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            aria-label={signedIn ? "Type to Mew" : "Type a task instead"}
+            title={signedIn ? "Type to Mew" : "Type a task instead"}
+            onClick={openTypeInput}
+          >
+            <KeyboardIcon size={20} />
+          </button>
+        )}
+
+        {signedIn && (
+          <button
+            type="button"
+            className="mew-settings-btn"
+            aria-label="Mew settings"
+            aria-expanded={settingsOpen}
+            title="Voice, context & memory"
+            data-active={settingsOpen ? "true" : "false"}
+            onClick={() => setSettingsOpen((v) => !v)}
+          >
+            <SlidersHorizontalIcon size={19} />
+            {prefs.search && <span className="mew-dot" aria-hidden="true" />}
+          </button>
+        )}
+
+        <button type="button" aria-label="Close Mew" onClick={dismiss}>
+          <XIcon size={17} />
+        </button>
+
+        {/* Signed-out error notice bubble */}
+        {!signedIn && notice && (
+          <div className="mew-notice">
+            <div role="alert">{notice}</div>
+          </div>
+        )}
+      </div>
     </dialog>
   );
 }

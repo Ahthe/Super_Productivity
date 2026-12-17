@@ -1023,10 +1023,10 @@ test.describe("Phase 6.6 Invisible Synchronization & Account Simplicity", () => 
   });
 });
 
-test("Mew retrieves notes only on opt-in, remembers a preference and confirms a timed task", async ({browser})=>{
+test("Mew unified pill acts directly with undo, respects opt-in page retrieval, remembers preferences and speaks replies", async ({browser})=>{
   const mock=createMockSupabaseServer();
   const url=await mock.start();
-  const ctx=await browser.newContext({viewport:{width:360,height:740},colorScheme:"dark"});
+  const ctx=await browser.newContext({viewport:{width:390,height:740},colorScheme:"dark"});
   await configureSupabaseContext(ctx,url);
   const page=await ctx.newPage();
   const calls: any[]=[];
@@ -1034,7 +1034,10 @@ test("Mew retrieves notes only on opt-in, remembers a preference and confirms a 
   const headers={"Access-Control-Allow-Origin":"*", "Access-Control-Allow-Headers":"*", "Access-Control-Allow-Methods":"GET, POST, DELETE, OPTIONS"};
   await page.route("**/rest/v1/sp_mew_memory*",async route=>{
     const req=route.request();
-    if(req.method()==="POST")memories.push(req.postDataJSON());
+    if(req.method()==="POST"){
+      const body=req.postDataJSON();
+      memories.push({...body,revision:"rev-"+(memories.length+1)});
+    }
     if(req.method()==="DELETE")memories.pop();
     await route.fulfill({headers,json:memories});
   });
@@ -1042,7 +1045,23 @@ test("Mew retrieves notes only on opt-in, remembers a preference and confirms a 
     if(route.request().method()==="OPTIONS")return route.fulfill({headers,status:200});
     const body=route.request().postDataJSON();
     calls.push(body);
-    await route.fulfill({headers,json:{transcript:body.text,reply:"A small step today, inshaAllah.",tasks:[{title:"Walk",date:null,start:"06:00",end:"07:00"}],clarification:null}});
+    if(String(body.text??"").toLowerCase().includes("mark walk")){
+      await route.fulfill({headers,json:{
+        transcript:body.text,
+        reply:"Done — I checked off Walk for you.",
+        tasks:[],
+        actions:[{type:"complete_task",query:"walk"}],
+        clarification:null,
+      }});
+      return;
+    }
+    await route.fulfill({headers,json:{
+      transcript:body.text,
+      reply:"Done — I added Walk from 6 to 7 AM, inshaAllah.",
+      tasks:[{title:"Walk",date:null,start:"06:00",end:"07:00"}],
+      clarification:null,
+      speechProvider:"fish-audio",
+    }});
   });
   try{
     await page.goto("/");
@@ -1055,29 +1074,173 @@ test("Mew retrieves notes only on opt-in, remembers a preference and confirms a 
     await editor.click();
     await page.keyboard.insertText("Orchard plans for Wednesday");
     await page.waitForTimeout(600);
+
+    // Clicking Batcat opens the unified sleek Mew pill directly — NO "Ask Mew · Gemini" split!
     await page.getByRole("button",{name:"Open Mew"}).click();
-    await page.getByText("Ask Mew · Gemini").click();
-    const ask=async()=>{
-      await page.getByRole("textbox",{name:"Ask Mew"}).fill("Find Orchard plans");
+    await expect(page.getByText("Ask Mew · Gemini")).toHaveCount(0);
+    await expect(page.getByText("Tap to speak")).toBeVisible();
+
+    // Open inline keyboard composer directly inside the pill
+    await page.getByRole("button",{name:"Type to Mew"}).click();
+    const ask=async(prompt:string, expectedReply:string)=>{
+      await page.getByRole("textbox",{name:"Ask Mew"}).fill(prompt);
       await page.getByRole("button",{name:"Send to Mew"}).click();
-      await expect(page.getByText("A small step today, inshaAllah.")).toBeVisible();
+      await expect(page.getByText(expectedReply).last()).toBeVisible();
     };
-    await ask();
+
+    // Turn 1: Smart agent adds the unambiguous task immediately without nagging, and offers 1-tap Undo
+    await ask("Add Walk from 6am to 7am", "Done — I added Walk from 6 to 7 AM, inshaAllah.");
+    expect(calls[0].wantAudio).toBe(true);
     expect(calls[0].assistant.sources).toEqual([]);
-    await page.getByRole("button",{name:/Memory ·/}).click();
+    await expect(editor).toContainText("- [ ] Walk 6:00–7:00 AM");
+    await expect(page.getByText("Added Walk",{exact:true})).toBeVisible();
+
+    // 1-tap Undo cleanly reverts the auto-added task
+    await page.getByRole("button",{name:"Undo"}).click();
+    await expect(editor).not.toContainText("Walk 6:00–7:00 AM");
+    await expect(page.getByText("Undone")).toBeVisible();
+
+    // Open sleek Settings & Memory drawer right inside Mew's floating stage
+    await page.getByRole("button",{name:"Mew settings"}).click();
     await page.getByLabel("New memory").fill("Use short replies");
-    await page.getByText("Save memory").click();
+    await page.getByRole("button",{name:"Save memory"}).click();
     await expect(page.getByText("Forget",{exact:true})).toBeVisible();
-    await page.getByText("Back",{exact:true}).click();
     await page.getByText("Search my pages").click();
-    await ask();
+    await page.getByRole("button",{name:"Done",exact:true}).click();
+
+    // Turn 2: Sends saved memory + local BM25 Orchard snippet, and auto-adds task again
+    await ask("Find Orchard plans and add walk 6 to 7am", "Done — I added Walk from 6 to 7 AM, inshaAllah.");
     expect(calls[1].assistant.memories).toContain("Use short replies");
     expect(calls[1].assistant.sources[0].snippet).toContain("Orchard");
-    await expect(editor).not.toContainText("Walk");
-    if(process.env.MEW_CAPTURE)await page.screenshot({path:process.env.TEMP+"/coach-preview.png"});
-    await page.getByRole("button",{name:"Add task",exact:true}).click();
     await expect(editor).toContainText("- [ ] Walk 6:00–7:00 AM");
+    if(process.env.MEW_CAPTURE)await page.screenshot({path:process.env.TEMP+"/mew-unified-preview.png"});
+
+    // Turn 3: Smart agent completes the task directly on voice/text request
+    await ask("Mark walk as done", "Done — I checked off Walk for you.");
+    await expect(page.getByText(/Completed Walk/)).toBeVisible();
+    await expect(editor).toContainText("- [x] Walk 6:00–7:00 AM");
+
     await page.reload();
     await expect(editor).toContainText("Walk 6:00–7:00 AM");
+  }finally{await ctx.close();await mock.stop()}
+});
+
+test("Mew voice loop sends single-turn audio+context, plays neural voice reply, supports barge-in and opens views", async ({browser})=>{
+  const mock=createMockSupabaseServer();
+  const url=await mock.start();
+  const ctx=await browser.newContext({viewport:{width:1280,height:800},colorScheme:"dark"});
+  await configureSupabaseContext(ctx,url);
+  const page=await ctx.newPage();
+
+  // Build a real 0.8s 440Hz PCM WAV base64 reply so MewVoicePlayer decodes & plays real audio in Chromium
+  const makeWavBase64=()=>{
+    const rate=16000;
+    const len=Math.floor(rate*0.8);
+    const buf=Buffer.alloc(44+len*2);
+    buf.write("RIFF",0);
+    buf.writeUInt32LE(36+len*2,4);
+    buf.write("WAVEfmt ",8);
+    buf.writeUInt32LE(16,16);
+    buf.writeUInt16LE(1,20);
+    buf.writeUInt16LE(1,22);
+    buf.writeUInt32LE(rate,24);
+    buf.writeUInt32LE(rate*2,28);
+    buf.writeUInt16LE(2,32);
+    buf.writeUInt16LE(16,34);
+    buf.write("data",36);
+    buf.writeUInt32LE(len*2,40);
+    for(let i=0;i<len;i++){
+      buf.writeInt16LE(Math.round(Math.sin((2*Math.PI*440*i)/rate)*6000),44+i*2);
+    }
+    return buf.toString("base64");
+  };
+  const replyWavBase64=makeWavBase64();
+
+  const calls: any[]=[];
+  const headers={"Access-Control-Allow-Origin":"*", "Access-Control-Allow-Headers":"*", "Access-Control-Allow-Methods":"GET, POST, DELETE, OPTIONS"};
+  await page.route("**/rest/v1/sp_mew_memory*",async route=>{
+    await route.fulfill({headers,json:[]});
+  });
+  await page.route("**/functions/v1/mew-capture",async route=>{
+    if(route.request().method()==="OPTIONS")return route.fulfill({headers,status:200});
+    const body=route.request().postDataJSON();
+    calls.push(body);
+    if(calls.length===1){
+      await route.fulfill({headers,json:{
+        transcript:"What's on my plate and open my calendar",
+        reply:"Opening your calendar now so you can see the whole day.",
+        tasks:[],
+        actions:[{type:"open_view",target:"calendar"}],
+        endConversation:true,
+        clarification:null,
+        speechAudioBase64:replyWavBase64,
+        speechMimeType:"audio/wav",
+        speechProvider:"gemini-tts",
+      }});
+      return;
+    }
+    await route.fulfill({headers,json:{
+      transcript:"Thanks Mew",
+      reply:"Anytime!",
+      tasks:[],
+      endConversation:true,
+      clarification:null,
+    }});
+  });
+
+  // Provide a synthetic live microphone stream in headless Chromium
+  await page.addInitScript(()=>{
+    Object.defineProperty(navigator,"mediaDevices",{
+      configurable:true,
+      value:{
+        getUserMedia: async ()=>{
+          const ac=new AudioContext();
+          await ac.resume();
+          const osc=ac.createOscillator();
+          osc.frequency.value=320;
+          const gain=ac.createGain();
+          gain.gain.value=0.25;
+          const dest=ac.createMediaStreamDestination();
+          osc.connect(gain);
+          gain.connect(dest);
+          osc.start();
+          return dest.stream;
+        },
+      },
+    });
+  });
+
+  try{
+    await page.goto("/");
+    await page.locator(".cm-content").first().waitFor();
+    const switched=page.waitForEvent("load");
+    await signUpViaDialog(page,"voice@example.com","password123");
+    await switched;
+    await page.waitForFunction(()=>localStorage.getItem("sp:workspace")?.startsWith("user-"));
+
+    await page.getByRole("button",{name:"Open Mew"}).click();
+    const dialog=page.getByRole("dialog",{name:"Mew"});
+    await expect(dialog).toBeVisible();
+    await expect(page.getByText("Tap to speak")).toBeVisible();
+
+    // Tap directly on the pill to speak — single entry, zero secondary panel!
+    await page.getByRole("button",{name:"Start listening"}).click();
+    await expect(page.getByText("Listening…")).toBeVisible();
+    await page.waitForTimeout(550);
+    // Tap orb to finish speaking immediately
+    await page.getByRole("button",{name:"Finish speaking"}).click();
+
+    // Verify single-turn audio + assistant + wantAudio request & natural voice reply + calendar opened!
+    await expect(page.getByText("Opening your calendar now so you can see the whole day.")).toBeVisible();
+    expect(calls.length).toBe(1);
+    expect(typeof calls[0].audioBase64).toBe("string");
+    expect(calls[0].audioBase64.length).toBeGreaterThan(50);
+    expect(calls[0].wantAudio).toBe(true);
+    expect(calls[0].assistant).toBeTruthy();
+    await expect(page.getByText("Opened Calendar")).toBeVisible();
+
+    if(process.env.MEW_CAPTURE){
+      await page.screenshot({path:process.env.TEMP+"/mew-desktop-voice.png"});
+    }
   }finally{await ctx.close();await mock.stop()}
 });

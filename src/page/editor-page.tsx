@@ -23,7 +23,7 @@ import { CommandMenu } from "../features/menu/command-menu";
 import { SystemMenu } from "../features/menu/system-menu";
 import { useDocumentPictureInPicture } from "../features/picture-in-picture/use-document-picture-in-picture";
 import { HoursDisplay } from "../features/time-display/hours-display";
-import { MewPill } from "../features/companion/mew-pill";
+import { MewPill, type MewCaptureProps } from "../features/companion/mew-pill";
 import { BatcatButton } from "../features/companion/batcat-button";
 import { editorContentAtom } from "../utils/atoms/editor";
 import { Footer } from "../utils/components/footer";
@@ -79,7 +79,7 @@ export const EditorPage = () => {
   const [focusSheetMode, setFocusSheetMode] = useState<"pomodoro" | "deepwork">("pomodoro");
   const [systemMenuOpen, setSystemMenuOpen] = useState(false);
   // Track any modal being open (excluding a panel already dismissing while IDB flushes)
-  const [capture, setCapture] = useState<{ destination: string; add: (text: string) => boolean } | null>(null);
+  const [capture, setCapture] = useState<Omit<MewCaptureProps, "dismiss"> | null>(null);
   const isAnyModalOpen = !!capture || historyModalOpen || focusSheetOpen || (!!panel && !panelLeaving);
   const { isCommandMenuOpen, closeCommandMenu } = useCommandK(isAnyModalOpen);
   const hasTransientOverlay = isAnyModalOpen || isCommandMenuOpen || systemMenuOpen;
@@ -391,6 +391,88 @@ export const EditorPage = () => {
                         scrollIntoView: true,
                         userEvent: "input.paste",
                       });
+                      return true;
+                    },
+                    removeLines: (lines) => {
+                      const activeView = getEditorView();
+                      if (!activeView?.dom.isConnected || activeView.state.readOnly) return false;
+                      const doc = activeView.state.doc;
+                      const targets = new Set(lines.map((l) => `- [ ] ${l}`));
+                      const remaining = [...targets];
+                      const changes: { from: number; to: number }[] = [];
+                      // Scan from the bottom up so we remove the most recently added matching lines cleanly
+                      for (let lineNo = doc.lines; lineNo >= 1 && remaining.length > 0; lineNo--) {
+                        const line = doc.line(lineNo);
+                        const idx = remaining.indexOf(line.text);
+                        if (idx === -1) continue;
+                        remaining.splice(idx, 1);
+                        const from = lineNo > 1 ? line.from - 1 : line.from;
+                        const to = lineNo === 1 && doc.lines > 1 ? line.to + 1 : line.to;
+                        changes.push({ from, to });
+                      }
+                      if (!changes.length) return false;
+                      changes.sort((a, b) => a.from - b.from);
+                      activeView.dispatch({ changes, userEvent: "delete.mewUndo" });
+                      return true;
+                    },
+                    completeLine: (query) => {
+                      const activeView = getEditorView();
+                      if (!activeView?.dom.isConnected || activeView.state.readOnly) return null;
+                      const doc = activeView.state.doc;
+                      const terms = query
+                        .toLowerCase()
+                        .split(/\s+/)
+                        .filter((w) => w.length > 1);
+                      for (let lineNo = 1; lineNo <= doc.lines; lineNo++) {
+                        const line = doc.line(lineNo);
+                        const match = /^(\s*[-*]\s)\[ \](\s+)(.+)$/.exec(line.text);
+                        if (!match) continue;
+                        const bodyLower = match[3].toLowerCase();
+                        if (
+                          !bodyLower.includes(query.toLowerCase()) &&
+                          !(terms.length > 0 && terms.every((t) => bodyLower.includes(t)))
+                        ) {
+                          continue;
+                        }
+                        const updated = line.text.replace(/^(\s*[-*]\s)\[ \]/, "$1[x]");
+                        activeView.dispatch({
+                          changes: { from: line.from, to: line.to, insert: updated },
+                          scrollIntoView: true,
+                          userEvent: "input.mewComplete",
+                        });
+                        const originalText = line.text;
+                        return {
+                          title: match[3].trim(),
+                          undo: () => {
+                            const v = getEditorView();
+                            if (!v?.dom.isConnected || v.state.readOnly) return false;
+                            for (let n = 1; n <= v.state.doc.lines; n++) {
+                              const l = v.state.doc.line(n);
+                              if (l.text === updated) {
+                                v.dispatch({
+                                  changes: { from: l.from, to: l.to, insert: originalText },
+                                  userEvent: "delete.mewUndo",
+                                });
+                                return true;
+                              }
+                            }
+                            return false;
+                          },
+                        };
+                      }
+                      return null;
+                    },
+                    openView: (target) => {
+                      if (isPictureInPicture) return false;
+                      if (target === "focus") {
+                        openFocusSheet("pomodoro");
+                        return true;
+                      }
+                      if (target === "deepwork") {
+                        openFocusSheet("deepwork");
+                        return true;
+                      }
+                      openPage(target);
                       return true;
                     },
                   });

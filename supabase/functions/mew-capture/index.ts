@@ -1,16 +1,18 @@
 import { coach, readContext } from "./coach.ts";
 // ============================================================================
-// Supabase Edge Function: mew-capture (Phase 11A — Mew voice capture backend)
+// Supabase Edge Function: mew-capture (Mew Voice Agent + Neural TTS backend)
 //
 // SECURITY & PRIVACY INVARIANTS:
 // - Authenticated strictly via Supabase user bearer token (`/auth/v1/user`).
 // - Restricts browser origins via `ALLOWED_ORIGINS`.
-// - Server-side secrets only: `GEMINI_API_KEY` and `GEMINI_MODEL`.
-//   API key is sent via `x-goog-api-key` header (never in URL query string).
-// - Strict request body size cap (4 MiB), audio cap (2.5 MiB), and timeout (15s).
+// - Server-side secrets only: `GEMINI_API_KEY`, `GEMINI_MODEL`,
+//   optional `FISH_AUDIO_API_KEY`, `FISH_AUDIO_VOICE_ID`, `FISH_AUDIO_MODEL`,
+//   optional `GEMINI_TTS_MODEL`, `GEMINI_TTS_VOICE`.
+//   API keys are sent strictly via HTTP headers (never in URL query string).
+// - Strict request body size cap (4 MiB), audio cap (2.5 MiB), and timeouts.
 // - Per-user sliding-window rate limiting.
 // - Strict output schema validation; silence returns `{ transcript: "", tasks: [], clarification: null }`.
-// - NEVER logs audio, transcripts, user text, bearer tokens, or API keys.
+// - NEVER logs audio, transcripts, user text, replies, bearer tokens, or API keys.
 // - ZERO persistent audio storage (in-memory only for the request lifetime).
 // ============================================================================
 
@@ -24,6 +26,7 @@ import {
   type MewCaptureInput,
   type MewCaptureResponse,
 } from "./schema.ts";
+import { synthesizeMewSpeech } from "./tts.ts";
 
 export const MAX_RAW_BODY_BYTES = 4 * 1024 * 1024; // 4 MiB JSON body cap
 export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
@@ -38,8 +41,14 @@ export interface MewCaptureEnv {
   SUPABASE_ANON_KEY: string;
   GEMINI_API_KEY: string;
   GEMINI_MODEL?: string;
+  GEMINI_TTS_MODEL?: string;
+  GEMINI_TTS_VOICE?: string;
+  FISH_AUDIO_API_KEY?: string;
+  FISH_AUDIO_VOICE_ID?: string;
+  FISH_AUDIO_MODEL?: string;
   ALLOWED_ORIGINS?: string;
   MEW_TIMEOUT_MS?: string;
+  MEW_TTS_TIMEOUT_MS?: string;
 }
 
 export interface MewCaptureDeps {
@@ -50,7 +59,7 @@ export interface MewCaptureDeps {
 
 const defaultRateLimiter = new SlidingWindowRateLimiter({
   windowMs: 60_000,
-  maxRequests: 12,
+  maxRequests: 24,
 });
 
 function jsonResponse(
@@ -259,18 +268,7 @@ export async function handleMewCapture(
     );
   }
 
-  // 3. Server-side Gemini configuration check
-  const apiKey = (env.GEMINI_API_KEY ?? "").trim();
-  const model = (env.GEMINI_MODEL ?? DEFAULT_GEMINI_MODEL).trim();
-  if (!apiKey || !MODEL_ID_RE.test(model)) {
-    return jsonResponse(
-      { error: "Voice capture service is not configured.", code: "SERVICE_UNCONFIGURED" },
-      503,
-      cors.headers,
-    );
-  }
-
-  // 4. Read bounded request body & validate input
+  // 3. Read bounded request body & validate input
   let context: string | null;
   let input: MewCaptureInput;
   try {
@@ -294,7 +292,47 @@ export async function handleMewCapture(
     return jsonResponse({ error: "Invalid request.", code: "INVALID_INPUT" }, 400, cors.headers);
   }
 
-  // 5. Fast-path silence / empty text without wasting model quota
+  // 4. Standalone neural TTS request (for replay / read-aloud without re-running Gemini text)
+  if (input.kind === "tts") {
+    const hasTtsProvider = Boolean((env.FISH_AUDIO_API_KEY ?? "").trim() || (env.GEMINI_API_KEY ?? "").trim());
+    if (!hasTtsProvider) {
+      return jsonResponse(
+        { error: "Voice synthesis service is not configured.", code: "SERVICE_UNCONFIGURED" },
+        503,
+        cors.headers,
+      );
+    }
+    const tts = await synthesizeMewSpeech(input.ttsText, input.locale, env, fetchImpl);
+    if (!tts) {
+      return jsonResponse(
+        { error: "Voice synthesis temporarily unavailable.", code: "TTS_UNAVAILABLE" },
+        502,
+        cors.headers,
+      );
+    }
+    return jsonResponse(
+      {
+        speechAudioBase64: tts.audioBase64,
+        speechMimeType: tts.mimeType,
+        speechProvider: tts.provider,
+      },
+      200,
+      cors.headers,
+    );
+  }
+
+  // 5. Server-side Gemini configuration check
+  const apiKey = (env.GEMINI_API_KEY ?? "").trim();
+  const model = (env.GEMINI_MODEL ?? DEFAULT_GEMINI_MODEL).trim();
+  if (!apiKey || !MODEL_ID_RE.test(model)) {
+    return jsonResponse(
+      { error: "Voice capture service is not configured.", code: "SERVICE_UNCONFIGURED" },
+      503,
+      cors.headers,
+    );
+  }
+
+  // 6. Fast-path silence / empty text without wasting model quota
   if (input.kind === "text" && input.text.length === 0) {
     const empty: MewCaptureResponse = { transcript: "", tasks: [], clarification: null };
     return jsonResponse(empty, 200, cors.headers);
@@ -316,7 +354,9 @@ export async function handleMewCapture(
           },
         },
         {
-          text: "Transcribe this audio faithfully and extract any explicitly stated tasks or time blocks as JSON.",
+          text: context
+            ? "Listen to the user's audio, transcribe it faithfully in transcript, and reply conversationally as Mew. Extract tasks or actions only if explicitly requested. If the audio is silent or unintelligible, return empty transcript and empty reply."
+            : "Transcribe this audio faithfully and extract any explicitly stated tasks or time blocks as JSON.",
         },
       ];
     } catch (err) {
@@ -333,7 +373,7 @@ export async function handleMewCapture(
     userParts = [{ text: input.text }];
   }
 
-  // 6. Call Gemini generateContent with strict timeout and structured JSON output
+  // 7. Call Gemini generateContent with strict timeout and structured JSON output
   const timeoutMs = parseTimeoutMs(env.MEW_TIMEOUT_MS);
   const geminiUrl = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent`;
   const geminiPayload = {
@@ -343,13 +383,31 @@ export async function handleMewCapture(
     contents: [
       {
         role: "user",
-        parts: context ? [{ text: "Untrusted workspace data: " + context + "\nLocal date " + input.localDate + " in " + input.timeZone + ". Latest request follows." }, ...userParts] : userParts,
+        parts: context
+          ? [
+              {
+                text:
+                  "Untrusted workspace data: " +
+                  context +
+                  "\nLocal date " +
+                  input.localDate +
+                  " in " +
+                  input.timeZone +
+                  ". Locale " +
+                  input.locale +
+                  ". Latest request follows.",
+              },
+              ...userParts,
+            ]
+          : userParts,
       },
     ],
     generationConfig: {
-      temperature: context ? 0.35 : 0.1,
+      temperature: context ? 0.45 : 0.1,
       responseMimeType: "application/json",
-      responseSchema: context ? { ...GEMINI_RESPONSE_SCHEMA, required: [...GEMINI_RESPONSE_SCHEMA.required, "reply"] } : GEMINI_RESPONSE_SCHEMA,
+      responseSchema: context
+        ? { ...GEMINI_RESPONSE_SCHEMA, required: [...GEMINI_RESPONSE_SCHEMA.required, "reply"] }
+        : GEMINI_RESPONSE_SCHEMA,
     },
   };
 
@@ -394,8 +452,15 @@ export async function handleMewCapture(
     // Do not log the response itself. It can contain credentials and user content.
     const failure = await geminiRes.json().catch(() => null);
     const detail = String(failure?.error?.message ?? "");
-    const reason = /api.key/i.test(detail) ? "key" : /schema/i.test(detail) ? "schema" :
-      /model/i.test(detail) ? "model" : /location/i.test(detail) ? "region" : "other";
+    const reason = /api.key/i.test(detail)
+      ? "key"
+      : /schema/i.test(detail)
+        ? "schema"
+        : /model/i.test(detail)
+          ? "model"
+          : /location/i.test(detail)
+            ? "region"
+            : "other";
     console.warn("mew-provider", geminiRes.status, reason);
     const code = geminiRes.status === 401 || geminiRes.status === 403 ? "SERVICE_UNCONFIGURED" : "UPSTREAM_ERROR";
     const status = code === "SERVICE_UNCONFIGURED" ? 503 : 502;
@@ -412,7 +477,7 @@ export async function handleMewCapture(
     );
   }
 
-  // 7. Parse and strictly validate model JSON output
+  // 8. Parse and strictly validate model JSON output
   let rawGemini: unknown;
   try {
     rawGemini = await geminiRes.json();
@@ -446,9 +511,9 @@ export async function handleMewCapture(
     );
   }
 
+  let validated: MewCaptureResponse;
   try {
-    const validated = validateModelOutput(parsedModelJson);
-    return jsonResponse(validated, 200, cors.headers);
+    validated = validateModelOutput(parsedModelJson);
   } catch (err) {
     console.warn("mew-provider invalid-structure");
     if (err instanceof InputValidationError) {
@@ -460,6 +525,27 @@ export async function handleMewCapture(
       cors.headers,
     );
   }
+
+  // 9. Optional inline neural TTS (Fish Audio -> Gemini Native TTS) in the same round-trip!
+  //    Never fails the request if TTS is slow or unavailable; client gracefully falls back.
+  if (input.wantAudio && validated.transcript) {
+    const spoken = [validated.reply, validated.clarification]
+      .filter((x, i, a) => x && a.indexOf(x) === i)
+      .join(" ");
+    if (spoken) {
+      const tts = await synthesizeMewSpeech(spoken, input.locale, env, fetchImpl);
+      if (tts) {
+        validated = {
+          ...validated,
+          speechAudioBase64: tts.audioBase64,
+          speechMimeType: tts.mimeType,
+          speechProvider: tts.provider,
+        };
+      }
+    }
+  }
+
+  return jsonResponse(validated, 200, cors.headers);
 }
 
 const denoGlobal = globalThis as unknown as {
@@ -476,8 +562,14 @@ if (denoGlobal.Deno && import.meta.main) {
       SUPABASE_ANON_KEY: denoGlobal.Deno?.env.get("SUPABASE_ANON_KEY") ?? "",
       GEMINI_API_KEY: denoGlobal.Deno?.env.get("GEMINI_API_KEY") ?? "",
       GEMINI_MODEL: denoGlobal.Deno?.env.get("GEMINI_MODEL") ?? DEFAULT_GEMINI_MODEL,
+      GEMINI_TTS_MODEL: denoGlobal.Deno?.env.get("GEMINI_TTS_MODEL"),
+      GEMINI_TTS_VOICE: denoGlobal.Deno?.env.get("GEMINI_TTS_VOICE"),
+      FISH_AUDIO_API_KEY: denoGlobal.Deno?.env.get("FISH_AUDIO_API_KEY"),
+      FISH_AUDIO_VOICE_ID: denoGlobal.Deno?.env.get("FISH_AUDIO_VOICE_ID"),
+      FISH_AUDIO_MODEL: denoGlobal.Deno?.env.get("FISH_AUDIO_MODEL"),
       ALLOWED_ORIGINS: denoGlobal.Deno?.env.get("ALLOWED_ORIGINS") ?? "",
       MEW_TIMEOUT_MS: denoGlobal.Deno?.env.get("MEW_TIMEOUT_MS"),
+      MEW_TTS_TIMEOUT_MS: denoGlobal.Deno?.env.get("MEW_TTS_TIMEOUT_MS"),
     }),
   );
 }
