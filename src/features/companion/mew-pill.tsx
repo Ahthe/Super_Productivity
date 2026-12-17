@@ -5,6 +5,7 @@ import ThinkingOrb from "../../components/ui/thinking-orbs";
 import { usePrefersReducedMotion } from "../../utils/hooks/use-cursor-motion";
 import { timeRange } from "../calendar/schedule";
 import { isAccountScope, scope } from "../sync/scope";
+import { recordClip } from "./flash-dictation";
 import { MewAssistant } from "./mew-assistant";
 import "./mew-pill.css";
 
@@ -48,6 +49,8 @@ export function MewPill({
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const speech = useRef<Dictation | null>(null);
+  const clip = useRef<ReturnType<typeof recordClip> | null>(null);
+  const preferClip = useRef(false);
   const [assistant, setAssistant] = useState(false);
   const resume = useRef(false);
   const committed = useRef(false);
@@ -57,6 +60,9 @@ export function MewPill({
   const reduced = usePrefersReducedMotion();
   const api = window as SpeechWindow;
   const Recognition = api.SpeechRecognition ?? api.webkitSpeechRecognition;
+  const canCloudRecord =
+    isAccountScope(scope) && Boolean(navigator.mediaDevices?.getUserMedia) && typeof MediaRecorder !== "undefined";
+  const canVoice = Boolean(Recognition) || canCloudRecord;
   const busy = mode === "starting" || mode === "listening";
   const review = mode === "review";
 
@@ -66,6 +72,13 @@ export function MewPill({
     speech.current = null;
     try {
       current?.abort();
+    } catch {
+      /* Already stopped by the browser. */
+    }
+    const activeClip = clip.current;
+    clip.current = null;
+    try {
+      activeClip?.abort();
     } catch {
       /* Already stopped by the browser. */
     }
@@ -97,18 +110,18 @@ export function MewPill({
       return () => clearTimeout(timeout);
     }
     if (mode !== "thinking") return;
-    // Only shown while the browser finishes returning the transcript.
+    // Cloud Gemini transcription may take a few seconds; browser SpeechRecognition settles quickly.
     const timer = setTimeout(() => {
       abort();
       setNotice("Check the transcript before adding it.");
       setMode("review");
-    }, 4500);
+    }, clip.current ? 18000 : 4500);
     return () => clearTimeout(timer);
   }, [mode]);
 
   useEffect(() => {
     function hide() {
-      if (document.hidden && speech.current) {
+      if (document.hidden && (speech.current || clip.current)) {
         abort();
         setMode("review");
         setNotice("Microphone stopped while the app was in the background.");
@@ -124,8 +137,37 @@ export function MewPill({
     input.current?.focus();
   }
 
+  function recordWithGemini() {
+    if (clip.current || !canCloudRecord) return;
+    input.current?.blur();
+    const prefix = draft.trim();
+    setMode("starting");
+    setNotice("");
+    clip.current = recordClip({
+      started: () => setMode("listening"),
+      thinking: () => setMode("thinking"),
+      done: (text) => {
+        clip.current = null;
+        const combined = [prefix, text].filter(Boolean).join(" ").trim();
+        setDraft(prepareTask(combined));
+        if (!text) setNotice("No speech heard. Tap the orb to try again.");
+        setMode("review");
+      },
+      error: (message) => {
+        clip.current = null;
+        setNotice(message);
+        setMode("review");
+      },
+    });
+  }
+
   function listen(local = false) {
-    if (speech.current || !Recognition) return;
+    if (speech.current || clip.current) return;
+    if ((!Recognition || preferClip.current) && canCloudRecord) {
+      recordWithGemini();
+      return;
+    }
+    if (!Recognition) return;
     input.current?.blur();
     const prefix = draft.trim();
     let heard = "";
@@ -161,6 +203,18 @@ export function MewPill({
           listen(true);
           return;
         }
+        // On browsers where Google's SpeechRecognition service is unavailable (e.g. Helium/Brave),
+        // seamlessly fall back to MediaRecorder + Gemini mew-capture when signed in.
+        if (
+          canCloudRecord &&
+          !heard &&
+          (error === "network" || error === "service-not-allowed")
+        ) {
+          preferClip.current = true;
+          abort();
+          recordWithGemini();
+          return;
+        }
         const hint = /Windows/.test(navigator.userAgent)
           ? "Click the text field and press Win + H."
           : "Use keyboard dictation or retry.";
@@ -183,6 +237,12 @@ export function MewPill({
       };
       session.start();
     } catch {
+      if (canCloudRecord) {
+        preferClip.current = true;
+        abort();
+        recordWithGemini();
+        return;
+      }
       fallback("Couldn’t start the microphone. Tap the orb to retry.");
     }
   }
@@ -242,7 +302,7 @@ export function MewPill({
                 ? "Continue listening"
                 : busy
                   ? "Stop listening"
-                  : Recognition
+                  : canVoice
                     ? review && draft
                       ? "Continue listening"
                       : "Start listening"
@@ -259,14 +319,17 @@ export function MewPill({
                   setMode("review");
                   return;
                 }
-
+                if (clip.current) {
+                  clip.current.stop();
+                  return;
+                }
                 setMode("thinking");
                 try {
                   speech.current?.stop();
                 } catch {
                   typeInstead();
                 }
-              } else if (Recognition) listen();
+              } else if (canVoice) listen();
               else typeInstead();
             }}
           >
@@ -312,8 +375,8 @@ export function MewPill({
               }}
             />
             {mode === "ready" ? (
-              <button type="button" className="mew-speak" onClick={Recognition ? () => listen() : typeInstead}>
-                {Recognition ? "Tap to speak" : "Use keyboard"}
+              <button type="button" className="mew-speak" onClick={canVoice ? () => listen() : typeInstead}>
+                {canVoice ? "Tap to speak" : "Use keyboard"}
               </button>
             ) : (
               !review && <small>{draft || (busy ? "Tap to finish" : "Preparing task")}</small>

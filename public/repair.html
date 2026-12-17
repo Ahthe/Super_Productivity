@@ -113,6 +113,9 @@
             await waitFor(next, "activated");
           }
         }
+        if ("caches" in window) {
+          await caches.delete("pages").catch(() => undefined);
+        }
         statusLine.textContent = "Ready. Reopening your pages…";
         location.replace("/");
       } catch {

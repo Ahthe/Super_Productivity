@@ -36,18 +36,39 @@ export async function wavBase64(blob: Blob) {
   return btoa(binary);
 }
 
+async function blobToBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  }
+  return btoa(binary);
+}
+
 export async function transcribe(blob: Blob, signal: AbortSignal) {
   const client = getSupabaseClient();
   const account = accountIdFromScope(scope);
   if (!client || !account || (await client.auth.getSession()).data.session?.user.id !== account)
     throw new Error("Sign in again");
-  const audioBase64 = await wavBase64(blob);
+  let audioBase64 = "";
+  let mimeType = "audio/wav";
+  try {
+    audioBase64 = await wavBase64(blob);
+  } catch {
+    // Fallback to raw browser recording (WebM/Opus, MP4/AAC, OGG/Opus) when AudioContext decode fails
+    if (blob.size > 0 && blob.size <= 2.5 * 1024 * 1024 && blob.type) {
+      audioBase64 = await blobToBase64(blob);
+      mimeType = blob.type;
+    } else {
+      throw new Error("Audio decode failed");
+    }
+  }
   if (!audioBase64 || signal.aborted) return "";
   const { data, error } = await client.functions.invoke("mew-capture", {
     signal,
     body: {
       audioBase64,
-      mimeType: "audio/wav",
+      mimeType,
       locale: navigator.language,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       localDate: dateKey(new Date()),
@@ -56,6 +77,20 @@ export async function transcribe(blob: Blob, signal: AbortSignal) {
   if (error || typeof data?.transcript !== "string") throw new Error("Transcription unavailable");
   // Preview plain text only. Model suggestions cannot write to a page or calendar.
   return data.transcript.replace(/[\r\n]+/g, " ").trim();
+}
+
+function micErrorMessage(err: unknown): string {
+  const name = err instanceof Error ? err.name : "";
+  if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+    return "No microphone detected on this device. Check system sound input settings.";
+  }
+  if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+    return "Microphone access is blocked. Allow microphone permission in browser site settings.";
+  }
+  if (name === "NotReadableError" || name === "TrackStartError") {
+    return "Microphone is busy in another app. Close the other app and try again.";
+  }
+  return "Check microphone access in your browser and system settings.";
 }
 
 export function recordClip(
@@ -84,16 +119,17 @@ export function recordClip(
     if (recorder?.state !== "recording") return;
     clearTimeout(timer);
     callbacks.thinking();
+    // Let MediaRecorder flush its final data chunk before onstop releases the mic tracks.
     recorder.stop();
-    release();
   }
   function fail(message: string) {
     if (controller.signal.aborted) return;
     abort();
     callbacks.error(message);
   }
+  // Use `{ audio: true }` instead of `{ channelCount: 1 }` so stereo-only laptop/headset drivers don't reject capture.
   void navigator.mediaDevices
-    .getUserMedia({ audio: { channelCount: 1 } })
+    .getUserMedia({ audio: true })
     .then((stream) => {
       if (controller.signal.aborted) {
         stream.getTracks().forEach((t) => {
@@ -129,6 +165,6 @@ export function recordClip(
         fail("This browser couldn’t record audio.");
       }
     })
-    .catch(() => fail("Check microphone access in your browser and system settings."));
+    .catch((err) => fail(micErrorMessage(err)));
   return { abort, stop };
 }
