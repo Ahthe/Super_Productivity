@@ -2054,7 +2054,7 @@ export async function applyDayPlanFromMew(
   const undos: Array<() => Promise<boolean> | boolean> = [];
   let appliedCount = 0;
 
-  for (const item of plan.blocks.slice(0, 8)) {
+  for (const item of plan.blocks.slice(0, 16)) {
     if (item.taskQuery?.trim()) {
       const taskRes = rescheduleTaskFromMew(
         { query: item.taskQuery, date: plan.date, start: item.start, end: item.end },

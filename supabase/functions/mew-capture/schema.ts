@@ -375,7 +375,7 @@ function sanitizeActions(rawActions: unknown): MewAgentAction[] {
       const date = isValidIsoDate(rec.date) ? rec.date : null;
       const blocks: MewPlannedBlock[] = [];
       for (const rawBlock of rec.blocks) {
-        if (blocks.length >= 8) break;
+        if (blocks.length >= 16) break;
         if (!rawBlock || typeof rawBlock !== "object" || Array.isArray(rawBlock)) continue;
         const b = rawBlock as Record<string, unknown>;
         const title = typeof b.title === "string" ? b.title.replace(/\s+/g, " ").trim().slice(0, 100) : "";
@@ -701,7 +701,7 @@ export const GEMINI_RESPONSE_SCHEMA = {
           blocks: {
             type: "ARRAY",
             nullable: true,
-            description: "Proposed time blocks (2-8) for plan_day_blocks.",
+            description: "Proposed non-overlapping daytime blocks (up to 16) for plan_day_blocks.",
             items: {
               type: "OBJECT",
               properties: {

@@ -910,6 +910,43 @@
   overflow-wrap: anywhere;
 }
 
+.mew-plan-prayer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: var(--sp-accent-soft);
+  color: var(--sp-accent);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.mew-plan-prayer small {
+  font-size: 11px;
+  font-weight: 500;
+  opacity: 0.9;
+}
+
+.mew-plan-prayer-hint {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--sp-accent) 10%, transparent);
+  color: var(--sp-accent);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.mew-plan-prayer-hint:hover {
+  background: color-mix(in srgb, var(--sp-accent) 16%, transparent);
+}
+
 .mew-plan-actions {
   display: flex;
   align-items: center;

@@ -1134,7 +1134,7 @@ export function MewPill({
           } else if (action.type === "plan_day_blocks" && action.blocks.length > 0) {
             pendingPlan = {
               date: action.date ?? localDate,
-              blocks: action.blocks.slice(0, 8),
+              blocks: action.blocks.slice(0, 16),
               status: "pending",
             };
           } else if (action.type === "save_reflection") {
@@ -2177,46 +2177,108 @@ export function MewPill({
                       </div>
 
                       {turn.pendingPlan &&
-                        (turn.pendingPlan.status === "pending" || turn.pendingPlan.status === "applying") && (
-                          <section className="mew-plan-card" aria-label="Proposed day plan">
-                            <div className="mew-plan-head">
-                              <CalendarBlankIcon size={14} weight="bold" />
-                              <span>
-                                Day plan · {formatFriendlyDate(turn.pendingPlan.date, "Today")}
-                              </span>
-                            </div>
-                            <ul className="mew-plan-list">
-                              {turn.pendingPlan.blocks.map((block) => (
-                                <li key={`${block.start}-${block.end}-${block.title}`} className="mew-plan-item">
-                                  <span className="mew-plan-time">
-                                    {formatClockRange(block.start, block.end)}
-                                  </span>
-                                  <span className="mew-plan-title">{block.title}</span>
-                                </li>
-                              ))}
-                            </ul>
-                            <div className="mew-plan-actions">
-                              <button
-                                type="button"
-                                className="mew-save-btn mew-plan-apply"
-                                disabled={turn.pendingPlan.status === "applying"}
-                                onClick={() => void handleApplyDayPlan(turn.id)}
-                              >
-                                {turn.pendingPlan.status === "applying"
-                                  ? "Applying…"
-                                  : `Apply plan (${turn.pendingPlan.blocks.length})`}
-                              </button>
-                              <button
-                                type="button"
-                                className="mew-text-btn"
-                                disabled={turn.pendingPlan.status === "applying"}
-                                onClick={() => handleDismissDayPlan(turn.id)}
-                              >
-                                Dismiss
-                              </button>
-                            </div>
-                          </section>
-                        )}
+                        (turn.pendingPlan.status === "pending" || turn.pendingPlan.status === "applying") && (() => {
+                          const plan = turn.pendingPlan;
+                          const prayerSched = prayerPrefs.enabled
+                            ? computeDailyPrayerTimes(prayerPrefs, plan.date)
+                            : null;
+                          const toMin = (hhmm: string) => {
+                            const [h, m] = hhmm.split(":").map(Number);
+                            return h * 60 + m;
+                          };
+                          type PlanRow =
+                            | { kind: "block"; sort: number; key: string; block: MewPlannedBlock }
+                            | { kind: "prayer"; sort: number; key: string; name: string; time: string };
+                          const rows: PlanRow[] = plan.blocks.map((block) => ({
+                            kind: "block",
+                            sort: toMin(block.start),
+                            key: `b-${block.start}-${block.end}-${block.title}`,
+                            block,
+                          }));
+                          if (prayerSched && plan.blocks.length > 0) {
+                            const firstMin = Math.min(...plan.blocks.map((b) => toMin(b.start)));
+                            const lastMin = Math.max(...plan.blocks.map((b) => toMin(b.end)));
+                            const prayers: Array<{ name: string; time: string; min: number }> = [
+                              { name: "Fajr", time: prayerSched.fajr, min: prayerSched.minutes.fajr },
+                              { name: "Dhuhr", time: prayerSched.dhuhr, min: prayerSched.minutes.dhuhr },
+                              { name: "Asr", time: prayerSched.asr, min: prayerSched.minutes.asr },
+                              { name: "Maghrib", time: prayerSched.maghrib, min: prayerSched.minutes.maghrib },
+                              { name: "Isha", time: prayerSched.isha, min: prayerSched.minutes.isha },
+                            ];
+                            for (const p of prayers) {
+                              if (p.min >= firstMin - 30 && p.min <= lastMin + 30) {
+                                rows.push({
+                                  kind: "prayer",
+                                  sort: p.min - 0.5,
+                                  key: `p-${p.name}-${p.time}`,
+                                  name: p.name,
+                                  time: p.time,
+                                });
+                              }
+                            }
+                          }
+                          rows.sort((a, b) => a.sort - b.sort);
+
+                          return (
+                            <section className="mew-plan-card" aria-label="Proposed day plan">
+                              <div className="mew-plan-head">
+                                <CalendarBlankIcon size={14} weight="bold" />
+                                <span>
+                                  Day plan · {formatFriendlyDate(plan.date, "Today")}
+                                </span>
+                              </div>
+                              <ul className="mew-plan-list">
+                                {rows.map((row) =>
+                                  row.kind === "prayer" ? (
+                                    <li key={row.key} className="mew-plan-prayer">
+                                      <span>{row.name}</span>
+                                      <small>{formatPrayerClock12h(row.time)}</small>
+                                    </li>
+                                  ) : (
+                                    <li key={row.key} className="mew-plan-item">
+                                      <span className="mew-plan-time">
+                                        {formatClockRange(row.block.start, row.block.end)}
+                                      </span>
+                                      <span className="mew-plan-title">{row.block.title}</span>
+                                    </li>
+                                  ),
+                                )}
+                              </ul>
+                              {!prayerPrefs.enabled && (
+                                <button
+                                  type="button"
+                                  className="mew-plan-prayer-hint"
+                                  onClick={() => {
+                                    haptic("light");
+                                    setSettingsOpen(true);
+                                  }}
+                                >
+                                  Turn on Prayer-time anchors in settings for automatic salah breaks →
+                                </button>
+                              )}
+                              <div className="mew-plan-actions">
+                                <button
+                                  type="button"
+                                  className="mew-save-btn mew-plan-apply"
+                                  disabled={plan.status === "applying"}
+                                  onClick={() => void handleApplyDayPlan(turn.id)}
+                                >
+                                  {plan.status === "applying"
+                                    ? "Applying…"
+                                    : `Apply plan (${plan.blocks.length})`}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="mew-text-btn"
+                                  disabled={plan.status === "applying"}
+                                  onClick={() => handleDismissDayPlan(turn.id)}
+                                >
+                                  Dismiss
+                                </button>
+                              </div>
+                            </section>
+                          );
+                        })()}
 
                       {turn.badges.length > 0 && (
                         <div className="mew-badges">
