@@ -95,6 +95,7 @@ const SCOPED_LOCAL_KEYS = [
   "sp:guest:goals",
   "sp:guest:historical-activity",
   "sp:fitness:v1",
+  "sp:prayer-prefs:v1",
   "sp:superlog:unit",
   "sp:superlog:protein",
   "sp:superlog:goal",

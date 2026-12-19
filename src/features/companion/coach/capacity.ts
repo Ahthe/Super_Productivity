@@ -4,6 +4,7 @@ import { segments, shift, asDay, clock, type Block } from "../../calendar/timeli
 import { storage } from "../../calendar/storage";
 import { dateKey } from "../../pages/navigation";
 import { groupMemoriesByBucket, type MewMemoryItem } from "../memory-utils";
+import { prayerProtectionIntervals, type PrayerPrefs } from "../prayer-times";
 
 const weekdays = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const hhmm = (minute: number) =>
@@ -41,7 +42,13 @@ export async function readManualBlocks(): Promise<Block[] | null> {
   }
 }
 const range = ({ start, end }: Interval) => hhmm(start) + "-" + hhmm(end);
-export function capacity(docs: Document[], manual: Block[] | null, notes: MewMemoryItem[], now = new Date()) {
+export function capacity(
+  docs: Document[],
+  manual: Block[] | null,
+  notes: MewMemoryItem[],
+  now = new Date(),
+  prayerPrefs?: PrayerPrefs,
+) {
   const pages = docs.filter((p) => !p.trashedAt);
   const blocks = scheduledBlocks(pages).concat(manual ?? []);
   const today = dateKey(now);
@@ -52,7 +59,8 @@ export function capacity(docs: Document[], manual: Block[] | null, notes: MewMem
   function day(date: string) {
     const events = segments(blocks, date);
     const routine = routineWindows(notes, date);
-    const busy = [...events, ...routine].sort((a, b) => a.start - b.start);
+    const prayers = prayerPrefs ? prayerProtectionIntervals(prayerPrefs, date) : [];
+    const busy = [...events, ...routine, ...prayers].sort((a, b) => a.start - b.start);
     const gaps: Interval[] = [];
     let cursor = date === today ? now.getHours() * 60 + now.getMinutes() : 0;
     for (const b of busy) {
@@ -60,14 +68,14 @@ export function capacity(docs: Document[], manual: Block[] | null, notes: MewMem
       cursor = Math.max(cursor, b.end);
     }
     if (cursor < 1440) gaps.push({ start: cursor, end: 1440 });
-    return { events, routine, gaps };
+    return { events, routine, prayers, gaps };
   }
   function snapshot() {
     return {
       manualCalendarAvailable: manual !== null,
       days: Array.from({ length: 8 }, (_, i) => {
         const date = shift(today, i);
-        const { events, routine, gaps } = day(date);
+        const { events, routine, prayers, gaps } = day(date);
         const open = gaps.filter((g) => g.end - g.start >= 10);
         let last = 0,
           overlaps = 0;
@@ -81,6 +89,7 @@ export function capacity(docs: Document[], manual: Block[] | null, notes: MewMem
           ...(unscheduled > 0 ? { unscheduled } : {}),
           ...(overlaps > 0 ? { overlaps } : {}),
           ...(routine.length > 0 ? { routine: routine.map(range) } : {}),
+          ...(prayers.length > 0 ? { prayers: prayers.map((p) => `${p.name} ${range(p)}`) } : {}),
           gaps: open.slice(0, 6).map(range),
           ...(open.length > 6 ? { more: true } : {}),
         };
@@ -97,15 +106,18 @@ export function capacity(docs: Document[], manual: Block[] | null, notes: MewMem
       for (const key of times.end > 1440 ? [date, shift(date, 1)] : [date]) {
         const part = segments([block], key)[0];
         if (!part) continue;
-        const { events, routine } = day(key);
+        const { events, routine, prayers } = day(key);
         const hit = (b: Interval) => b.start < part.end && part.start < b.end;
+        const hitPrayer = prayers.find(hit);
         const reason = events.some(hit)
           ? "another block"
           : segments(added, key).some(hit)
             ? "another new task"
-            : routine.some(hit)
-              ? "your usual routine"
-              : null;
+            : hitPrayer
+              ? `${hitPrayer.name} prayer time`
+              : routine.some(hit)
+                ? "your usual routine"
+                : null;
         if (reason)
           return (
             "On " + key + " at " + clock(part.start) + ", this overlaps " + reason + ". Want help finding another time?"

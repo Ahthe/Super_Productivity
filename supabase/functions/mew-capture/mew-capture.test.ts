@@ -1364,3 +1364,60 @@ test("22. validates calendar block, ambience, focus control, and page actions an
     { type: "create_page", title: "AWS Study Notes" },
   ]);
 });
+
+test("23. validates reschedule, rollover, plan_day_blocks, and save_reflection actions and routes intents cleanly", () => {
+  assert.equal(inferEdgeIntent("Push my LeetCode block to 9 PM"), "capture");
+  assert.equal(inferEdgeIntent("Move my unfinished Career tasks to tomorrow"), "capture");
+  assert.equal(inferEdgeIntent("Plan my afternoon around my open tasks"), "coaching");
+  assert.equal(inferEdgeIntent("Let's do muhasabah"), "coaching");
+
+  const sanitized = validateModelOutput({
+    transcript: "Move LeetCode to 9pm, roll over Career to tomorrow, plan afternoon, and save muhasabah",
+    reply: "All set.",
+    tasks: [],
+    actions: [
+      { type: "reschedule_task", query: "LeetCode", start: "21:00" },
+      { type: "reschedule_task", query: "Missing time and date" },
+      { type: "rollover_tasks", category: "#Career", toDate: "2026-12-19" },
+      { type: "reschedule_calendar_block", query: "7pm focus block", start: "20:30", end: "21:30" },
+      {
+        type: "plan_day_blocks",
+        date: "2026-12-18",
+        blocks: [
+          { title: "Deep Work", start: "14:00", end: "15:00", taskQuery: "LeetCode" },
+          { title: "Bad Zero Block", start: "16:00", end: "16:00" },
+          { title: "Applications", start: "15:15", end: "16:15" },
+        ],
+      },
+      {
+        type: "save_reflection",
+        date: "2026-12-18",
+        wins: ["Fajr on time", "Applied to 8 roles"],
+        lesson: "Starting before noon keeps momentum steady.",
+        tomorrowIntention: "90m deep work right after Fajr",
+      },
+    ],
+    clarification: null,
+  });
+
+  assert.deepEqual(sanitized.actions, [
+    { type: "reschedule_task", query: "LeetCode", start: "21:00" },
+    { type: "rollover_tasks", category: "Career", toDate: "2026-12-19" },
+    { type: "reschedule_calendar_block", query: "7pm focus block", start: "20:30", end: "21:30" },
+    {
+      type: "plan_day_blocks",
+      date: "2026-12-18",
+      blocks: [
+        { title: "Deep Work", start: "14:00", end: "15:00", taskQuery: "LeetCode" },
+        { title: "Applications", start: "15:15", end: "16:15" },
+      ],
+    },
+    {
+      type: "save_reflection",
+      date: "2026-12-18",
+      wins: ["Fajr on time", "Applied to 8 roles"],
+      lesson: "Starting before noon keeps momentum steady.",
+      tomorrowIntention: "90m deep work right after Fajr",
+    },
+  ]);
+});

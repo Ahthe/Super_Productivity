@@ -2,18 +2,24 @@ import { getDefaultStore } from "jotai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { activeDocumentIndexAtom, type Document, documentsAtom } from "../../utils/atoms/multi-document";
 import { goalsAtom } from "../goals/model";
+import { reconcile } from "../goals/tasks";
 import { dateKey } from "../pages/navigation";
 import { formatMemoryNote, type MewMemoryItem } from "./memory-utils";
 import {
   addProposalsWithUndo,
+  buildMewContextSpark,
   classifyMewIntent,
   completeTaskInWorkspace,
   contextForMew,
   controlFocusFromMew,
   createPageFromMew,
   logGoalProgressFromMew,
+  rescheduleTaskFromMew,
+  rolloverTasksFromMew,
+  saveReflectionFromMew,
   startFocusFromMew,
 } from "./mew-context";
+import { DEFAULT_PRAYER_PREFS, prayerPrefsAtom } from "./prayer-times";
 import { getFocusController } from "../focus/timer-engine";
 
 describe("Mew intent-scoped progressive context slicing", () => {
@@ -412,5 +418,110 @@ describe("Mew intent-scoped progressive context slicing", () => {
     expect(store.get(documentsAtom).some((d) => d.title === "Interview Prep")).toBe(true);
     expect(pageRes.undo?.()).toBe(true);
     expect(store.get(documentsAtom).some((d) => d.title === "Interview Prep")).toBe(false);
+  });
+
+  it("reschedules tasks in-place and cross-date, rolls over by category, saves Muhasabah reflection with surgical undo, and builds quiet context sparks", () => {
+    const store = getDefaultStore();
+    const today = dateKey(new Date());
+    const tomorrowDate = new Date();
+    tomorrowDate.setDate(tomorrowDate.getDate() + 1);
+    const tomorrow = dateKey(tomorrowDate);
+
+    store.set(goalsAtom, {
+      categories: [
+        { id: "c-career", name: "Career", alias: "career" },
+        { id: "c-deen", name: "Deen", alias: "deen" },
+      ],
+      goals: [],
+      entries: [],
+    });
+    const rawContent = [
+      "#career",
+      "  - [ ] Practice LeetCode @7pm - @8pm",
+      "  - [ ] Apply to 10 roles",
+      "",
+      "#deen",
+      "  - [ ] Reading Quran",
+    ].join("\n");
+    const todayDoc: Document = {
+      id: "doc-today-suite",
+      dateKey: today,
+      content: rawContent,
+      lastModified: Date.now(),
+    };
+    const seededToday: Document = { ...todayDoc, tasks: reconcile(todayDoc, rawContent) };
+    store.set(documentsAtom, [seededToday]);
+    store.set(activeDocumentIndexAtom, 0);
+
+    // 1. In-place time reschedule preserving permanent task ID + 1-tap Undo
+    const origTaskId = seededToday.tasks?.[0]?.id;
+    const movedTime = rescheduleTaskFromMew(
+      { query: "LeetCode", start: "21:00" },
+      seededToday.id,
+    );
+    expect(movedTime.ok).toBe(true);
+    const afterTimeMove = store.get(documentsAtom).find((d) => d.id === seededToday.id);
+    expect(afterTimeMove?.content).toContain("Practice LeetCode @9pm - @10pm");
+    expect(afterTimeMove?.tasks?.[0]?.id).toBe(origTaskId);
+    expect(movedTime.undo()).toBe(true);
+    expect(store.get(documentsAtom).find((d) => d.id === seededToday.id)?.content).toContain(
+      "Practice LeetCode @7pm - @8pm",
+    );
+
+    // 2. Category-filtered evening rollover (Career -> tomorrow; Deen stays on today) + 1-tap Undo
+    const rolled = rolloverTasksFromMew({ category: "Career", fromDate: today, toDate: tomorrow }, seededToday.id);
+    expect(rolled.ok).toBe(true);
+    expect(rolled.count).toBe(2);
+    const todayAfterRoll = store.get(documentsAtom).find((d) => d.dateKey === today);
+    const tomorrowAfterRoll = store.get(documentsAtom).find((d) => d.dateKey === tomorrow);
+    expect(todayAfterRoll?.content).not.toContain("Practice LeetCode");
+    expect(todayAfterRoll?.content).toContain("Reading Quran");
+    expect(tomorrowAfterRoll?.content).toContain("#career");
+    expect(tomorrowAfterRoll?.content).toContain("Practice LeetCode @7pm - @8pm");
+    expect(tomorrowAfterRoll?.content).toContain("Apply to 10 roles");
+
+    expect(rolled.undo()).toBe(true);
+    expect(store.get(documentsAtom).find((d) => d.dateKey === tomorrow)).toBeUndefined();
+    expect(store.get(documentsAtom).find((d) => d.dateKey === today)?.content).toContain("Apply to 10 roles");
+
+    // 3. Evening Muhasabah reflection + surgical Undo that preserves subsequent user edits
+    const refl = saveReflectionFromMew(
+      {
+        date: today,
+        wins: ["Completed Fajr", "Applied to 5 roles"],
+        lesson: "Starting early beat afternoon friction.",
+        tomorrowIntention: "Deep work right after Fajr",
+      },
+      seededToday.id,
+    );
+    expect(refl.ok).toBe(true);
+    expect(store.get(documentsAtom).find((d) => d.id === seededToday.id)?.content).toContain("### Muhasabah");
+
+    // User adds another note AFTER the reflection — Undo must preserve the user's new line!
+    store.set(documentsAtom, (latest) =>
+      latest.map((d) =>
+        d.id === seededToday.id ? { ...d, content: `${d.content}\n\n- [ ] Pack gym bag` } : d,
+      ),
+    );
+    expect(refl.undo()).toBe(true);
+    const afterReflUndo = store.get(documentsAtom).find((d) => d.id === seededToday.id)?.content ?? "";
+    expect(afterReflUndo).not.toContain("### Muhasabah");
+    expect(afterReflUndo).toContain("- [ ] Pack gym bag");
+
+    // 4. Opt-in prayerTimes privacy in contextForMew
+    store.set(prayerPrefsAtom, { ...DEFAULT_PRAYER_PREFS, enabled: false });
+    expect(contextForMew(true, { intent: "coaching" })).not.toHaveProperty("prayerTimes");
+    store.set(prayerPrefsAtom, { ...DEFAULT_PRAYER_PREFS, enabled: true });
+    const ctxWithPrayer = contextForMew(true, { intent: "coaching" }) as { prayerTimes?: { fajr: string } };
+    expect(ctxWithPrayer.prayerTimes?.fajr).toMatch(/^\d{2}:\d{2}$/);
+    store.set(prayerPrefsAtom, { ...DEFAULT_PRAYER_PREFS, enabled: false });
+
+    // 5. Quiet context spark adapts to time of day
+    const eveningSpark = buildMewContextSpark(new Date(`${today}T20:30:00`));
+    expect(eveningSpark?.accent).toBe("evening");
+    expect(eveningSpark?.prompt).toContain("muhasabah");
+
+    const morningSpark = buildMewContextSpark(new Date(`${today}T09:00:00`));
+    expect(morningSpark?.text).toContain("open");
   });
 });

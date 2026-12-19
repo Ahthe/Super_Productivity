@@ -30,6 +30,12 @@ import {
   normalizeFitnessData,
 } from "../fitness/model";
 import { DEFAULT_FITNESS_DATA, type FitnessData } from "../fitness/types";
+import {
+  DEFAULT_PRAYER_PREFS,
+  normalizePrayerPrefs,
+  prayerPrefsAtom,
+  type PrayerPrefs,
+} from "../companion/prayer-times";
 import { reconcile } from "../goals/tasks";
 import type { Snapshot } from "../snapshots/snapshot-storage";
 import { toast } from "sonner";
@@ -317,10 +323,12 @@ export class SyncEngine {
   private unsubscribeLocalEvents: (() => void) | null = null;
   private unsubscribeGoals: (() => void) | null = null;
   private unsubscribeFitness: (() => void) | null = null;
+  private unsubscribePrayerPrefs: (() => void) | null = null;
   private unsubscribeSingleEditor: (() => void) | null = null;
   private unsubscribeBrowser: (() => void) | null = null;
   private previousGoals: Goals;
   private previousFitness: FitnessData;
+  private previousPrayerPrefs: PrayerPrefs;
   private previousSingleContent: string;
   private knownProfilePreferences: Record<string, unknown> = {};
 
@@ -332,6 +340,7 @@ export class SyncEngine {
     const store = getDefaultStore();
     this.previousGoals = store.get(goalsAtom);
     this.previousFitness = store.get(fitnessAtom);
+    this.previousPrayerPrefs = store.get(prayerPrefsAtom);
     this.previousSingleContent = store.get(editorContentAtom);
   }
 
@@ -434,6 +443,26 @@ export class SyncEngine {
       });
     }
 
+    if (!this.unsubscribePrayerPrefs) {
+      this.previousPrayerPrefs = store.get(prayerPrefsAtom);
+      this.unsubscribePrayerPrefs = store.sub(prayerPrefsAtom, () => {
+        const next = store.get(prayerPrefsAtom);
+        if (isApplyingRemoteSync()) {
+          this.previousPrayerPrefs = next;
+          return;
+        }
+        if (JSON.stringify(next) === JSON.stringify(this.previousPrayerPrefs)) return;
+        this.previousPrayerPrefs = next;
+        void this.handleLocalChange({
+          entityType: "profile",
+          entityId: ownerId,
+          action: "upsert",
+          payload: this.buildProfilePayload(),
+          debounced: false,
+        });
+      });
+    }
+
     if (!this.unsubscribeSingleEditor) {
       this.previousSingleContent = store.get(editorContentAtom);
       this.unsubscribeSingleEditor = store.sub(editorContentAtom, () => {
@@ -461,6 +490,7 @@ export class SyncEngine {
     const startedDate =
       typeof localStorage !== "undefined" ? localStorage.getItem(scoped("sp:guest:started")) : null;
     const fitness = store.get(fitnessAtom);
+    const prayerPrefs = store.get(prayerPrefsAtom);
     return {
       email: auth.user?.email ?? undefined,
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
@@ -469,6 +499,7 @@ export class SyncEngine {
       preferences: {
         ...this.knownProfilePreferences,
         fitness,
+        prayerPrefs,
       },
     };
   }
@@ -1024,6 +1055,8 @@ export class SyncEngine {
     this.unsubscribeGoals = null;
     this.unsubscribeFitness?.();
     this.unsubscribeFitness = null;
+    this.unsubscribePrayerPrefs?.();
+    this.unsubscribePrayerPrefs = null;
     this.unsubscribeSingleEditor?.();
     this.unsubscribeSingleEditor = null;
     if (this.activeCycle) {
@@ -1347,6 +1380,9 @@ export class SyncEngine {
       const emptyFitness: FitnessData = { ...DEFAULT_FITNESS_DATA };
       this.previousFitness = emptyFitness;
       store.set(fitnessAtom, emptyFitness);
+      const emptyPrayerPrefs: PrayerPrefs = { ...DEFAULT_PRAYER_PREFS };
+      this.previousPrayerPrefs = emptyPrayerPrefs;
+      store.set(prayerPrefsAtom, emptyPrayerPrefs);
       this.knownProfilePreferences = {};
       this.previousSingleContent = "";
       store.set(editorContentAtom, "");
@@ -1915,6 +1951,15 @@ export class SyncEngine {
         } else if (hasFitnessRecords(localFitness) && !hasPendingProfile) {
           shouldPushMergedFitness = true;
         }
+        const rawRemotePrayer =
+          data.profile.preferences && typeof data.profile.preferences === "object"
+            ? (data.profile.preferences as Record<string, unknown>).prayerPrefs
+            : undefined;
+        if (rawRemotePrayer && typeof rawRemotePrayer === "object" && !hasPendingProfile) {
+          const remotePrayer = normalizePrayerPrefs(rawRemotePrayer);
+          this.previousPrayerPrefs = remotePrayer;
+          store.set(prayerPrefsAtom, remotePrayer);
+        }
       } else if (hasFitnessRecords(store.get(fitnessAtom)) && !hasPendingProfile) {
         shouldPushMergedFitness = true;
       }
@@ -2310,6 +2355,11 @@ export class SyncEngine {
             if (payload.preferences && typeof payload.preferences === "object") {
               const prefs = payload.preferences as Record<string, unknown>;
               this.knownProfilePreferences = { ...this.knownProfilePreferences, ...prefs };
+              if (prefs.prayerPrefs && typeof prefs.prayerPrefs === "object") {
+                const remotePrayer = normalizePrayerPrefs(prefs.prayerPrefs);
+                this.previousPrayerPrefs = remotePrayer;
+                store.set(prayerPrefsAtom, remotePrayer);
+              }
               if (prefs.fitness && typeof prefs.fitness === "object") {
                 const remoteFitness = normalizeFitnessData(prefs.fitness);
                 const mergedFitness = mergeFitnessData(store.get(fitnessAtom), remoteFitness);

@@ -47,9 +47,9 @@ export function inferEdgeIntent(text?: string | null, hasSources = false): MewIn
     return "navigation";
   }
 
-  // Coaching, daily review, gym/calorie logging & progress, accountability, or memory recall queries
+  // Coaching, daily review, gym/calorie logging & progress, accountability, muhasabah, or day planning
   if (
-    /\b(lazy|procrastinat\w*|slack\w*|unmotivated|don'?t feel like|skip(?:ping)?\s+(?:today|tomorrow|days?)|review my day|how did i do|what did i (?:do|finish|complete)|hold me accountable|scold me|pattern|missed|what do you remember|do you remember|plan my day|what should i|how am i doing|briefing|overwhelmed|stressed|tired|anxious|calories?|kcal|ate|eaten|protein|workout|lifted|bench|squat|deadlift|pounds|lbs|body\s*weight|weighed|gym progress|weight progression)\b/.test(
+    /\b(lazy|procrastinat\w*|slack\w*|unmotivated|don'?t feel like|skip(?:ping)?\s+(?:today|tomorrow|days?)|review my day|how did i do|what did i (?:do|finish|complete)|hold me accountable|scold me|pattern|missed|what do you remember|do you remember|plan my (?:day|afternoon|morning|evening)|time[- ]?block my (?:day|afternoon|morning|evening)|muhasabah|evening (?:review|closeout|reflection)|wrap up my day|close out my day|what should i|how am i doing|briefing|overwhelmed|stressed|tired|anxious|calories?|kcal|ate|eaten|protein|workout|lifted|bench|squat|deadlift|pounds|lbs|body\s*weight|weighed|gym progress|weight progression)\b/.test(
       cleaned,
     )
   ) {
@@ -59,14 +59,14 @@ export function inferEdgeIntent(text?: string | null, hasSources = false): MewIn
   // Task completion
   if (
     /\b(mark|check\s*off|tick\s*off|complete|completed|finished|done with|cross\s*off)\b/.test(cleaned) &&
-    !/\b(add|schedule|create|remind me to|put)\b/.test(cleaned)
+    !/\b(add|schedule|create|remind me to|put|move|reschedule|push|roll\s*over)\b/.test(cleaned)
   ) {
     return "complete";
   }
 
-  // Task / time-block creation, calendar blocks, focus/ambience/page controls, or direct memory save/forget
+  // Task / time-block creation, rescheduling, rollover, calendar blocks, focus/ambience/page controls, or direct memory save/forget
   if (
-    /\b(add|schedule|create|put|book|block|remind me|focus block|calendar block|play\s+(?:rain|fire|forest|brown|ambience)|stop\s+(?:rain|fire|ambience|sound)|pause\s+(?:focus|timer)|resume\s+(?:focus|timer)|stop\s+(?:focus|timer)|new page|remember\s+(?:that|i|my|to|this)|keep in mind|don'?t forget|save.*memory|forget\s+(?:that|my|about))\b/.test(
+    /\b(add|schedule|reschedule|move|push|shift|roll\s*over|rollover|carry\s+(?:over|forward)|change\s+(?:my\s+)?.{0,30}\bblock|create|put|book|block|remind me|focus block|calendar block|play\s+(?:rain|fire|forest|brown|ambience)|stop\s+(?:rain|fire|ambience|sound)|pause\s+(?:focus|timer)|resume\s+(?:focus|timer)|stop\s+(?:focus|timer)|new page|remember\s+(?:that|i|my|to|this)|keep in mind|don'?t forget|save.*memory|forget\s+(?:that|my|about))\b/.test(
       cleaned,
     )
   ) {

@@ -1,6 +1,7 @@
 import { it, expect } from "vitest";
 import { capacity, routineWindows } from "./capacity";
 import { contextForMew } from "../mew-context";
+import { computeDailyPrayerTimes, DEFAULT_PRAYER_PREFS } from "../prayer-times";
 const notes = [
   {
     slot: 4,
@@ -35,4 +36,22 @@ it("merges overlaps, carries overnight blocks, and checks proposals against each
   expect(plan.conflict([{ line: "B @12pm - @1pm", date }])).toContain("another block");
   expect(contextForMew(false, { availability: snap })).not.toHaveProperty("availability");
   expect(contextForMew(true, { intent: "capture", availability: snap })).toHaveProperty("availability");
+});
+
+it("protects opt-in prayer windows in availability gaps and conflict checks", () => {
+  const date = "2026-12-18";
+  const optedIn = { ...DEFAULT_PRAYER_PREFS, enabled: true, protectWindows: true };
+  const times = computeDailyPrayerTimes(optedIn, date);
+  const plan = capacity([], [], [], new Date(date + "T08:00:00"), optedIn);
+  const snap = plan.snapshot();
+  expect(snap.days[0].prayers?.length).toBe(5);
+  // Proposing a block overlapping Maghrib warns specifically about Maghrib prayer time
+  const maghribH = Math.floor(times.minutes.maghrib / 60);
+  const maghribM = times.minutes.maghrib % 60;
+  const h12 = maghribH % 12 || 12;
+  const startClock = `@${h12}:${String(maghribM).padStart(2, "0")}${maghribH < 12 ? "am" : "pm"}`;
+  const endH = Math.floor((times.minutes.maghrib + 45) / 60);
+  const endM = (times.minutes.maghrib + 45) % 60;
+  const endClock = `@${endH % 12 || 12}:${String(endM).padStart(2, "0")}${endH < 12 ? "am" : "pm"}`;
+  expect(plan.conflict([{ line: `Study ${startClock} - ${endClock}`, date }])).toContain("Maghrib prayer time");
 });

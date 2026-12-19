@@ -23,6 +23,13 @@ import { registry } from "../modules/registry";
 import { dateKey, pageCommands, pageTitle } from "../pages/navigation";
 import { notifyLocalSyncChange } from "../sync/events";
 import { groupMemoriesByBucket, type MemoryBucket, type MewMemoryItem } from "./memory-utils";
+import { choices } from "./coach/resolve";
+import {
+  computeDailyPrayerTimes,
+  formatPrayerClock12h,
+  nextUpcomingPrayer,
+  prayerPrefsAtom,
+} from "./prayer-times";
 import type { retrieve } from "./retrieve";
 import { insertStructuredTasks, pruneEmptyCreatedHeaders, splitTaskLineAlias } from "./task-format";
 
@@ -49,10 +56,29 @@ export type MewViewTarget =
 export type MewAmbienceSound = AmbienceSoundId | "off";
 export type MewFocusCommand = "pause" | "resume" | "finish" | "cancel";
 
+export type MewPlannedBlock = {
+  title: string;
+  start: string;
+  end: string;
+  taskQuery?: string | null;
+};
+
 export type MewAgentAction =
   | { type: "complete_task"; query: string }
   | { type: "open_view"; target: MewViewTarget }
   | { type: "create_calendar_block"; title: string; date?: string | null; start: string; end: string }
+  | { type: "reschedule_task"; query: string; date?: string | null; start?: string | null; end?: string | null }
+  | { type: "rollover_tasks"; category?: string | null; fromDate?: string | null; toDate: string }
+  | { type: "reschedule_calendar_block"; query: string; date?: string | null; start: string; end?: string | null }
+  | { type: "plan_day_blocks"; date?: string | null; blocks: MewPlannedBlock[] }
+  | {
+      type: "save_reflection";
+      date?: string | null;
+      wins?: string[];
+      lesson?: string | null;
+      tomorrowIntention?: string | null;
+      text?: string | null;
+    }
   | { type: "log_calories"; calories: number; label?: string; proteinG?: number; date?: string | null }
   | {
       type: "log_workout";
@@ -122,7 +148,7 @@ export function classifyMewIntent(queryText?: string | null, hasSources = false)
   }
 
   if (
-    /\b(lazy|procrastinat\w*|slack\w*|unmotivated|don'?t feel like|skip(?:ping)?\s+(?:today|tomorrow|days?)|review my day|how did i do|what did i (?:do|finish|complete)|hold me accountable|scold me|pattern|missed|what do you remember|do you remember|plan my day|what should i|how am i doing|briefing|overwhelmed|stressed|tired|anxious|calories?|kcal|ate|eaten|protein|workout|lifted|bench|squat|deadlift|pounds|lbs|body\s*weight|weighed|gym progress|weight progression)\b/.test(
+    /\b(lazy|procrastinat\w*|slack\w*|unmotivated|don'?t feel like|skip(?:ping)?\s+(?:today|tomorrow|days?)|review my day|how did i do|what did i (?:do|finish|complete)|hold me accountable|scold me|pattern|missed|what do you remember|do you remember|plan my (?:day|afternoon|morning|evening)|time[- ]?block my (?:day|afternoon|morning|evening)|muhasabah|evening (?:review|closeout|reflection)|wrap up my day|close out my day|what should i|how am i doing|briefing|overwhelmed|stressed|tired|anxious|calories?|kcal|ate|eaten|protein|workout|lifted|bench|squat|deadlift|pounds|lbs|body\s*weight|weighed|gym progress|weight progression)\b/.test(
       cleaned,
     )
   ) {
@@ -131,13 +157,13 @@ export function classifyMewIntent(queryText?: string | null, hasSources = false)
 
   if (
     /\b(mark|check\s*off|tick\s*off|complete|completed|finished|done with|cross\s*off)\b/.test(cleaned) &&
-    !/\b(add|schedule|create|remind me to|put)\b/.test(cleaned)
+    !/\b(add|schedule|create|remind me to|put|move|reschedule|push|roll\s*over)\b/.test(cleaned)
   ) {
     return "complete";
   }
 
   if (
-    /\b(add|schedule|create|put|book|block|remind me|focus block|calendar block|play\s+(?:rain|fire|forest|brown|ambience)|stop\s+(?:rain|fire|ambience|sound)|pause\s+(?:focus|timer)|resume\s+(?:focus|timer)|stop\s+(?:focus|timer)|new page|remember\s+(?:that|i|my|to|this)|keep in mind|don'?t forget|save.*memory|forget\s+(?:that|my|about))\b/.test(
+    /\b(add|schedule|reschedule|move|push|shift|roll\s*over|rollover|carry\s+(?:over|forward)|change\s+(?:my\s+)?.{0,30}\bblock|create|put|book|block|remind me|focus block|calendar block|play\s+(?:rain|fire|forest|brown|ambience)|stop\s+(?:rain|fire|ambience|sound)|pause\s+(?:focus|timer)|resume\s+(?:focus|timer)|stop\s+(?:focus|timer)|new page|remember\s+(?:that|i|my|to|this)|keep in mind|don'?t forget|save.*memory|forget\s+(?:that|my|about))\b/.test(
       cleaned,
     )
   ) {
@@ -230,6 +256,24 @@ export function contextForMew(share: boolean, opts: MewContextOptions = {}) {
   }
 
   const data = store.get(goalsAtom);
+  const prayerPrefs = store.get(prayerPrefsAtom);
+  const prayerTimes = prayerPrefs.enabled
+    ? (() => {
+        const t = computeDailyPrayerTimes(prayerPrefs, today);
+        return {
+          date: today,
+          city: prayerPrefs.cityLabel,
+          method: prayerPrefs.method,
+          protectWindows: prayerPrefs.protectWindows,
+          fajr: t.fajr,
+          sunrise: t.sunrise,
+          dhuhr: t.dhuhr,
+          asr: t.asr,
+          maghrib: t.maghrib,
+          isha: t.isha,
+        };
+      })()
+    : undefined;
 
   // Slice 3: Task Capture — active date, category/goal aliases, and all saved memories
   if (intent === "capture") {
@@ -244,6 +288,7 @@ export function contextForMew(share: boolean, opts: MewContextOptions = {}) {
     return {
       ...base,
       ...(opts.availability ? { availability: opts.availability } : {}),
+      ...(prayerTimes ? { prayerTimes } : {}),
       activeDate: activeDoc?.dateKey,
       categories,
       goalAliases,
@@ -462,6 +507,7 @@ export function contextForMew(share: boolean, opts: MewContextOptions = {}) {
       : {}),
     ...(fitness ? { fitness } : {}),
     ...(focusSummary ? { focus: focusSummary } : {}),
+    ...(prayerTimes ? { prayerTimes } : {}),
     ...(sources.length ? { sources } : {}),
     ...(Object.keys(memory).length ? { memory } : {}),
   };
@@ -1249,4 +1295,1019 @@ export function createPageFromMew(rawTitle: string): CreatePageResult {
       return true;
     },
   };
+}
+
+function validIsoDate(raw?: string | null): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : null;
+}
+
+function formatMinutesToAtClock(totalMinutes: number): string {
+  const clamped = ((Math.round(totalMinutes) % 1440) + 1440) % 1440;
+  const h = Math.floor(clamped / 60);
+  const m = clamped % 60;
+  return `@${h % 12 || 12}${m ? `:${String(m).padStart(2, "0")}` : ""}${h < 12 ? "am" : "pm"}`;
+}
+
+function formatMinutesRange12h(start: number, end: number): string {
+  const fmt = (min: number) => {
+    const c = ((Math.round(min) % 1440) + 1440) % 1440;
+    const h = Math.floor(c / 60);
+    const m = c % 60;
+    return `${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
+  };
+  return `${fmt(start)}–${fmt(end)}`;
+}
+
+function resolveAliasForTask(
+  task: { goalId?: string; categoryId?: string; title: string },
+  goalData: ReturnType<typeof goalsAtom.read> extends infer _ ? import("../goals/model").Goals : never,
+): string | null {
+  if (task.goalId) {
+    const g = goalData.goals.find((item) => item.id === task.goalId);
+    if (g?.alias) return g.alias;
+  }
+  if (task.categoryId) {
+    const c = goalData.categories.find((item) => item.id === task.categoryId);
+    if (c?.alias) return c.alias;
+  }
+  const trailing = task.title.match(/\s+#([^\s#]+)$/);
+  return trailing ? trailing[1] : null;
+}
+
+function findOpenTaskCandidates(docs: Document[], activeDocId: string, today: string, query: string): Candidate[] {
+  const primary = choices(docs, activeDocId, today, query);
+  if (primary.length > 0) return primary;
+  // Also search upcoming dated pages (e.g. "Push tomorrow's LeetCode block to 9 PM")
+  const futureDocs = docs
+    .filter((d) => !d.trashedAt && d.id !== activeDocId && Boolean(d.dateKey) && (d.dateKey as string) > today)
+    .sort((a, b) => (a.dateKey ?? "").localeCompare(b.dateKey ?? ""));
+  const cleaned = query.trim().toLowerCase();
+  const terms = cleaned
+    .normalize("NFKC")
+    .match(/[\p{L}\p{N}]+/gu)
+    ?.filter((w) => !["my", "the", "a", "as", "task", "block", "please", "tomorrow", "tomorrows"].includes(w));
+  if (!terms?.length) return [];
+  return futureDocs.flatMap((p) =>
+    (p.tasks ?? [])
+      .filter((t) => {
+        if (t.checked) return false;
+        const lower = t.title.toLowerCase();
+        return terms.every((w) => lower.includes(w));
+      })
+      .map((t) => ({
+        id: t.id,
+        page: p.id,
+        title: t.title,
+        from: t.from,
+        label: `${t.title} (${p.dateKey ?? "upcoming"}, line ${p.content.slice(0, t.from).split("\n").length})`,
+      })),
+  );
+}
+
+export type RescheduleTaskResult = {
+  ok: boolean;
+  ambiguous?: boolean;
+  candidates?: Candidate[];
+  matchedTitle?: string;
+  targetDate?: string | null;
+  timeLabel?: string;
+  undo: () => boolean;
+};
+
+/**
+ * Surgically reschedules an existing open task (time-only in-place, or cross-date into its
+ * `#category` / `#goal` section on the destination page) by permanent task ID with 1-tap Undo.
+ */
+export function rescheduleTaskFromMew(
+  input: { query: string; date?: string | null; start?: string | null; end?: string | null },
+  activeDocId: string,
+  applyLocalContent?: (nextContent: string, userEvent?: string) => boolean,
+): RescheduleTaskResult {
+  const noop = () => false;
+  const query = input.query.trim();
+  if (!query) return { ok: false, undo: noop };
+
+  const store = getDefaultStore();
+  const docs = store.get(documentsAtom);
+  const today = dateKey(new Date());
+  const candidates = findOpenTaskCandidates(docs, activeDocId, today, query);
+  if (candidates.length === 0) return { ok: false, undo: noop };
+  if (candidates.length > 1) return { ok: false, ambiguous: true, candidates, undo: noop };
+
+  const target = candidates[0];
+  const sourceDoc = docs.find((d) => d.id === target.page);
+  if (!sourceDoc) return { ok: false, undo: noop };
+  const task = sourceDoc.tasks?.find((t) => t.id === target.id);
+  if (!task) return { ok: false, undo: noop };
+
+  const lines = sourceDoc.content.split("\n");
+  const idx = lineIndexForOffset(lines, task.from);
+  if (idx === -1) return { ok: false, undo: noop };
+  const origLine = lines[idx];
+  const prefixMatch = /^(\s*[-*]\s\[ \]\s+)(.+)$/.exec(origLine);
+  if (!prefixMatch) return { ok: false, undo: noop };
+
+  const goalData = store.get(goalsAtom);
+  const oldRange = timeRange(task.title);
+  const inlineTagMatch = prefixMatch[2].match(/\s+#([^\s#]+)$/);
+  const rawBodyWithoutTag = inlineTagMatch ? prefixMatch[2].slice(0, inlineTagMatch.index).trim() : prefixMatch[2].trim();
+  const cleanTitle = (timeRange(rawBodyWithoutTag)?.title ?? rawBodyWithoutTag).trim();
+  if (!cleanTitle) return { ok: false, undo: noop };
+
+  let nextStartMin: number | null = null;
+  let nextEndMin: number | null = null;
+  if (input.start) {
+    const parsedStart = parseHHMMToMinutes(input.start);
+    if (!Number.isFinite(parsedStart)) return { ok: false, undo: noop };
+    nextStartMin = parsedStart;
+    if (input.end) {
+      const parsedEnd = parseHHMMToMinutes(input.end);
+      if (!Number.isFinite(parsedEnd) || parsedEnd === parsedStart) return { ok: false, undo: noop };
+      nextEndMin = parsedEnd < parsedStart && parsedEnd < 720 && parsedStart >= 720 ? parsedEnd + 1440 : parsedEnd;
+      if (nextEndMin <= parsedStart || nextEndMin - parsedStart > 1440) return { ok: false, undo: noop };
+    } else {
+      const duration = oldRange ? Math.max(15, Math.min(480, oldRange.end - oldRange.start)) : 60;
+      nextEndMin = Math.min(1439, parsedStart + duration);
+      if (nextEndMin <= parsedStart) nextEndMin = parsedStart + 30;
+    }
+  } else if (oldRange) {
+    nextStartMin = oldRange.start;
+    nextEndMin = oldRange.end;
+  }
+
+  const targetDate = validIsoDate(input.date) ?? sourceDoc.dateKey ?? null;
+  const timeSuffix =
+    nextStartMin !== null && nextEndMin !== null
+      ? ` ${formatMinutesToAtClock(nextStartMin)} - ${formatMinutesToAtClock(nextEndMin)}`
+      : "";
+  const timeLabel =
+    nextStartMin !== null && nextEndMin !== null ? formatMinutesRange12h(nextStartMin, nextEndMin) : undefined;
+  const newBody = `${cleanTitle}${timeSuffix}`;
+
+  // Case A: Same page update (in-place time change preserving permanent task ID)
+  if (!targetDate || targetDate === sourceDoc.dateKey) {
+    if (!input.start) return { ok: false, undo: noop };
+    const updatedLine = `${prefixMatch[1]}${newBody}${inlineTagMatch ? inlineTagMatch[0] : ""}`;
+    if (updatedLine === origLine) return { ok: false, undo: noop };
+    const nextLines = [...lines];
+    nextLines[idx] = updatedLine;
+    const nextContent = nextLines.join("\n");
+    const nextTasks = reconcile(sourceDoc, nextContent).map((t) =>
+      t.from === task.from ? { ...t, id: task.id } : t,
+    );
+
+    if (sourceDoc.id === activeDocId && applyLocalContent) {
+      if (!applyLocalContent(nextContent, "input.mewReschedule")) return { ok: false, undo: noop };
+    } else {
+      store.set(documentsAtom, (latest) =>
+        latest.map((d) =>
+          d.id === sourceDoc.id
+            ? { ...d, content: nextContent, tasks: nextTasks, lastModified: Date.now(), version: crypto.randomUUID() }
+            : d,
+        ),
+      );
+    }
+
+    let undone = false;
+    return {
+      ok: true,
+      matchedTitle: cleanTitle,
+      targetDate: sourceDoc.dateKey ?? null,
+      timeLabel,
+      undo: () => {
+        if (undone) return false;
+        let reverted = false;
+        const latestDocs = store.get(documentsAtom);
+        const activeNow = latestDocs[store.get(activeDocumentIndexAtom)];
+        const liveDoc = latestDocs.find((d) => d.id === sourceDoc.id);
+        if (!liveDoc) return false;
+        const liveLines = liveDoc.content.split("\n");
+        let lineIdx = -1;
+        const liveTask = liveDoc.tasks?.find((t) => t.id === task.id);
+        if (liveTask) lineIdx = lineIndexForOffset(liveLines, liveTask.from);
+        if (lineIdx === -1) lineIdx = liveLines.indexOf(updatedLine);
+        if (lineIdx === -1 || liveLines[lineIdx] !== updatedLine) return false;
+        const restoredLines = [...liveLines];
+        restoredLines[lineIdx] = origLine;
+        const restoredContent = restoredLines.join("\n");
+        if (activeNow?.id === sourceDoc.id && applyLocalContent) {
+          reverted = applyLocalContent(restoredContent, "delete.mewUndo");
+        } else {
+          const restoredTasks = reconcile(liveDoc, restoredContent).map((t) =>
+            liveTask && t.from === liveTask.from ? { ...t, id: task.id } : t,
+          );
+          store.set(documentsAtom, (curr) =>
+            curr.map((d) =>
+              d.id === sourceDoc.id
+                ? {
+                    ...d,
+                    content: restoredContent,
+                    tasks: restoredTasks,
+                    lastModified: Date.now(),
+                    version: crypto.randomUUID(),
+                  }
+                : d,
+            ),
+          );
+          reverted = true;
+        }
+        if (reverted) undone = true;
+        return reverted;
+      },
+    };
+  }
+
+  // Case B: Cross-date move (remove from source page, insert cleanly under #category/#goal on destination page)
+  if (
+    store.get(trashedDocumentsAtom).some((p) => p.dateKey === targetDate) &&
+    !docs.some((p) => p.dateKey === targetDate)
+  ) {
+    return { ok: false, undo: noop };
+  }
+  if (docs.filter((p) => p.dateKey === targetDate).length > 1) return { ok: false, undo: noop };
+
+  const alias = resolveAliasForTask(task, goalData);
+  const structuredMoved = splitTaskLineAlias(`${newBody}${alias ? ` #${alias}` : ""}`, goalData);
+  const structuredOriginal = splitTaskLineAlias(
+    `${rawBodyWithoutTag}${alias ? ` #${alias}` : ""}`,
+    goalData,
+  );
+
+  const existingDest = docs.find((d) => d.dateKey === targetDate);
+  const destSource: Document = existingDest ?? {
+    id: crypto.randomUUID(),
+    dateKey: targetDate,
+    content: "",
+    lastModified: Date.now(),
+  };
+  const existingDestIds = new Set((destSource.tasks ?? []).map((t) => t.id));
+  const insertedDest = insertStructuredTasks(destSource.content, [structuredMoved], goalData);
+  const destBaselineCount = destSource.tasks
+    ? destSource.tasks.length
+    : parseTasks(destSource.content, tags(goalData)).length;
+  const destTasks = reconcile(destSource, insertedDest.content);
+  if (destTasks.length !== destBaselineCount + 1) return { ok: false, undo: noop };
+  const destAddedIds = destTasks.filter((t) => !existingDestIds.has(t.id)).map((t) => t.id);
+
+  const removedSrc = removeTasksFromDocumentById(sourceDoc, [task.id], [origLine]);
+  if (!removedSrc.changed) return { ok: false, undo: noop };
+
+  // Apply source removal
+  if (sourceDoc.id === activeDocId && applyLocalContent) {
+    if (!applyLocalContent(removedSrc.nextDoc.content, "input.mewReschedule")) return { ok: false, undo: noop };
+  } else {
+    store.set(documentsAtom, (latest) =>
+      latest.map((d) => (d.id === sourceDoc.id ? removedSrc.nextDoc : d)),
+    );
+  }
+
+  // Apply destination insertion
+  const destUpdated: Document = {
+    ...destSource,
+    content: insertedDest.content,
+    tasks: destTasks,
+    lastModified: Date.now(),
+    version: crypto.randomUUID(),
+  };
+  if (destSource.id === activeDocId && applyLocalContent) {
+    applyLocalContent(destUpdated.content, "input.mewReschedule");
+  } else {
+    store.set(documentsAtom, (latest) =>
+      existingDest
+        ? latest.map((d) => (d.id === destUpdated.id ? destUpdated : d))
+        : [...latest, destUpdated],
+    );
+  }
+
+  const destWasCreated = !existingDest;
+  let undone = false;
+  return {
+    ok: true,
+    matchedTitle: cleanTitle,
+    targetDate,
+    timeLabel,
+    undo: () => {
+      if (undone) return false;
+      let reverted = false;
+      const latestDocs = store.get(documentsAtom);
+      const activeNow = latestDocs[store.get(activeDocumentIndexAtom)];
+
+      // 1. Remove moved task from destination page
+      const liveDest = latestDocs.find((d) => d.id === destSource.id);
+      if (liveDest) {
+        const res = removeTasksFromDocumentById(
+          liveDest,
+          destAddedIds,
+          insertedDest.insertedTaskLines,
+          insertedDest.createdHeaders,
+        );
+        if (res.changed) {
+          reverted = true;
+          if (activeNow?.id === liveDest.id && applyLocalContent) {
+            applyLocalContent(res.nextDoc.content, "delete.mewUndo");
+          } else {
+            store.set(documentsAtom, (curr) =>
+              curr.flatMap((d) => {
+                if (d.id !== liveDest.id) return [d];
+                if (destWasCreated && isPageEmptyAfterUndo(res.nextDoc)) return [];
+                return [res.nextDoc];
+              }),
+            );
+          }
+        }
+      }
+
+      // 2. Restore original task onto source page
+      const refreshedDocs = store.get(documentsAtom);
+      const liveSrc = refreshedDocs.find((d) => d.id === sourceDoc.id);
+      if (liveSrc) {
+        const restored = insertStructuredTasks(liveSrc.content, [structuredOriginal], goalData);
+        const restoredTasks = reconcile(liveSrc, restored.content);
+        if (activeNow?.id === liveSrc.id && applyLocalContent) {
+          applyLocalContent(restored.content, "delete.mewUndo");
+        } else {
+          store.set(documentsAtom, (curr) =>
+            curr.map((d) =>
+              d.id === liveSrc.id
+                ? {
+                    ...d,
+                    content: restored.content,
+                    tasks: restoredTasks,
+                    lastModified: Date.now(),
+                    version: crypto.randomUUID(),
+                  }
+                : d,
+            ),
+          );
+        }
+        reverted = true;
+      }
+
+      if (reverted) undone = true;
+      return reverted;
+    },
+  };
+}
+
+export type RolloverTasksResult = {
+  ok: boolean;
+  count: number;
+  fromDate?: string;
+  toDate?: string;
+  categoryLabel?: string;
+  undo: () => boolean;
+};
+
+/**
+ * Moves all open tasks (or those matching a specific category/goal) from one daily page
+ * (default today) to another daily page (e.g. tomorrow) preserving `#category`/`#goal` sections,
+ * with a surgical 1-tap batch Undo.
+ */
+export function rolloverTasksFromMew(
+  input: { category?: string | null; fromDate?: string | null; toDate: string },
+  activeDocId: string,
+  applyLocalContent?: (nextContent: string, userEvent?: string) => boolean,
+): RolloverTasksResult {
+  const noop = () => false;
+  const store = getDefaultStore();
+  const docs = store.get(documentsAtom);
+  const today = dateKey(new Date());
+  const fromDate = validIsoDate(input.fromDate) ?? today;
+  const toDate = validIsoDate(input.toDate);
+  if (!toDate || toDate === fromDate) return { ok: false, count: 0, undo: noop };
+
+  const sourceDoc = docs.find((d) => !d.trashedAt && d.dateKey === fromDate);
+  if (!sourceDoc || !sourceDoc.tasks?.length) return { ok: false, count: 0, undo: noop };
+
+  if (
+    store.get(trashedDocumentsAtom).some((p) => p.dateKey === toDate) &&
+    !docs.some((p) => p.dateKey === toDate)
+  ) {
+    return { ok: false, count: 0, undo: noop };
+  }
+  if (docs.filter((p) => p.dateKey === toDate).length > 1) return { ok: false, count: 0, undo: noop };
+
+  const goalData = store.get(goalsAtom);
+  const filterClean = input.category?.trim().replace(/^#/, "").toLowerCase() ?? "";
+  const lines = sourceDoc.content.split("\n");
+
+  const matched: Array<{
+    id: string;
+    origLine: string;
+    structured: ReturnType<typeof splitTaskLineAlias>;
+  }> = [];
+
+  for (const task of sourceDoc.tasks) {
+    if (task.checked) continue;
+    const idx = lineIndexForOffset(lines, task.from);
+    if (idx === -1) continue;
+    const origLine = lines[idx];
+    const m = /^(\s*[-*]\s\[ \]\s+)(.+)$/.exec(origLine);
+    if (!m) continue;
+
+    const cat = task.categoryId ? goalData.categories.find((c) => c.id === task.categoryId) : undefined;
+    const goal = task.goalId ? goalData.goals.find((g) => g.id === task.goalId) : undefined;
+    if (filterClean) {
+      const haystacks = [cat?.name, cat?.alias, goal?.name, goal?.alias, origLine]
+        .filter((v): v is string => Boolean(v))
+        .map((v) => v.toLowerCase());
+      const matchesCategory = haystacks.some((h) => h === filterClean || h.includes(filterClean));
+      if (!matchesCategory) continue;
+    }
+
+    const alias = resolveAliasForTask(task, goalData);
+    const bodyWithoutInlineTag = m[2].replace(/\s+#[^\s#]+$/, "").trim();
+    const structured = splitTaskLineAlias(`${bodyWithoutInlineTag}${alias ? ` #${alias}` : ""}`, goalData);
+    matched.push({ id: task.id, origLine, structured });
+  }
+
+  if (matched.length === 0) return { ok: false, count: 0, undo: noop };
+
+  const existingDest = docs.find((d) => d.dateKey === toDate);
+  const destSource: Document = existingDest ?? {
+    id: crypto.randomUUID(),
+    dateKey: toDate,
+    content: "",
+    lastModified: Date.now(),
+  };
+  const existingDestIds = new Set((destSource.tasks ?? []).map((t) => t.id));
+  const insertedDest = insertStructuredTasks(
+    destSource.content,
+    matched.map((item) => item.structured),
+    goalData,
+  );
+  const destBaselineCount = destSource.tasks
+    ? destSource.tasks.length
+    : parseTasks(destSource.content, tags(goalData)).length;
+  const destTasks = reconcile(destSource, insertedDest.content);
+  if (destTasks.length !== destBaselineCount + matched.length) return { ok: false, count: 0, undo: noop };
+  const destAddedIds = destTasks.filter((t) => !existingDestIds.has(t.id)).map((t) => t.id);
+
+  const removedSrc = removeTasksFromDocumentById(
+    sourceDoc,
+    matched.map((item) => item.id),
+    matched.map((item) => item.origLine),
+  );
+  if (!removedSrc.changed) return { ok: false, count: 0, undo: noop };
+
+  if (sourceDoc.id === activeDocId && applyLocalContent) {
+    if (!applyLocalContent(removedSrc.nextDoc.content, "input.mewRollover")) return { ok: false, count: 0, undo: noop };
+  } else {
+    store.set(documentsAtom, (latest) =>
+      latest.map((d) => (d.id === sourceDoc.id ? removedSrc.nextDoc : d)),
+    );
+  }
+
+  const destUpdated: Document = {
+    ...destSource,
+    content: insertedDest.content,
+    tasks: destTasks,
+    lastModified: Date.now(),
+    version: crypto.randomUUID(),
+  };
+  if (destSource.id === activeDocId && applyLocalContent) {
+    applyLocalContent(destUpdated.content, "input.mewRollover");
+  } else {
+    store.set(documentsAtom, (latest) =>
+      existingDest
+        ? latest.map((d) => (d.id === destUpdated.id ? destUpdated : d))
+        : [...latest, destUpdated],
+    );
+  }
+
+  const destWasCreated = !existingDest;
+  let undone = false;
+  return {
+    ok: true,
+    count: matched.length,
+    fromDate,
+    toDate,
+    categoryLabel: input.category?.trim() || undefined,
+    undo: () => {
+      if (undone) return false;
+      let reverted = false;
+      const latestDocs = store.get(documentsAtom);
+      const activeNow = latestDocs[store.get(activeDocumentIndexAtom)];
+
+      const liveDest = latestDocs.find((d) => d.id === destSource.id);
+      if (liveDest) {
+        const res = removeTasksFromDocumentById(
+          liveDest,
+          destAddedIds,
+          insertedDest.insertedTaskLines,
+          insertedDest.createdHeaders,
+        );
+        if (res.changed) {
+          reverted = true;
+          if (activeNow?.id === liveDest.id && applyLocalContent) {
+            applyLocalContent(res.nextDoc.content, "delete.mewUndo");
+          } else {
+            store.set(documentsAtom, (curr) =>
+              curr.flatMap((d) => {
+                if (d.id !== liveDest.id) return [d];
+                if (destWasCreated && isPageEmptyAfterUndo(res.nextDoc)) return [];
+                return [res.nextDoc];
+              }),
+            );
+          }
+        }
+      }
+
+      const refreshedDocs = store.get(documentsAtom);
+      const liveSrc = refreshedDocs.find((d) => d.id === sourceDoc.id);
+      if (liveSrc) {
+        const restored = insertStructuredTasks(
+          liveSrc.content,
+          matched.map((item) => item.structured),
+          goalData,
+        );
+        const restoredTasks = reconcile(liveSrc, restored.content);
+        if (activeNow?.id === liveSrc.id && applyLocalContent) {
+          applyLocalContent(restored.content, "delete.mewUndo");
+        } else {
+          store.set(documentsAtom, (curr) =>
+            curr.map((d) =>
+              d.id === liveSrc.id
+                ? {
+                    ...d,
+                    content: restored.content,
+                    tasks: restoredTasks,
+                    lastModified: Date.now(),
+                    version: crypto.randomUUID(),
+                  }
+                : d,
+            ),
+          );
+        }
+        reverted = true;
+      }
+
+      if (reverted) undone = true;
+      return reverted;
+    },
+  };
+}
+
+function queryMatchesBlockClock(queryLower: string, startMin: number): boolean {
+  const h24 = Math.floor(startMin / 60);
+  const m = startMin % 60;
+  const h12 = h24 % 12 || 12;
+  const suffix = h24 < 12 ? "am" : "pm";
+  const mPad = String(m).padStart(2, "0");
+  const patterns = [
+    `${String(h24).padStart(2, "0")}:${mPad}`,
+    `${h12}:${mPad}${suffix}`,
+    `${h12}:${mPad} ${suffix}`,
+    ...(m === 0 ? [`${h12}${suffix}`, `${h12} ${suffix}`] : []),
+  ];
+  return patterns.some((p) => queryLower.includes(p));
+}
+
+export type RescheduleCalendarBlockResult = {
+  ok: boolean;
+  ambiguous?: boolean;
+  title?: string;
+  date?: string;
+  timeLabel?: string;
+  undo: () => Promise<boolean>;
+};
+
+/**
+ * Moves a standalone Calendar block to a new time/date (falling back cleanly to
+ * `rescheduleTaskFromMew` if the block lives as a timed paper task), with 1-tap Undo.
+ */
+export async function rescheduleCalendarBlockFromMew(
+  input: { query: string; date?: string | null; start: string; end?: string | null },
+  activeDocId: string,
+  applyLocalContent?: (nextContent: string, userEvent?: string) => boolean,
+): Promise<RescheduleCalendarBlockResult> {
+  const noop = async () => false;
+  const query = input.query.trim();
+  const nextStart = parseHHMMToMinutes(input.start);
+  if (!query || !Number.isFinite(nextStart)) return { ok: false, undo: noop };
+
+  const today = dateKey(new Date());
+  const queryLower = query.toLowerCase();
+  const terms = (queryLower.match(/[\p{L}\p{N}]+/gu) ?? []).filter(
+    (w) => !["my", "the", "a", "at", "pm", "am", "block", "calendar", "session", "today", "tomorrow"].includes(w),
+  );
+
+  try {
+    const db = await openCalendarDB();
+    let allBlocks: Block[] = [];
+    try {
+      allBlocks = await db.getAll("blocks");
+    } finally {
+      db.close();
+    }
+
+    const scoreMatch = (b: Block) => {
+      const titleLower = (b.title ?? "").toLowerCase();
+      const clockHit = queryMatchesBlockClock(queryLower, b.start);
+      const nonDigitTerms = terms.filter((t) => !/^\d+$/.test(t));
+      const titleHit =
+        nonDigitTerms.length > 0 && nonDigitTerms.every((t) => titleLower.includes(t));
+      if (titleHit && clockHit) return 3;
+      if (titleHit) return 2;
+      if (clockHit && (nonDigitTerms.length === 0 || nonDigitTerms.every((t) => titleLower.includes(t)))) return 2;
+      if (clockHit) return 1;
+      return 0;
+    };
+
+    const upcoming = allBlocks.filter((b) => b.date >= today);
+    const pool = upcoming.length > 0 ? upcoming : allBlocks;
+    const scored = pool
+      .map((b) => ({ block: b, score: scoreMatch(b) }))
+      .filter((item) => item.score > 0)
+      .sort((a, b) => b.score - a.score || a.block.date.localeCompare(b.block.date));
+
+    if (scored.length > 0) {
+      const bestScore = scored[0].score;
+      const top = scored.filter((item) => item.score === bestScore);
+      if (top.length > 1) return { ok: false, ambiguous: true, undo: noop };
+
+      const prevBlock = top[0].block;
+      let nextEnd: number;
+      if (input.end) {
+        const parsedEnd = parseHHMMToMinutes(input.end);
+        if (!Number.isFinite(parsedEnd) || parsedEnd === nextStart) return { ok: false, undo: noop };
+        nextEnd = parsedEnd < nextStart && parsedEnd < 720 && nextStart >= 720 ? parsedEnd + 1440 : parsedEnd;
+      } else {
+        const dur = Math.max(15, Math.min(720, prevBlock.end - prevBlock.start));
+        nextEnd = Math.min(1439, nextStart + dur);
+        if (nextEnd <= nextStart) nextEnd = nextStart + 30;
+      }
+      if (nextEnd <= nextStart || nextEnd - nextStart > 1440) return { ok: false, undo: noop };
+
+      const nextBlock: Block = stamped({
+        ...prevBlock,
+        date: validIsoDate(input.date) ?? prevBlock.date,
+        start: nextStart,
+        end: nextEnd,
+      });
+
+      const writeDb = await openCalendarDB();
+      try {
+        await writeDb.put("blocks", nextBlock);
+      } finally {
+        writeDb.close();
+      }
+      if (typeof window !== "undefined") window.dispatchEvent(new Event("sp-calendar-change"));
+      notifyLocalSyncChange({
+        entityType: "calendar_block",
+        entityId: nextBlock.id,
+        action: "upsert",
+        payload: nextBlock as unknown as Record<string, unknown>,
+      });
+
+      let undone = false;
+      return {
+        ok: true,
+        title: nextBlock.title,
+        date: nextBlock.date,
+        timeLabel: formatMinutesRange12h(nextBlock.start, nextBlock.end),
+        undo: async () => {
+          if (undone) return false;
+          try {
+            const undoDb = await openCalendarDB();
+            try {
+              await undoDb.put("blocks", prevBlock);
+            } finally {
+              undoDb.close();
+            }
+            if (typeof window !== "undefined") window.dispatchEvent(new Event("sp-calendar-change"));
+            notifyLocalSyncChange({
+              entityType: "calendar_block",
+              entityId: prevBlock.id,
+              action: "upsert",
+              payload: prevBlock as unknown as Record<string, unknown>,
+            });
+            undone = true;
+            return true;
+          } catch {
+            return false;
+          }
+        },
+      };
+    }
+  } catch {
+    // Fall through to paper task reschedule if Calendar IDB is unavailable
+  }
+
+  // Fallback: maybe the "block" is actually a timed paper task!
+  const taskRes = rescheduleTaskFromMew(input, activeDocId, applyLocalContent);
+  if (taskRes.ok) {
+    return {
+      ok: true,
+      title: taskRes.matchedTitle,
+      date: taskRes.targetDate ?? undefined,
+      timeLabel: taskRes.timeLabel,
+      undo: async () => taskRes.undo(),
+    };
+  }
+  return { ok: false, ambiguous: taskRes.ambiguous, undo: noop };
+}
+
+export type ApplyDayPlanResult = {
+  ok: boolean;
+  appliedCount: number;
+  undo: () => Promise<boolean>;
+};
+
+/**
+ * Applies a proposed Day Plan (batch of time blocks) in one tap: time-blocks matching open tasks
+ * when `taskQuery` uniquely resolves, and creates standalone Calendar blocks otherwise.
+ * Returns a single atomic batch `undo()` that reverses every created/moved block.
+ */
+export async function applyDayPlanFromMew(
+  plan: { date?: string | null; blocks: MewPlannedBlock[] },
+  activeDocId: string,
+  applyLocalContent?: (nextContent: string, userEvent?: string) => boolean,
+): Promise<ApplyDayPlanResult> {
+  const undos: Array<() => Promise<boolean> | boolean> = [];
+  let appliedCount = 0;
+
+  for (const item of plan.blocks.slice(0, 8)) {
+    if (item.taskQuery?.trim()) {
+      const taskRes = rescheduleTaskFromMew(
+        { query: item.taskQuery, date: plan.date, start: item.start, end: item.end },
+        activeDocId,
+        applyLocalContent,
+      );
+      if (taskRes.ok) {
+        appliedCount++;
+        undos.push(taskRes.undo);
+        continue;
+      }
+    }
+    const blockRes = await createCalendarBlockFromMew({
+      title: item.title,
+      date: plan.date,
+      start: item.start,
+      end: item.end,
+    });
+    if (blockRes.ok) {
+      appliedCount++;
+      undos.push(blockRes.undo);
+    }
+  }
+
+  let undone = false;
+  return {
+    ok: appliedCount > 0,
+    appliedCount,
+    undo: async () => {
+      if (undone || undos.length === 0) return false;
+      let anyReverted = false;
+      for (let i = undos.length - 1; i >= 0; i--) {
+        const res = await undos[i]();
+        if (res) anyReverted = true;
+      }
+      if (anyReverted) undone = true;
+      return anyReverted;
+    },
+  };
+}
+
+export type SaveReflectionResult = {
+  ok: boolean;
+  date?: string;
+  undo: () => boolean;
+};
+
+/**
+ * Writes a concise 2–4 line Evening Muhasabah reflection onto today's (or specified) daily page
+ * ONLY after explicit user confirmation, with surgical 1-tap Undo that preserves later edits.
+ */
+export function saveReflectionFromMew(
+  input: {
+    date?: string | null;
+    wins?: string[];
+    lesson?: string | null;
+    tomorrowIntention?: string | null;
+    text?: string | null;
+  },
+  activeDocId: string,
+  applyLocalContent?: (nextContent: string, userEvent?: string) => boolean,
+): SaveReflectionResult {
+  const noop = () => false;
+  const lines: string[] = [];
+  const cleanWins = (input.wins ?? [])
+    .map((w) => w.replace(/\s+/g, " ").trim().slice(0, 120))
+    .filter(Boolean)
+    .slice(0, 4);
+  const cleanLesson = input.lesson?.replace(/\s+/g, " ").trim().slice(0, 180) || "";
+  const cleanTomorrow = input.tomorrowIntention?.replace(/\s+/g, " ").trim().slice(0, 180) || "";
+  const cleanText = input.text?.replace(/\r\n/g, "\n").trim().slice(0, 400) || "";
+
+  if (cleanWins.length) lines.push(`- Wins: ${cleanWins.join("; ")}`);
+  if (cleanLesson) lines.push(`- Reflection: ${cleanLesson}`);
+  if (cleanTomorrow) lines.push(`- Tomorrow's niyyah: ${cleanTomorrow}`);
+  if (lines.length === 0 && cleanText) {
+    for (const part of cleanText.split("\n").map((s) => s.trim()).filter(Boolean).slice(0, 4)) {
+      lines.push(part.startsWith("-") ? part : `- ${part}`);
+    }
+  }
+  if (lines.length === 0) return { ok: false, undo: noop };
+
+  const blockText = `### Muhasabah\n${lines.join("\n")}`;
+  const store = getDefaultStore();
+  const docs = store.get(documentsAtom);
+  const targetDate = validIsoDate(input.date) ?? dateKey(new Date());
+
+  if (
+    store.get(trashedDocumentsAtom).some((p) => p.dateKey === targetDate) &&
+    !docs.some((p) => p.dateKey === targetDate)
+  ) {
+    return { ok: false, undo: noop };
+  }
+
+  const existing = docs.find((d) => !d.trashedAt && d.dateKey === targetDate);
+  const targetDoc: Document = existing ?? {
+    id: crypto.randomUUID(),
+    dateKey: targetDate,
+    content: "",
+    lastModified: Date.now(),
+  };
+  const trimmed = targetDoc.content.replace(/\s+$/, "");
+  const separator = trimmed.length > 0 ? "\n\n" : "";
+  const insertedSegment = `${separator}${blockText}`;
+  const nextContent = `${trimmed}${insertedSegment}`;
+  const nextTasks = reconcile(targetDoc, nextContent);
+
+  if (targetDoc.id === activeDocId && applyLocalContent) {
+    if (!applyLocalContent(nextContent, "input.mewReflection")) return { ok: false, undo: noop };
+  } else {
+    const updated: Document = {
+      ...targetDoc,
+      content: nextContent,
+      tasks: nextTasks,
+      lastModified: Date.now(),
+      version: crypto.randomUUID(),
+    };
+    store.set(documentsAtom, (latest) =>
+      existing ? latest.map((d) => (d.id === updated.id ? updated : d)) : [...latest, updated],
+    );
+  }
+
+  const wasCreated = !existing;
+  let undone = false;
+  return {
+    ok: true,
+    date: targetDate,
+    undo: () => {
+      if (undone) return false;
+      const latestDocs = store.get(documentsAtom);
+      const activeNow = latestDocs[store.get(activeDocumentIndexAtom)];
+      const liveDoc = latestDocs.find((d) => d.id === targetDoc.id);
+      if (!liveDoc) return false;
+
+      const idx = liveDoc.content.lastIndexOf(blockText);
+      if (idx === -1) return false;
+      const before = liveDoc.content.slice(0, idx).replace(/\n+$/, "");
+      const after = liveDoc.content.slice(idx + blockText.length).replace(/^\n+/, "");
+      const revertedContent = before && after ? `${before}\n\n${after}` : `${before}${after}`;
+
+      if (activeNow?.id === liveDoc.id && applyLocalContent) {
+        if (!applyLocalContent(revertedContent, "delete.mewUndo")) return false;
+      } else {
+        const revertedTasks = reconcile(liveDoc, revertedContent);
+        const nextDoc: Document = {
+          ...liveDoc,
+          content: revertedContent,
+          tasks: revertedTasks,
+          lastModified: Date.now(),
+          version: crypto.randomUUID(),
+        };
+        store.set(documentsAtom, (curr) =>
+          curr.flatMap((d) => {
+            if (d.id !== liveDoc.id) return [d];
+            if (wasCreated && isPageEmptyAfterUndo(nextDoc)) return [];
+            return [nextDoc];
+          }),
+        );
+      }
+      undone = true;
+      return true;
+    },
+  };
+}
+
+export type MewContextSpark = {
+  text: string;
+  prompt: string;
+  accent: "focus" | "prayer" | "evening" | "fitness" | "default";
+};
+
+/**
+ * Builds one quiet, high-signal tappable context line to display inside Mew Pill when fresh
+ * (`turns.length === 0`). Returns `null` when nothing notable is worth surfacing.
+ */
+export function buildMewContextSpark(now = new Date()): MewContextSpark | null {
+  const store = getDefaultStore();
+  const today = dateKey(now);
+  const hour = now.getHours();
+  const minuteNow = hour * 60 + now.getMinutes();
+
+  // 1. Live Focus timer takes priority
+  try {
+    const session = getFocusController().getSnapshot().session;
+    if (session && (session.status === "running" || session.status === "paused")) {
+      const rem = Math.max(1, Math.round(computeRemainingMs(session, now.getTime()) / 60000));
+      const stateWord = session.status === "paused" ? "paused" : `${rem}m left`;
+      return {
+        text: `Focus ${stateWord}${session.taskTitle ? ` · ${session.taskTitle.slice(0, 26)}` : ""}`,
+        prompt: "How is my focus session going?",
+        accent: "focus",
+      };
+    }
+  } catch {
+    // Ignore when focus controller is unavailable
+  }
+
+  const docs = store.get(documentsAtom).filter((d) => !d.trashedAt);
+  const todayTasks = docs.flatMap((p) =>
+    (p.tasks ?? [])
+      .filter((t) => (p.scheduleDates?.[t.id] ?? p.dateKey) === today)
+      .map((t) => ({ checked: t.checked, title: t.title })),
+  );
+  const openToday = todayTasks
+    .filter((t) => !t.checked)
+    .sort((a, b) => (timeRange(a.title)?.start ?? 2000) - (timeRange(b.title)?.start ?? 2000));
+  const doneToday = todayTasks.filter((t) => t.checked).length;
+
+  // 2. Evening Muhasabah prompt (7 PM – 11:59 PM) when there's real activity today
+  if (hour >= 19 && (doneToday > 0 || openToday.length > 0)) {
+    const parts = [];
+    if (doneToday > 0) parts.push(`${doneToday} done`);
+    if (openToday.length > 0) parts.push(`${openToday.length} open`);
+    return {
+      text: `Evening · ${parts.join(", ")} · Start muhasabah`,
+      prompt: "Let's do muhasabah",
+      accent: "evening",
+    };
+  }
+
+  // 3. Opt-in upcoming prayer within 90 minutes
+  const prayerPrefs = store.get(prayerPrefsAtom);
+  if (prayerPrefs.enabled) {
+    const daily = computeDailyPrayerTimes(prayerPrefs, today);
+    const next = nextUpcomingPrayer(daily, minuteNow);
+    if (next && next.minute - minuteNow <= 90) {
+      const clock12 = formatPrayerClock12h(next.time);
+      return {
+        text: `${next.name} at ${clock12}${openToday.length > 0 ? ` · ${openToday.length} open today` : ""}`,
+        prompt: `Help me plan around ${next.name} at ${clock12}`,
+        accent: "prayer",
+      };
+    }
+  }
+
+  // 4. Next timed task block today
+  const nextTimed = openToday.find((t) => {
+    const r = timeRange(t.title);
+    return r && r.start > minuteNow;
+  });
+  if (nextTimed) {
+    const r = timeRange(nextTimed.title)!;
+    const h = Math.floor(r.start / 60);
+    const m = r.start % 60;
+    const clock12 = `${h % 12 || 12}${m ? `:${String(m).padStart(2, "0")}` : ""} ${h < 12 ? "AM" : "PM"}`;
+    const shortTitle = r.title.replace(/\s+#[^\s]+$/, "").trim().slice(0, 24);
+    return {
+      text: `${openToday.length} open · Next: ${shortTitle} ${clock12}`,
+      prompt: "Review my schedule and what I should tackle next",
+      accent: "default",
+    };
+  }
+
+  // 5. Open tasks today -> quick "Plan my day" spark
+  if (openToday.length > 0) {
+    return {
+      text: `${openToday.length} open today · Plan my day`,
+      prompt: "Plan my day around my open tasks with 15-minute buffers",
+      accent: "default",
+    };
+  }
+
+  // 6. Recent fitness highlight
+  const fitnessSnap = buildMewFitnessSnapshot(store.get(fitnessAtom), today);
+  if (fitnessSnap && (fitnessSnap.todayCalories > 0 || fitnessSnap.topLifts.length > 0)) {
+    const top = fitnessSnap.topLifts[0];
+    const detail =
+      fitnessSnap.todayCalories > 0
+        ? `${fitnessSnap.todayCalories} kcal today`
+        : top.deltaLbs && top.deltaLbs > 0
+          ? `${top.exercise} +${top.deltaLbs} lbs`
+          : `${top.exercise} ${top.latestLbs} lbs`;
+    return {
+      text: `${detail} · Review fitness`,
+      prompt: "How is my gym and calorie progress going?",
+      accent: "fitness",
+    };
+  }
+
+  return null;
 }

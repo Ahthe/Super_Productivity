@@ -4,8 +4,10 @@ import {
   ArrowCounterClockwiseIcon,
   ArrowSquareOutIcon,
   ArrowUpIcon,
+  CalendarBlankIcon,
   CheckIcon,
   KeyboardIcon,
+  MapPinIcon,
   SlidersHorizontalIcon,
   SparkleIcon,
   SpeakerHighIcon,
@@ -14,8 +16,8 @@ import {
   TrashIcon,
   XIcon,
 } from "@phosphor-icons/react";
-import { getDefaultStore } from "jotai";
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { getDefaultStore, useAtom } from "jotai";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import ThinkingOrb, { type OrbState } from "../../components/ui/thinking-orbs";
 import { activeDocumentIndexAtom, documentsAtom } from "../../utils/atoms/multi-document";
@@ -48,17 +50,33 @@ import {
 import {
   type Answer,
   addProposalsWithUndo,
+  applyDayPlanFromMew,
+  buildMewContextSpark,
   completeTaskInWorkspace,
   contextForMew,
   controlFocusFromMew,
   createCalendarBlockFromMew,
   createPageFromMew,
   logGoalProgressFromMew,
+  type MewPlannedBlock,
   type MewViewTarget,
+  rescheduleCalendarBlockFromMew,
+  rescheduleTaskFromMew,
+  rolloverTasksFromMew,
+  saveReflectionFromMew,
   setAmbienceFromMew,
   startFocusFromMew,
   taskLine,
 } from "./mew-context";
+import {
+  type AsrSchool,
+  computeDailyPrayerTimes,
+  formatPrayerClock12h,
+  PRAYER_CITY_PRESETS,
+  type PrayerCalcMethod,
+  prayerPrefsAtom,
+  updatePrayerPrefs,
+} from "./prayer-times";
 import { retrieve } from "./retrieve";
 import {
   MewVoicePlayer,
@@ -98,12 +116,19 @@ type ExecutedBadge = {
   undo?: () => boolean | Promise<boolean>;
 };
 
+type PendingDayPlan = {
+  date: string;
+  blocks: MewPlannedBlock[];
+  status: "pending" | "applying" | "applied" | "dismissed";
+};
+
 type ConversationTurn = {
   id: string;
   userText: string;
   reply: string;
   sources: ReturnType<typeof retrieve>;
   badges: ExecutedBadge[];
+  pendingPlan?: PendingDayPlan;
   speechAudioBase64?: string;
   speechMimeType?: string;
   speechProvider?: "fish-audio" | "gemini-tts";
@@ -274,6 +299,9 @@ export function MewPill({
   const [typingOpen, setTypingOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [prefs, setPrefs] = useState<MewPrefs>(() => loadPrefs());
+  const [prayerPrefs] = useAtom(prayerPrefsAtom);
+  const [locatingPrayer, setLocatingPrayer] = useState(false);
+  const [prayerLocNote, setPrayerLocNote] = useState("");
   const [turns, setTurns] = useState<ConversationTurn[]>(() => {
     if (!signedIn || !owner) return [];
     return readTodayMewSession(owner).map((t) => ({
@@ -666,7 +694,9 @@ export function MewPill({
           setMemorySynced(synced);
         });
       }
-      const availability = prefs.share ? capacity(store.get(documentsAtom), manual, notes).snapshot() : undefined;
+      const availability = prefs.share
+        ? capacity(store.get(documentsAtom), manual, notes, new Date(), prayerPrefs).snapshot()
+        : undefined;
       if (signal.aborted) return;
 
       let requestBody: Record<string, unknown>;
@@ -858,6 +888,7 @@ export function MewPill({
 
       // 1. SMART AGENT EXECUTION — Automatically perform unambiguous actions with 1-tap Undo!
       const badges: ExecutedBadge[] = [];
+      let pendingPlan: PendingDayPlan | undefined;
       let openedFullscreenView = false;
 
       let completionReply = "";
@@ -886,7 +917,7 @@ export function MewPill({
         if (valid.length > 0 && docId) {
           const pages = store.get(documentsAtom);
           const conflict = prefs.share
-            ? capacity(pages, manual, notes).conflict(
+            ? capacity(pages, manual, notes, new Date(), prayerPrefs).conflict(
                 valid.map((v) => ({ date: v.item.date, line: v.line })),
                 pages.find((p) => p.id === docId)?.dateKey,
               )
@@ -990,7 +1021,7 @@ export function MewPill({
             const blockDate = action.date ?? localDate;
             const timeLine = `${action.title} ${formatClockRange(action.start, action.end)}`;
             const conflict = prefs.share
-              ? capacity(pages, manual, notes).conflict(
+              ? capacity(pages, manual, notes, new Date(), prayerPrefs).conflict(
                   [
                     {
                       date: blockDate,
@@ -1027,6 +1058,94 @@ export function MewPill({
                 kind: "warning",
                 label: "Couldn’t add calendar block",
                 detail: "Check start and end times.",
+              });
+            }
+          } else if (action.type === "reschedule_task") {
+            const res = rescheduleTaskFromMew(action, activeDocId() ?? "", applyContent);
+            if (res.ok) {
+              badges.push({
+                id: crypto.randomUUID(),
+                kind: "added",
+                label: `Moved ${res.matchedTitle ?? "task"}`,
+                detail: [
+                  res.targetDate ? formatFriendlyDate(res.targetDate, destination) : "",
+                  res.timeLabel ?? "",
+                ]
+                  .filter(Boolean)
+                  .join(" · "),
+                undo: res.undo,
+              });
+            } else if (res.ambiguous) {
+              badges.push({
+                id: crypto.randomUUID(),
+                kind: "warning",
+                label: "Multiple tasks matched",
+                detail: `Specify which task to reschedule for “${action.query}”.`,
+              });
+            } else {
+              badges.push({
+                id: crypto.randomUUID(),
+                kind: "warning",
+                label: "Couldn’t find that task",
+                detail: `No open match for “${action.query}”.`,
+              });
+            }
+          } else if (action.type === "rollover_tasks") {
+            const res = rolloverTasksFromMew(action, activeDocId() ?? "", applyContent);
+            if (res.ok && res.count > 0) {
+              badges.push({
+                id: crypto.randomUUID(),
+                kind: "added",
+                label: `Moved ${res.count} ${res.categoryLabel ? `${res.categoryLabel} ` : ""}task${res.count === 1 ? "" : "s"}`,
+                detail: `to ${formatFriendlyDate(res.toDate ?? null, destination)}`,
+                undo: res.undo,
+              });
+            } else {
+              badges.push({
+                id: crypto.randomUUID(),
+                kind: "warning",
+                label: "No open tasks to move",
+                detail: action.category ? `Nothing open under ${action.category}.` : "Nothing open on that page.",
+              });
+            }
+          } else if (action.type === "reschedule_calendar_block") {
+            const res = await rescheduleCalendarBlockFromMew(action, activeDocId() ?? "", applyContent);
+            if (res.ok) {
+              badges.push({
+                id: crypto.randomUUID(),
+                kind: "added",
+                label: `Moved ${res.title ?? "block"}`,
+                detail: [
+                  res.date ? formatFriendlyDate(res.date, "Today") : "",
+                  res.timeLabel ?? "",
+                ]
+                  .filter(Boolean)
+                  .join(" · "),
+                undo: res.undo,
+              });
+            } else {
+              badges.push({
+                id: crypto.randomUUID(),
+                kind: "warning",
+                label: res.ambiguous ? "Multiple blocks matched" : "Couldn’t find that block",
+                detail: `Check the block title or time for “${action.query}”.`,
+              });
+            }
+          } else if (action.type === "plan_day_blocks" && action.blocks.length > 0) {
+            pendingPlan = {
+              date: action.date ?? localDate,
+              blocks: action.blocks.slice(0, 8),
+              status: "pending",
+            };
+          } else if (action.type === "save_reflection") {
+            const res = saveReflectionFromMew(action, activeDocId() ?? "", applyContent);
+            if (res.ok) {
+              badges.push({
+                id: crypto.randomUUID(),
+                kind: "memory",
+                label: "Saved Muhasabah reflection",
+                detail: formatFriendlyDate(res.date ?? null, "Today"),
+                undo: res.undo,
               });
             }
           } else if (action.type === "log_calories") {
@@ -1201,6 +1320,7 @@ export function MewPill({
         reply: replyText,
         sources,
         badges,
+        ...(pendingPlan ? { pendingPlan } : {}),
         speechAudioBase64: data.speechAudioBase64,
         speechMimeType: data.speechMimeType,
         speechProvider: data.speechProvider,
@@ -1344,6 +1464,82 @@ export function MewPill({
         }
       },
     });
+  }
+
+  async function handleApplyDayPlan(turnId: string) {
+    const turn = turns.find((t) => t.id === turnId);
+    const plan = turn?.pendingPlan;
+    if (!plan || plan.status !== "pending") return;
+    haptic("medium");
+    setTurns((prev) =>
+      prev.map((t) => (t.id === turnId && t.pendingPlan ? { ...t, pendingPlan: { ...t.pendingPlan, status: "applying" } } : t)),
+    );
+    const res = await applyDayPlanFromMew({ date: plan.date, blocks: plan.blocks }, activeDocId() ?? "", applyContent);
+    if (!mountedRef.current) return;
+    if (res.ok) {
+      haptic("success");
+      const appliedBadge: ExecutedBadge = {
+        id: crypto.randomUUID(),
+        kind: "added",
+        label: `Applied ${res.appliedCount} planned block${res.appliedCount === 1 ? "" : "s"}`,
+        detail: formatFriendlyDate(plan.date, "Today"),
+        undo: res.undo,
+      };
+      setTurns((prev) =>
+        prev.map((t) =>
+          t.id === turnId
+            ? {
+                ...t,
+                pendingPlan: t.pendingPlan ? { ...t.pendingPlan, status: "applied" } : undefined,
+                badges: [...t.badges, appliedBadge],
+              }
+            : t,
+        ),
+      );
+    } else {
+      setTurns((prev) =>
+        prev.map((t) => (t.id === turnId && t.pendingPlan ? { ...t, pendingPlan: { ...t.pendingPlan, status: "pending" } } : t)),
+      );
+      setNotice("Couldn’t apply the day plan — check block times.");
+    }
+  }
+
+  function handleDismissDayPlan(turnId: string) {
+    haptic("light");
+    setTurns((prev) =>
+      prev.map((t) =>
+        t.id === turnId && t.pendingPlan ? { ...t, pendingPlan: { ...t.pendingPlan, status: "dismissed" } } : t,
+      ),
+    );
+  }
+
+  function handleUseCurrentLocationForPrayer() {
+    if (locatingPrayer) return;
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      setPrayerLocNote("Geolocation unavailable — pick a nearby city above.");
+      return;
+    }
+    setLocatingPrayer(true);
+    setPrayerLocNote("");
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        if (!mountedRef.current) return;
+        updatePrayerPrefs({
+          enabled: true,
+          cityLabel: "Current location",
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+        });
+        haptic("success");
+        setLocatingPrayer(false);
+      },
+      () => {
+        if (!mountedRef.current) return;
+        setPrayerLocNote("Location permission denied — pick a city from the list.");
+        setLocatingPrayer(false);
+      },
+      { enableHighAccuracy: false, timeout: 8000, maximumAge: 600_000 },
+    );
   }
 
   async function handleUndoBadge(turnId: string, badgeId: string) {
@@ -1585,6 +1781,15 @@ export function MewPill({
   const showStage = signedIn && (turns.length > 0 || settingsOpen || Boolean(notice));
   const lastTurn = turns[turns.length - 1];
   const isDark = document.documentElement.classList.contains("dark");
+  const contextSpark = useMemo(
+    () =>
+      signedIn && !settingsOpen && turns.length === 0 && mode === "ready" && !notice ? buildMewContextSpark() : null,
+    [signedIn, settingsOpen, turns.length, mode, notice, prayerPrefs],
+  );
+  const todayPrayerSchedule = useMemo(
+    () => (prayerPrefs.enabled ? computeDailyPrayerTimes(prayerPrefs) : null),
+    [prayerPrefs],
+  );
 
   const statusHeadline =
     mode === "speaking"
@@ -1769,6 +1974,124 @@ export function MewPill({
                 />
               </label>
 
+              <label className="mew-toggle">
+                <div>
+                  <strong>Prayer-time anchors</strong>
+                  <small>Offline local timetable for salah-aware planning</small>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={prayerPrefs.enabled}
+                  onChange={(e) => {
+                    haptic("light");
+                    updatePrayerPrefs({ enabled: e.target.checked });
+                    setPrayerLocNote("");
+                  }}
+                />
+              </label>
+
+              {prayerPrefs.enabled && (
+                <div className="mew-prayer-panel">
+                  <div className="mew-prayer-row">
+                    <select
+                      aria-label="Prayer city"
+                      className="mew-prayer-select"
+                      value={
+                        PRAYER_CITY_PRESETS.some((c) => c.label === prayerPrefs.cityLabel)
+                          ? prayerPrefs.cityLabel
+                          : "__custom__"
+                      }
+                      onChange={(e) => {
+                        const preset = PRAYER_CITY_PRESETS.find((c) => c.label === e.target.value);
+                        if (preset) {
+                          updatePrayerPrefs({
+                            cityLabel: preset.label,
+                            latitude: preset.latitude,
+                            longitude: preset.longitude,
+                            method: preset.defaultMethod,
+                          });
+                          setPrayerLocNote("");
+                        }
+                      }}
+                    >
+                      {!PRAYER_CITY_PRESETS.some((c) => c.label === prayerPrefs.cityLabel) && (
+                        <option value="__custom__">{prayerPrefs.cityLabel}</option>
+                      )}
+                      {PRAYER_CITY_PRESETS.map((city) => (
+                        <option key={city.label} value={city.label}>
+                          {city.label}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      className="mew-prayer-loc-btn"
+                      disabled={locatingPrayer}
+                      onClick={handleUseCurrentLocationForPrayer}
+                      title="Detect coordinates locally"
+                    >
+                      <MapPinIcon size={13} weight="bold" />
+                      {locatingPrayer ? "…" : "Locate"}
+                    </button>
+                  </div>
+
+                  <div className="mew-prayer-row">
+                    <select
+                      aria-label="Calculation method"
+                      className="mew-prayer-select"
+                      value={prayerPrefs.method}
+                      onChange={(e) => updatePrayerPrefs({ method: e.target.value as PrayerCalcMethod })}
+                    >
+                      <option value="ISNA">ISNA (North America)</option>
+                      <option value="MWL">MWL (Global)</option>
+                      <option value="Egyptian">Egyptian</option>
+                      <option value="UmmAlQura">Umm al-Qura</option>
+                      <option value="Karachi">Karachi</option>
+                    </select>
+                    <select
+                      aria-label="Asr juristic school"
+                      className="mew-prayer-select mew-prayer-select--sm"
+                      value={prayerPrefs.asrSchool}
+                      onChange={(e) => updatePrayerPrefs({ asrSchool: e.target.value as AsrSchool })}
+                    >
+                      <option value="Standard">Standard Asr</option>
+                      <option value="Hanafi">Hanafi Asr</option>
+                    </select>
+                  </div>
+
+                  <label className="mew-prayer-protect">
+                    <span>Protect 15m prayer windows in schedule</span>
+                    <input
+                      type="checkbox"
+                      checked={prayerPrefs.protectWindows}
+                      onChange={(e) => updatePrayerPrefs({ protectWindows: e.target.checked })}
+                    />
+                  </label>
+
+                  {prayerLocNote && <p className="mew-prayer-note">{prayerLocNote}</p>}
+
+                  {todayPrayerSchedule && (
+                    <section className="mew-prayer-times" aria-label="Today's calculated prayer times">
+                      <span>
+                        <b>Fajr</b> {formatPrayerClock12h(todayPrayerSchedule.fajr)}
+                      </span>
+                      <span>
+                        <b>Dhuhr</b> {formatPrayerClock12h(todayPrayerSchedule.dhuhr)}
+                      </span>
+                      <span>
+                        <b>Asr</b> {formatPrayerClock12h(todayPrayerSchedule.asr)}
+                      </span>
+                      <span>
+                        <b>Maghrib</b> {formatPrayerClock12h(todayPrayerSchedule.maghrib)}
+                      </span>
+                      <span>
+                        <b>Isha</b> {formatPrayerClock12h(todayPrayerSchedule.isha)}
+                      </span>
+                    </section>
+                  )}
+                </div>
+              )}
+
               <div className="mew-memory-block">
                 <div className="mew-memory-head">
                   <strong>Memory folders</strong>
@@ -1853,6 +2176,48 @@ export function MewPill({
                         </button>
                       </div>
 
+                      {turn.pendingPlan &&
+                        (turn.pendingPlan.status === "pending" || turn.pendingPlan.status === "applying") && (
+                          <section className="mew-plan-card" aria-label="Proposed day plan">
+                            <div className="mew-plan-head">
+                              <CalendarBlankIcon size={14} weight="bold" />
+                              <span>
+                                Day plan · {formatFriendlyDate(turn.pendingPlan.date, "Today")}
+                              </span>
+                            </div>
+                            <ul className="mew-plan-list">
+                              {turn.pendingPlan.blocks.map((block) => (
+                                <li key={`${block.start}-${block.end}-${block.title}`} className="mew-plan-item">
+                                  <span className="mew-plan-time">
+                                    {formatClockRange(block.start, block.end)}
+                                  </span>
+                                  <span className="mew-plan-title">{block.title}</span>
+                                </li>
+                              ))}
+                            </ul>
+                            <div className="mew-plan-actions">
+                              <button
+                                type="button"
+                                className="mew-save-btn mew-plan-apply"
+                                disabled={turn.pendingPlan.status === "applying"}
+                                onClick={() => void handleApplyDayPlan(turn.id)}
+                              >
+                                {turn.pendingPlan.status === "applying"
+                                  ? "Applying…"
+                                  : `Apply plan (${turn.pendingPlan.blocks.length})`}
+                              </button>
+                              <button
+                                type="button"
+                                className="mew-text-btn"
+                                disabled={turn.pendingPlan.status === "applying"}
+                                onClick={() => handleDismissDayPlan(turn.id)}
+                              >
+                                Dismiss
+                              </button>
+                            </div>
+                          </section>
+                        )}
+
                       {turn.badges.length > 0 && (
                         <div className="mew-badges">
                           {turn.badges.map((badge) => (
@@ -1932,6 +2297,22 @@ export function MewPill({
             </>
           )}
         </section>
+      )}
+
+      {/* QUIET CONTEXT SPARK — One subtle situational whisper above the fresh pill */}
+      {contextSpark && !showStage && (
+        <button
+          type="button"
+          className={`mew-spark mew-spark--${contextSpark.accent}`}
+          onClick={() => {
+            haptic("light");
+            getPlayer().unlock();
+            void executeAgentTurn({ text: contextSpark.prompt, originWasVoice: false });
+          }}
+        >
+          <SparkleIcon size={13} weight="fill" aria-hidden="true" />
+          <span>{contextSpark.text}</span>
+        </button>
       )}
 
       {/* THE ICONIC MEW PILL — Always present, reactive, voice-first */}
@@ -2075,7 +2456,7 @@ export function MewPill({
             onClick={() => setSettingsOpen((v) => !v)}
           >
             <SlidersHorizontalIcon size={19} />
-            {prefs.search && <span className="mew-dot" aria-hidden="true" />}
+            {(prefs.search || prayerPrefs.enabled) && <span className="mew-dot" aria-hidden="true" />}
           </button>
         )}
 

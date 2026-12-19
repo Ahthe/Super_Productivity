@@ -52,10 +52,29 @@ export type AllowedAmbienceSound = (typeof ALLOWED_AMBIENCE_SOUNDS)[number];
 export const ALLOWED_FOCUS_COMMANDS = ["pause", "resume", "finish", "cancel"] as const;
 export type AllowedFocusCommand = (typeof ALLOWED_FOCUS_COMMANDS)[number];
 
+export type MewPlannedBlock = {
+  title: string;
+  start: string;
+  end: string;
+  taskQuery?: string | null;
+};
+
 export type MewAgentAction =
   | { type: "complete_task"; query: string }
   | { type: "open_view"; target: AllowedViewTarget }
   | { type: "create_calendar_block"; title: string; date?: string | null; start: string; end: string }
+  | { type: "reschedule_task"; query: string; date?: string | null; start?: string | null; end?: string | null }
+  | { type: "rollover_tasks"; category?: string | null; fromDate?: string | null; toDate: string }
+  | { type: "reschedule_calendar_block"; query: string; date?: string | null; start: string; end?: string | null }
+  | { type: "plan_day_blocks"; date?: string | null; blocks: MewPlannedBlock[] }
+  | {
+      type: "save_reflection";
+      date?: string | null;
+      wins?: string[];
+      lesson?: string | null;
+      tomorrowIntention?: string | null;
+      text?: string | null;
+    }
   | { type: "log_calories"; calories: number; label?: string; proteinG?: number; date?: string | null }
   | {
       type: "log_workout";
@@ -309,6 +328,104 @@ function sanitizeActions(rawActions: unknown): MewAgentAction[] {
           ...(date ? { date } : {}),
         });
       }
+    } else if (rec.type === "reschedule_task" && typeof rec.query === "string") {
+      const query = rec.query.replace(/\s+/g, " ").trim().slice(0, 120);
+      const date = isValidIsoDate(rec.date) ? rec.date : null;
+      const start = isValidTimeHHMM(rec.start) ? rec.start : null;
+      const end = start && isValidTimeHHMM(rec.end) && rec.end !== start ? rec.end : null;
+      if (query && (date || start)) {
+        actions.push({
+          type: "reschedule_task",
+          query,
+          ...(date ? { date } : {}),
+          ...(start ? { start } : {}),
+          ...(end ? { end } : {}),
+        });
+      }
+    } else if (rec.type === "rollover_tasks") {
+      const toDate = isValidIsoDate(rec.toDate) ? rec.toDate : isValidIsoDate(rec.date) ? rec.date : null;
+      const fromDate = isValidIsoDate(rec.fromDate) ? rec.fromDate : null;
+      const category =
+        typeof rec.category === "string" && rec.category.trim()
+          ? rec.category.replace(/\s+/g, " ").trim().replace(/^#/, "").slice(0, 48)
+          : null;
+      if (toDate) {
+        actions.push({
+          type: "rollover_tasks",
+          toDate,
+          ...(fromDate ? { fromDate } : {}),
+          ...(category ? { category } : {}),
+        });
+      }
+    } else if (rec.type === "reschedule_calendar_block" && typeof rec.query === "string") {
+      const query = rec.query.replace(/\s+/g, " ").trim().slice(0, 120);
+      const start = isValidTimeHHMM(rec.start) ? rec.start : null;
+      const end = start && isValidTimeHHMM(rec.end) && rec.end !== start ? rec.end : null;
+      const date = isValidIsoDate(rec.date) ? rec.date : null;
+      if (query && start) {
+        actions.push({
+          type: "reschedule_calendar_block",
+          query,
+          start,
+          ...(end ? { end } : {}),
+          ...(date ? { date } : {}),
+        });
+      }
+    } else if (rec.type === "plan_day_blocks" && Array.isArray(rec.blocks)) {
+      const date = isValidIsoDate(rec.date) ? rec.date : null;
+      const blocks: MewPlannedBlock[] = [];
+      for (const rawBlock of rec.blocks) {
+        if (blocks.length >= 8) break;
+        if (!rawBlock || typeof rawBlock !== "object" || Array.isArray(rawBlock)) continue;
+        const b = rawBlock as Record<string, unknown>;
+        const title = typeof b.title === "string" ? b.title.replace(/\s+/g, " ").trim().slice(0, 100) : "";
+        const start = isValidTimeHHMM(b.start) ? b.start : null;
+        const end = isValidTimeHHMM(b.end) ? b.end : null;
+        if (!title || !start || !end || start === end) continue;
+        const taskQuery =
+          typeof b.taskQuery === "string" && b.taskQuery.trim()
+            ? b.taskQuery.replace(/\s+/g, " ").trim().slice(0, 100)
+            : null;
+        blocks.push({ title, start, end, ...(taskQuery ? { taskQuery } : {}) });
+      }
+      if (blocks.length > 0) {
+        actions.push({
+          type: "plan_day_blocks",
+          ...(date ? { date } : {}),
+          blocks,
+        });
+      }
+    } else if (rec.type === "save_reflection") {
+      const date = isValidIsoDate(rec.date) ? rec.date : null;
+      const wins = Array.isArray(rec.wins)
+        ? rec.wins
+            .filter((w): w is string => typeof w === "string")
+            .map((w) => w.replace(/\s+/g, " ").trim().slice(0, 120))
+            .filter(Boolean)
+            .slice(0, 4)
+        : [];
+      const lesson =
+        typeof rec.lesson === "string" && rec.lesson.trim()
+          ? rec.lesson.replace(/\s+/g, " ").trim().slice(0, 180)
+          : null;
+      const tomorrowIntention =
+        typeof rec.tomorrowIntention === "string" && rec.tomorrowIntention.trim()
+          ? rec.tomorrowIntention.replace(/\s+/g, " ").trim().slice(0, 180)
+          : null;
+      const text =
+        typeof rec.text === "string" && rec.text.trim()
+          ? rec.text.trim().slice(0, 400)
+          : null;
+      if (wins.length > 0 || lesson || tomorrowIntention || text) {
+        actions.push({
+          type: "save_reflection",
+          ...(date ? { date } : {}),
+          ...(wins.length ? { wins } : {}),
+          ...(lesson ? { lesson } : {}),
+          ...(tomorrowIntention ? { tomorrowIntention } : {}),
+          ...(text ? { text } : {}),
+        });
+      }
     } else if (rec.type === "log_calories") {
       const cal = typeof rec.calories === "number" ? Math.round(rec.calories) : Number.NaN;
       if (Number.isFinite(cal) && cal >= 1 && cal <= 15000) {
@@ -558,6 +675,11 @@ export const GEMINI_RESPONSE_SCHEMA = {
               "complete_task",
               "open_view",
               "create_calendar_block",
+              "reschedule_task",
+              "rollover_tasks",
+              "reschedule_calendar_block",
+              "plan_day_blocks",
+              "save_reflection",
               "log_calories",
               "log_workout",
               "log_bodyweight",
@@ -571,8 +693,35 @@ export const GEMINI_RESPONSE_SCHEMA = {
           query: { type: "STRING", nullable: true },
           target: { type: "STRING", nullable: true, enum: [...ALLOWED_VIEW_TARGETS] },
           title: { type: "STRING", nullable: true, description: "Block or page title for create_calendar_block or create_page." },
-          start: { type: "STRING", nullable: true, description: "24h HH:mm start time for create_calendar_block." },
-          end: { type: "STRING", nullable: true, description: "24h HH:mm end time for create_calendar_block." },
+          start: { type: "STRING", nullable: true, description: "24h HH:mm start time." },
+          end: { type: "STRING", nullable: true, description: "24h HH:mm end time." },
+          category: { type: "STRING", nullable: true, description: "Optional category/goal filter for rollover_tasks." },
+          fromDate: { type: "STRING", nullable: true, description: "Source YYYY-MM-DD date for rollover_tasks." },
+          toDate: { type: "STRING", nullable: true, description: "Destination YYYY-MM-DD date for rollover_tasks." },
+          blocks: {
+            type: "ARRAY",
+            nullable: true,
+            description: "Proposed time blocks (2-8) for plan_day_blocks.",
+            items: {
+              type: "OBJECT",
+              properties: {
+                title: { type: "STRING" },
+                start: { type: "STRING" },
+                end: { type: "STRING" },
+                taskQuery: { type: "STRING", nullable: true },
+              },
+              required: ["title", "start", "end"],
+            },
+          },
+          wins: {
+            type: "ARRAY",
+            nullable: true,
+            items: { type: "STRING" },
+            description: "Confirmed daily wins for save_reflection.",
+          },
+          lesson: { type: "STRING", nullable: true, description: "Short muhasabah reflection line for save_reflection." },
+          tomorrowIntention: { type: "STRING", nullable: true, description: "Tomorrow's primary niyyah/focus for save_reflection." },
+          text: { type: "STRING", nullable: true, description: "Optional freeform 2-3 line reflection for save_reflection." },
           calories: { type: "NUMBER", nullable: true, description: "Calories eaten (kcal) for log_calories." },
           proteinG: { type: "NUMBER", nullable: true, description: "Optional grams of protein for log_calories." },
           label: { type: "STRING", nullable: true, description: "Optional short label for log_calories or start_focus." },
