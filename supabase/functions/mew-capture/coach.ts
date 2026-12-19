@@ -5,6 +5,7 @@ export { composeCoachPrompt, inferEdgeIntent, isMewIntent, type MewIntent };
 
 export type ParsedAssistantContext = {
   json: string;
+  raw: Record<string, unknown>;
   intent: MewIntent | null;
   hasSources: boolean;
   allowedAliases: string[] | null;
@@ -55,7 +56,7 @@ export function readAssistantContext(raw: unknown): ParsedAssistantContext | nul
   const intent = isMewIntent(obj.intent) ? obj.intent : null;
   const hasSources = Array.isArray(obj.sources) && obj.sources.length > 0;
   const allowedAliases = extractAllowedAliases(obj);
-  return { json, intent, hasSources, allowedAliases };
+  return { json, raw: obj, intent, hasSources, allowedAliases };
 }
 
 export function readContext(raw: unknown): string | null {

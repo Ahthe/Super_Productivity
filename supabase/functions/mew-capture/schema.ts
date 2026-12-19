@@ -170,6 +170,38 @@ export function isValidTimeHHMM(value: unknown): value is string {
   return h >= 0 && h <= 23 && m >= 0 && m <= 59;
 }
 
+/**
+ * Accepts strict 24h `HH:mm` as well as common model slips like `9:00`, `9:30 am`, `2:15 PM`, or `24:00`
+ * and normalizes them into strict 24h `HH:mm` so valid scheduled blocks are never silently dropped.
+ */
+export function normalizeTimeHHMM(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (isValidTimeHHMM(trimmed)) return trimmed;
+  if (trimmed === "24:00") return "23:59";
+  // Single-digit hour 24h ("9:00", "7:30")
+  const bare = /^(\d{1,2}):(\d{2})$/.exec(trimmed);
+  if (bare) {
+    const h = Number(bare[1]);
+    const m = Number(bare[2]);
+    if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+      return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+    }
+    return null;
+  }
+  // 12-hour clock ("9:00 AM", "2:30pm", "12 pm")
+  const ampm = /^@?(\d{1,2})(?::(\d{2}))?\s*(am|pm)$/i.exec(trimmed);
+  if (ampm) {
+    const h12 = Number(ampm[1]);
+    const m = Number(ampm[2] ?? 0);
+    if (h12 >= 1 && h12 <= 12 && m >= 0 && m <= 59) {
+      const h24 = (h12 % 12) + (ampm[3].toLowerCase() === "pm" ? 12 : 0);
+      return `${String(h24).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+    }
+  }
+  return null;
+}
+
 export function isValidTimeZone(value: unknown): value is string {
   if (typeof value !== "string") return false;
   const trimmed = value.trim();
@@ -316,8 +348,8 @@ function sanitizeActions(rawActions: unknown): MewAgentAction[] {
       }
     } else if (rec.type === "create_calendar_block" && typeof rec.title === "string") {
       const title = rec.title.replace(/\s+/g, " ").trim().slice(0, 120);
-      const start = isValidTimeHHMM(rec.start) ? rec.start : null;
-      const end = isValidTimeHHMM(rec.end) ? rec.end : null;
+      const start = normalizeTimeHHMM(rec.start);
+      const end = normalizeTimeHHMM(rec.end);
       if (title && start && end && start !== end) {
         const date = isValidIsoDate(rec.date) ? rec.date : null;
         actions.push({
@@ -331,8 +363,9 @@ function sanitizeActions(rawActions: unknown): MewAgentAction[] {
     } else if (rec.type === "reschedule_task" && typeof rec.query === "string") {
       const query = rec.query.replace(/\s+/g, " ").trim().slice(0, 120);
       const date = isValidIsoDate(rec.date) ? rec.date : null;
-      const start = isValidTimeHHMM(rec.start) ? rec.start : null;
-      const end = start && isValidTimeHHMM(rec.end) && rec.end !== start ? rec.end : null;
+      const start = normalizeTimeHHMM(rec.start);
+      const rawEnd = normalizeTimeHHMM(rec.end);
+      const end = start && rawEnd && rawEnd !== start ? rawEnd : null;
       if (query && (date || start)) {
         actions.push({
           type: "reschedule_task",
@@ -359,8 +392,9 @@ function sanitizeActions(rawActions: unknown): MewAgentAction[] {
       }
     } else if (rec.type === "reschedule_calendar_block" && typeof rec.query === "string") {
       const query = rec.query.replace(/\s+/g, " ").trim().slice(0, 120);
-      const start = isValidTimeHHMM(rec.start) ? rec.start : null;
-      const end = start && isValidTimeHHMM(rec.end) && rec.end !== start ? rec.end : null;
+      const start = normalizeTimeHHMM(rec.start);
+      const rawEnd = normalizeTimeHHMM(rec.end);
+      const end = start && rawEnd && rawEnd !== start ? rawEnd : null;
       const date = isValidIsoDate(rec.date) ? rec.date : null;
       if (query && start) {
         actions.push({
@@ -379,8 +413,8 @@ function sanitizeActions(rawActions: unknown): MewAgentAction[] {
         if (!rawBlock || typeof rawBlock !== "object" || Array.isArray(rawBlock)) continue;
         const b = rawBlock as Record<string, unknown>;
         const title = typeof b.title === "string" ? b.title.replace(/\s+/g, " ").trim().slice(0, 100) : "";
-        const start = isValidTimeHHMM(b.start) ? b.start : null;
-        const end = isValidTimeHHMM(b.end) ? b.end : null;
+        const start = normalizeTimeHHMM(b.start);
+        const end = normalizeTimeHHMM(b.end);
         if (!title || !start || !end || start === end) continue;
         const taskQuery =
           typeof b.taskQuery === "string" && b.taskQuery.trim()

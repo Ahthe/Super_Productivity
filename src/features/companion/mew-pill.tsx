@@ -51,6 +51,7 @@ import {
   type Answer,
   addProposalsWithUndo,
   applyDayPlanFromMew,
+  buildLocalDayPlanFromWorkspace,
   buildMewContextSpark,
   completeTaskInWorkspace,
   contextForMew,
@@ -65,6 +66,7 @@ import {
   rolloverTasksFromMew,
   saveReflectionFromMew,
   setAmbienceFromMew,
+  shouldSynthesizeLocalDayPlan,
   startFocusFromMew,
   taskLine,
 } from "./mew-context";
@@ -1260,6 +1262,23 @@ export function MewPill({
               });
             }
           }
+        }
+      }
+
+      // Guaranteed safety net: if the user asked to plan their day / add focus blocks (or Mew
+      // claimed it mapped them out) and no `plan_day_blocks` card arrived, build a salah-aware plan locally!
+      if (
+        !pendingPlan &&
+        !badges.some((b) => b.kind === "added") &&
+        shouldSynthesizeLocalDayPlan(transcript, data.reply)
+      ) {
+        const synthesized = buildLocalDayPlanFromWorkspace(localDate, activeDocId() ?? "", transcript, readLiveContent);
+        if (synthesized && synthesized.blocks.length > 0) {
+          pendingPlan = {
+            date: synthesized.date,
+            blocks: synthesized.blocks,
+            status: "pending",
+          };
         }
       }
 

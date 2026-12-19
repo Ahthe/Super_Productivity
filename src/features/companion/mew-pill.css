@@ -879,11 +879,15 @@
 
 .mew-plan-list {
   margin: 0;
-  padding: 0;
+  padding: 0 2px 0 0;
   list-style: none;
   display: flex;
   flex-direction: column;
   gap: 5px;
+  max-height: 210px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
 }
 
 .mew-plan-item {

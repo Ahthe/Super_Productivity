@@ -1,4 +1,12 @@
 import { composeCoachPrompt, inferEdgeIntent, readAssistantContext, type ParsedAssistantContext } from "./coach.ts";
+import {
+  buildSalahAwareDayPlan,
+  isDayPlanningQuery,
+  planCrossesPrayerWindow,
+  replyClaimsDayPlan,
+  type PlannerPrayerTimes,
+  type PlannerTaskInput,
+} from "./planner.ts";
 // ============================================================================
 // Supabase Edge Function: mew-capture (Mew Voice Agent + Neural TTS backend)
 //
@@ -536,7 +544,11 @@ export async function handleMewCapture(
   };
 
   const llmStartedAt = now();
+  const isPlanningTurn = input.kind === "text" && isDayPlanningQuery(input.text);
   let activeThinkingMode = initialThinkingModeForModel(model);
+  if (isPlanningTurn && activeThinkingMode === "minimal") {
+    activeThinkingMode = "low";
+  }
   let geminiRes: Response;
   try {
     while (true) {
@@ -667,6 +679,95 @@ export async function handleMewCapture(
       502,
       cors.headers,
     );
+  }
+
+  // 8b. Server-side Day Plan Hallucination & Salah Guardrail:
+  // If the user asked to plan their day / create focus blocks (or Mew claimed it mapped them out)
+  // and the model omitted `plan_day_blocks`, crossed a protected prayer window, or dropped most tasks,
+  // deterministically synthesize a clean, salah-aware day plan covering all open tasks.
+  if (assistantCtx && validated.transcript) {
+    const queryForPlan = input.kind === "text" ? input.text : validated.transcript;
+    const wantsDayPlan =
+      isDayPlanningQuery(queryForPlan) ||
+      isDayPlanningQuery(validated.transcript) ||
+      replyClaimsDayPlan(validated.reply);
+    const hasTaskOrBlockWrite =
+      validated.tasks.length > 0 ||
+      Boolean(
+        validated.actions?.some(
+          (a) =>
+            a.type === "create_calendar_block" ||
+            a.type === "reschedule_task" ||
+            a.type === "reschedule_calendar_block",
+        ),
+      );
+    if (wantsDayPlan && !hasTaskOrBlockWrite) {
+      const rawCtx = assistantCtx.raw;
+      const rawSample = Array.isArray(rawCtx.sample) ? rawCtx.sample : [];
+      const openTasks: PlannerTaskInput[] = rawSample
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+        .filter((item) => item.checked !== true && typeof item.task === "string" && item.task.trim().length > 0)
+        .map((item) => ({
+          title: String(item.task),
+          alias: typeof item.alias === "string" ? item.alias : null,
+          date: typeof item.date === "string" ? item.date : null,
+        }));
+
+      const rawPrayer =
+        rawCtx.prayerTimes && typeof rawCtx.prayerTimes === "object"
+          ? (rawCtx.prayerTimes as Record<string, unknown>)
+          : null;
+      const prayerTimes: PlannerPrayerTimes | null =
+        rawPrayer &&
+        typeof rawPrayer.fajr === "string" &&
+        typeof rawPrayer.dhuhr === "string" &&
+        typeof rawPrayer.asr === "string" &&
+        typeof rawPrayer.maghrib === "string" &&
+        typeof rawPrayer.isha === "string"
+          ? {
+              fajr: rawPrayer.fajr,
+              sunrise: typeof rawPrayer.sunrise === "string" ? rawPrayer.sunrise : undefined,
+              dhuhr: rawPrayer.dhuhr,
+              asr: rawPrayer.asr,
+              maghrib: rawPrayer.maghrib,
+              isha: rawPrayer.isha,
+            }
+          : null;
+
+      const existingActions = validated.actions ?? [];
+      const existingPlan = existingActions.find((a) => a.type === "plan_day_blocks");
+      const shouldSynthesize =
+        openTasks.length > 0 &&
+        (!existingPlan ||
+          planCrossesPrayerWindow(existingPlan.blocks, prayerTimes) ||
+          (openTasks.length >= 4 && existingPlan.blocks.length < Math.ceil(openTasks.length * 0.65)));
+
+      if (shouldSynthesize) {
+        const currentTime = typeof rawCtx.time === "string" ? rawCtx.time : null;
+        const plan = buildSalahAwareDayPlan({
+          tasks: openTasks,
+          date: input.localDate,
+          currentTimeHHMM: currentTime,
+          queryText: queryForPlan,
+          prayerTimes,
+        });
+        if (plan.blocks.length > 0) {
+          const otherActions = existingActions.filter((a) => a.type !== "plan_day_blocks");
+          validated = {
+            ...validated,
+            actions: [
+              ...otherActions,
+              {
+                type: "plan_day_blocks",
+                date: plan.date,
+                blocks: plan.blocks,
+              },
+            ],
+            clarification: null,
+          };
+        }
+      }
+    }
   }
 
   const llmDurMs = Math.max(0, now() - llmStartedAt);

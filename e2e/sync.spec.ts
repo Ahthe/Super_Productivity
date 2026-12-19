@@ -1383,5 +1383,23 @@ test("Mew day plan atomically time-blocks all paper tasks with fuzzy matching, s
     await expect(page.getByText("Undone")).toBeVisible();
     await expect(editor).toContainText("Thajjud, Zikr, Reading Quran and Short Duas 5:00–5:35 AM");
     await expect(editor).toContainText("Start revising leetcode 7:00–8:00 PM");
+
+    // Hallucination safety net: even if edge returns EMPTY actions with a planning reply,
+    // Mew STILL renders the salah-aware Day Plan Preview Card covering all 4 tasks!
+    await page.unroute("**/functions/v1/mew-capture");
+    await page.route("**/functions/v1/mew-capture",async route=>{
+      if(route.request().method()==="OPTIONS")return route.fulfill({headers,status:200});
+      const body=route.request().postDataJSON();
+      await route.fulfill({headers,json:{
+        transcript:body.text ?? "add the focus blocks plan out my day",
+        reply:"I have set up your daytime focus blocks for today around Fajr and your prayer windows.",
+        tasks:[],
+        actions:[],
+        clarification:null,
+      }});
+    });
+    await page.getByLabel("Ask Mew").fill("add the focus blocks plan out my day");
+    await page.getByRole("button",{name:"Send to Mew"}).click();
+    await expect(page.getByRole("button",{name:"Apply plan (4)"}).last()).toBeVisible();
   }finally{await ctx.close();await mock.stop()}
 });

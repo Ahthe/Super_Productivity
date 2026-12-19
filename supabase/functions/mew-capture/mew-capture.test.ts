@@ -1421,3 +1421,124 @@ test("23. validates reschedule, rollover, plan_day_blocks, and save_reflection a
     },
   ]);
 });
+
+test("24. normalizes flexible clock formats and synthesizes a complete salah-aware day plan when Gemini omits actions", async () => {
+  // 1. Flexible time formats ("9:00", "2:15 pm") are normalized instead of silently dropped
+  const flex = validateModelOutput({
+    transcript: "Plan my morning",
+    reply: "Here is your plan.",
+    tasks: [],
+    actions: [
+      {
+        type: "plan_day_blocks",
+        date: "2026-12-19",
+        blocks: [
+          { title: "Apply to 20 jobs", start: "9:00", end: "10:30" },
+          { title: "Outreach", start: "1:15 pm", end: "2:00 pm" },
+        ],
+      },
+    ],
+    clarification: null,
+  });
+  assert.deepEqual(flex.actions, [
+    {
+      type: "plan_day_blocks",
+      date: "2026-12-19",
+      blocks: [
+        { title: "Apply to 20 jobs", start: "09:00", end: "10:30" },
+        { title: "Outreach", start: "13:15", end: "14:00" },
+      ],
+    },
+  ]);
+
+  // 2. When Gemini hallucinates "I have set up your daytime focus blocks" with EMPTY actions,
+  //    the server synthesizes a complete, salah-aware plan covering all 13 tasks with Tahajjud pre-Fajr!
+  assert.equal(inferEdgeIntent("add the focus blocks plan out my day"), "coaching");
+  const mockHallucination: typeof fetch = async (input) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/auth/v1/user")) {
+      return new Response(JSON.stringify({ id: "user-plan-guard" }), { status: 200 });
+    }
+    return new Response(
+      JSON.stringify({
+        candidates: [{
+          content: {
+            parts: [{
+              text: JSON.stringify({
+                transcript: "add the focus blocks plan out my day",
+                reply: "I have set up your daytime focus blocks for today around Fajr and your prayer windows.",
+                tasks: [],
+                actions: [],
+                clarification: null,
+              }),
+            }],
+          },
+        }],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  };
+
+  const sample = [
+    { date: "2026-12-19", checked: false, task: "Thajjud, Zikr, Reading Quran and Short Duas", alias: "deen" },
+    { date: "2026-12-19", checked: false, task: "Apply to 20 jobs (Using New Tailoring Meathod)", alias: "career" },
+    { date: "2026-12-19", checked: false, task: "5 outreach emails", alias: "career" },
+    { date: "2026-12-19", checked: false, task: "Reach out to startup founder", alias: "career" },
+    { date: "2026-12-19", checked: false, task: "Apply to universities for day one CPT", alias: "career" },
+    { date: "2026-12-19", checked: false, task: "Email Trinity University on AI Masters", alias: "career" },
+    { date: "2026-12-19", checked: false, task: "Apply to Bay Atlantic University", alias: "career" },
+    { date: "2026-12-19", checked: false, task: "Update Indiana Wesleyan University application", alias: "career" },
+    { date: "2026-12-19", checked: false, task: "Reach out to Khugal", alias: "career" },
+    { date: "2026-12-19", checked: false, task: "Apply jobs at Steam & PI Website", alias: "career" },
+    { date: "2026-12-19", checked: false, task: "Walking 7000+ Steps", alias: "gym" },
+    { date: "2026-12-19", checked: false, task: "Study AI engineering (Git) & create roadmap", alias: "growth" },
+    { date: "2026-12-19", checked: false, task: "Start revising leetcode", alias: "growth" },
+  ];
+  const prayerTimes = {
+    date: "2026-12-19",
+    city: "New York, US",
+    method: "ISNA",
+    fajr: "05:50",
+    sunrise: "07:15",
+    dhuhr: "11:53",
+    asr: "14:15",
+    maghrib: "16:31",
+    isha: "17:55",
+  };
+
+  const res = await handleMewCapture(
+    makeAuthRequest({
+      text: "add the focus blocks plan out my day",
+      locale: "en-US",
+      timeZone: "America/New_York",
+      localDate: "2026-12-19",
+      assistant: {
+        intent: "coaching",
+        time: "01:08",
+        sample,
+        prayerTimes,
+      },
+    }),
+    BASE_ENV,
+    { fetchImpl: mockHallucination, rateLimiter: new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 10 }) },
+  );
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  const planAction = body.actions?.find((a: { type: string }) => a.type === "plan_day_blocks");
+  assert.ok(planAction, "server guardrail must synthesize plan_day_blocks when Gemini omits it");
+  assert.equal(planAction.blocks.length, 13, `expected all 13 tasks scheduled, got ${planAction.blocks.length}`);
+
+  const toMin = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
+  const tahajjud = planAction.blocks.find((b: { title: string }) => /Thajjud/i.test(b.title));
+  assert.ok(tahajjud && toMin(tahajjud.end) <= toMin("05:50"), `Tahajjud must finish before Fajr, got ${tahajjud?.start}-${tahajjud?.end}`);
+
+  // Zero blocks may cross Fajr, Dhuhr, Asr, Maghrib, or Isha!
+  const salahMins = ["05:50", "11:53", "14:15", "16:31", "17:55"].map(toMin);
+  for (const b of planAction.blocks as Array<{ title: string; start: string; end: string }>) {
+    const s = toMin(b.start);
+    const e = toMin(b.end);
+    for (const p of salahMins) {
+      assert.ok(!(s < p + 15 && p < e), `Block ${b.title} (${b.start}-${b.end}) must not cross prayer at ${p}`);
+    }
+  }
+});

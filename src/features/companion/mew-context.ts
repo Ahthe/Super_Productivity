@@ -148,7 +148,7 @@ export function classifyMewIntent(queryText?: string | null, hasSources = false)
   }
 
   if (
-    /\b(lazy|procrastinat\w*|slack\w*|unmotivated|don'?t feel like|skip(?:ping)?\s+(?:today|tomorrow|days?)|review my day|how did i do|what did i (?:do|finish|complete)|hold me accountable|scold me|pattern|missed|what do you remember|do you remember|plan my (?:day|afternoon|morning|evening|tomorrow)|schedule my (?:day|tasks|tomorrow)|(?:make|create)\s+(?:the\s+)?(?:focus|focal|time)\s*blocks|time[- ]?block\s+my\s+(?:day|afternoon|morning|evening|tasks)|muhasabah|evening (?:review|closeout|reflection)|wrap up my day|close out my day|what should i|how am i doing|briefing|overwhelmed|stressed|tired|anxious|calories?|kcal|ate|eaten|protein|workout|lifted|bench|squat|deadlift|pounds|lbs|body\s*weight|weighed|gym progress|weight progression)\b/.test(
+    /\b(lazy|procrastinat\w*|slack\w*|unmotivated|don'?t feel like|skip(?:ping)?\s+(?:today|tomorrow|days?)|review my day|how did i do|what did i (?:do|finish|complete)|hold me accountable|scold me|pattern|missed|what do you remember|do you remember|plan\s+(?:out\s+)?my\s+(?:day|afternoon|morning|evening|tomorrow|schedule)|schedule\s+(?:all\s+)?my\s+(?:day|open\s+tasks|tasks|tomorrow)|(?:add|make|create|set\s+up|build)\s+(?:the\s+|my\s+)?(?:focus|focal|time)\s*blocks\b|time[- ]?block\s+(?:my\s+)?(?:day|afternoon|morning|evening|tasks)|muhasabah|evening (?:review|closeout|reflection)|wrap up my day|close out my day|what should i|how am i doing|briefing|overwhelmed|stressed|tired|anxious|calories?|kcal|ate|eaten|protein|workout|lifted|bench|squat|deadlift|pounds|lbs|body\s*weight|weighed|gym progress|weight progression)\b/.test(
       cleaned,
     )
   ) {
@@ -2840,4 +2840,160 @@ export function buildMewContextSpark(now = new Date()): MewContextSpark | null {
   }
 
   return null;
+}
+
+const LOCAL_PLAN_QUERY_RE =
+  /\b(plan\s+(?:out\s+)?my\s+(?:day|afternoon|morning|evening|tomorrow|schedule)|(?:add|make|create|set\s+up|build)\s+(?:the\s+|my\s+)?(?:focus|focal|time)\s*blocks\b|time[- ]?block\s+(?:my\s+)?(?:day|afternoon|morning|evening|tasks)|schedule\s+(?:all\s+)?my\s+(?:open\s+)?tasks)\b/i;
+
+const LOCAL_PLAN_REPLY_RE =
+  /\b(mapped out your day|set up your (?:daytime )?focus blocks|scheduled your (?:day|tasks|focus blocks)|built your day plan|laid out your day)\b/i;
+
+export function shouldSynthesizeLocalDayPlan(transcript: string, reply?: string): boolean {
+  return LOCAL_PLAN_QUERY_RE.test(transcript) || (Boolean(reply) && LOCAL_PLAN_REPLY_RE.test(reply!));
+}
+
+/**
+ * Deterministic client-side salah-aware day-plan synthesizer used as a guaranteed fallback
+ * if the LLM ever replies that it mapped/set up focus blocks without emitting `plan_day_blocks`.
+ */
+export function buildLocalDayPlanFromWorkspace(
+  planDate: string,
+  activeDocId: string,
+  queryText?: string,
+  readLiveContent?: () => string | null,
+  now = new Date(),
+): { date: string; blocks: MewPlannedBlock[] } | null {
+  const store = getDefaultStore();
+  const liveText = readLiveContent?.();
+  const docs = store
+    .get(documentsAtom)
+    .filter((d) => !d.trashedAt)
+    .map((d) => (d.id === activeDocId ? hydrateDocWithLiveContent(d, liveText) : d));
+  const goalData = store.get(goalsAtom);
+  const activeDoc = docs.find((d) => d.id === activeDocId) ?? docs.find((d) => d.dateKey === planDate);
+  if (!activeDoc) return null;
+
+  const rawTasks = (activeDoc.tasks ?? [])
+    .filter((t) => !t.checked && t.title.trim())
+    .map((t) => ({
+      title: (timeRange(t.title)?.title ?? t.title).replace(/\s+#[^\s#]+$/, "").trim(),
+      alias: (
+        goalData.goals.find((g) => g.id === t.goalId) ?? goalData.categories.find((c) => c.id === t.categoryId)
+      )?.alias,
+    }))
+    .filter((t) => t.title.length > 0)
+    .slice(0, 16);
+
+  if (rawTasks.length === 0) return null;
+
+  const prayerPrefs = store.get(prayerPrefsAtom);
+  const prayerSched = prayerPrefs.enabled ? computeDailyPrayerTimes(prayerPrefs, planDate) : null;
+  const busy: Array<{ start: number; end: number }> = [];
+  if (prayerSched) {
+    busy.push(
+      { start: prayerSched.minutes.fajr, end: prayerSched.minutes.fajr + 20 },
+      { start: prayerSched.minutes.dhuhr, end: prayerSched.minutes.dhuhr + 45 },
+      { start: prayerSched.minutes.asr, end: prayerSched.minutes.asr + 20 },
+      { start: prayerSched.minutes.maghrib, end: prayerSched.minutes.maghrib + 25 },
+      { start: prayerSched.minutes.isha, end: prayerSched.minutes.isha + 20 },
+    );
+  }
+
+  const round5 = (m: number) => Math.ceil(m / 5) * 5;
+  const toHHMM = (m: number) => {
+    const c = Math.max(0, Math.min(23 * 60 + 59, Math.round(m)));
+    return `${String(Math.floor(c / 60)).padStart(2, "0")}:${String(c % 60).padStart(2, "0")}`;
+  };
+  const isTahajjud = (title: string) => /\b(tahaj+ud|thaj+ud|qiyam)\b/i.test(title);
+  const isGym = (title: string, alias?: string) =>
+    (alias ?? "").toLowerCase() === "gym" || /\b(walk(?:ing)?|steps|gym|workout|run|lift|cardio)\b/i.test(title);
+  const isQuick = (title: string) =>
+    /\b(email|reach out|message|dm|call|update|follow up|reply|check|submit|send)\b/i.test(title) &&
+    !/\b(\d{2,}\s*(?:jobs|roles|applications))\b/i.test(title);
+  const estDur = (title: string, alias?: string) => {
+    const l = title.toLowerCase();
+    if (isTahajjud(l)) return 30;
+    if (isGym(l, alias)) return 50;
+    if (/\b(20|15|10)\s*(?:jobs|roles|applications)\b/.test(l)) return 90;
+    if (/\b(apply\s+to\s+universit|roadmap|study|deep\s*work|project|build)\b/.test(l)) return 65;
+    if (/\b(leetcode|dsa|algorithm|revise|revising|coding|practice)\b/.test(l)) return 60;
+    if (/\b(\d+\s*outreach|outreach\s+emails)\b/.test(l)) return 45;
+    if (isQuick(l)) return 25;
+    if (/\b(apply|application)\b/.test(l)) return 40;
+    return 45;
+  };
+  const rankOf = (title: string, alias?: string) => {
+    const l = title.toLowerCase();
+    const c = (alias ?? "").toLowerCase();
+    if (isTahajjud(l)) return 0;
+    if (c === "deen" || /\b(quran|zikr|dhikr|dua)\b/.test(l)) return 1;
+    if (/\b(20|15|10)\s*(?:jobs|roles)\b/.test(l)) return 2;
+    if (c === "career" || /\b(apply|outreach|reach out|email|university|application|founder)\b/.test(l)) return 3;
+    if (isGym(l, alias)) return 5;
+    return 4;
+  };
+
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  const explicit = (queryText ?? "").toLowerCase().match(
+    /\b(?:wake(?: up)?|start(?:ing)?|from)\s+(?:at\s+|around\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i,
+  );
+  let defaultStart =
+    nowMin >= 6 * 60 && nowMin < 20 * 60 ? round5(Math.max(nowMin + 10, 7 * 60)) : 9 * 60;
+  if (explicit) {
+    const h = (Number(explicit[1]) % 12) + (explicit[3].toLowerCase() === "pm" ? 12 : 0);
+    defaultStart = h * 60 + Number(explicit[2] ?? 0);
+  } else if (/\bafter\s+fajr\b/i.test(queryText ?? "") && prayerSched) {
+    defaultStart = round5(prayerSched.minutes.fajr + 25);
+  }
+  if (!prayerSched && defaultStart < 12 * 60) {
+    busy.push({ start: 12 * 60 + 30, end: 13 * 60 + 10 });
+  }
+
+  const blocks: MewPlannedBlock[] = [];
+  const placed = new Set<number>();
+  const canPreFajr = nowMin < 5 * 60 + 15 || nowMin >= 21 * 60;
+  if (canPreFajr) {
+    rawTasks.forEach((t, i) => {
+      if (!isTahajjud(t.title)) return;
+      const endMin = prayerSched ? Math.max(4 * 60 + 30, prayerSched.minutes.fajr - 5) : 5 * 60 + 35;
+      const startMin = Math.max(4 * 60, endMin - 30);
+      blocks.push({ title: t.title, taskQuery: t.title, start: toHHMM(startMin), end: toHHMM(endMin) });
+      busy.push({ start: startMin, end: endMin + 5 });
+      placed.add(i);
+    });
+  }
+
+  const remaining = rawTasks
+    .map((task, idx) => ({ task, idx, rank: rankOf(task.title, task.alias) }))
+    .filter((x) => !placed.has(x.idx))
+    .sort((a, b) => a.rank - b.rank || a.idx - b.idx);
+
+  const dayEnd = 22 * 60 + 30;
+  const totalEst = remaining.reduce((acc, r) => acc + estDur(r.task.title, r.task.alias), 0);
+  const tight = totalEst + remaining.length * 15 > Math.max(120, dayEnd - defaultStart - 120);
+  let cursor = defaultStart;
+
+  for (const { task } of remaining) {
+    const base = estDur(task.title, task.alias);
+    const dur = tight && base > 45 ? Math.max(40, base - 15) : base;
+    const buf = tight && isQuick(task.title) ? 5 : tight ? 10 : 15;
+    const findSlot = (d: number) => {
+      let c = round5(cursor);
+      while (c + d <= dayEnd) {
+        const e = c + d;
+        const hit = busy.find((b) => b.start < e && c < b.end);
+        if (!hit) return { start: c, end: e };
+        c = round5(hit.end + 5);
+      }
+      return null;
+    };
+    const slot = findSlot(dur) ?? (dur > 30 ? findSlot(25) : null);
+    if (!slot) continue;
+    blocks.push({ title: task.title, taskQuery: task.title, start: toHHMM(slot.start), end: toHHMM(slot.end) });
+    busy.push({ start: slot.start, end: slot.end });
+    cursor = round5(slot.end + buf);
+  }
+
+  blocks.sort((a, b) => a.start.localeCompare(b.start));
+  return blocks.length > 0 ? { date: planDate, blocks } : null;
 }
