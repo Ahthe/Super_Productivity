@@ -148,7 +148,7 @@ export function classifyMewIntent(queryText?: string | null, hasSources = false)
   }
 
   if (
-    /\b(lazy|procrastinat\w*|slack\w*|unmotivated|don'?t feel like|skip(?:ping)?\s+(?:today|tomorrow|days?)|review my day|how did i do|what did i (?:do|finish|complete)|hold me accountable|scold me|pattern|missed|what do you remember|do you remember|plan my (?:day|afternoon|morning|evening)|time[- ]?block my (?:day|afternoon|morning|evening)|muhasabah|evening (?:review|closeout|reflection)|wrap up my day|close out my day|what should i|how am i doing|briefing|overwhelmed|stressed|tired|anxious|calories?|kcal|ate|eaten|protein|workout|lifted|bench|squat|deadlift|pounds|lbs|body\s*weight|weighed|gym progress|weight progression)\b/.test(
+    /\b(lazy|procrastinat\w*|slack\w*|unmotivated|don'?t feel like|skip(?:ping)?\s+(?:today|tomorrow|days?)|review my day|how did i do|what did i (?:do|finish|complete)|hold me accountable|scold me|pattern|missed|what do you remember|do you remember|plan my (?:day|afternoon|morning|evening|tomorrow)|schedule my (?:day|tasks|tomorrow)|(?:make|create)\s+(?:the\s+)?(?:focus|focal|time)\s*blocks|time[- ]?block\s+my\s+(?:day|afternoon|morning|evening|tasks)|muhasabah|evening (?:review|closeout|reflection)|wrap up my day|close out my day|what should i|how am i doing|briefing|overwhelmed|stressed|tired|anxious|calories?|kcal|ate|eaten|protein|workout|lifted|bench|squat|deadlift|pounds|lbs|body\s*weight|weighed|gym progress|weight progression)\b/.test(
       cleaned,
     )
   ) {
@@ -474,7 +474,32 @@ export function contextForMew(share: boolean, opts: MewContextOptions = {}) {
     .filter((t) => t.date && t.date > today)
     .sort((a, b) => (a.date ?? "").localeCompare(b.date ?? ""))
     .slice(0, 4);
-  const sample = [...todays.slice(0, 10), ...older.slice(0, 3), ...open.filter((t) => !t.date).slice(0, 2)];
+  const activeOpen = activeDoc
+    ? (activeDoc.tasks ?? [])
+        .filter((t) => !t.checked)
+        .map((t) => ({
+          date: activeDoc.scheduleDates?.[t.id] ?? activeDoc.dateKey ?? null,
+          checked: false,
+          task: t.title.slice(0, 100),
+          alias: (
+            data.goals.find((g) => g.id === t.goalId) ?? data.categories.find((c) => c.id === t.categoryId)
+          )?.alias.slice(0, 36),
+        }))
+    : [];
+  const seenSample = new Set<string>();
+  const sample: typeof todays = [];
+  for (const item of [
+    ...activeOpen.slice(0, 15),
+    ...todays.slice(0, 12),
+    ...older.slice(0, 4),
+    ...open.filter((t) => !t.date).slice(0, 3),
+  ]) {
+    const key = `${item.date ?? ""}|${item.task}`;
+    if (seenSample.has(key)) continue;
+    seenSample.add(key);
+    sample.push(item);
+    if (sample.length >= 16) break;
+  }
   return {
     ...base,
     ...(compactAvailability ? { availability: compactAvailability } : {}),
