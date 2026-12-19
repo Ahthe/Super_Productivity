@@ -38,9 +38,24 @@ export const ALLOWED_VIEW_TARGETS = [
 
 export type AllowedViewTarget = (typeof ALLOWED_VIEW_TARGETS)[number];
 
+export const ALLOWED_AMBIENCE_SOUNDS = [
+  "rain",
+  "rain_fire",
+  "brown",
+  "fireplace",
+  "forest",
+  "off",
+] as const;
+
+export type AllowedAmbienceSound = (typeof ALLOWED_AMBIENCE_SOUNDS)[number];
+
+export const ALLOWED_FOCUS_COMMANDS = ["pause", "resume", "finish", "cancel"] as const;
+export type AllowedFocusCommand = (typeof ALLOWED_FOCUS_COMMANDS)[number];
+
 export type MewAgentAction =
   | { type: "complete_task"; query: string }
   | { type: "open_view"; target: AllowedViewTarget }
+  | { type: "create_calendar_block"; title: string; date?: string | null; start: string; end: string }
   | { type: "log_calories"; calories: number; label?: string; proteinG?: number; date?: string | null }
   | {
       type: "log_workout";
@@ -51,7 +66,10 @@ export type MewAgentAction =
       date?: string | null;
     }
   | { type: "log_bodyweight"; weightLbs: number; date?: string | null }
-  | { type: "start_focus"; minutes: number; label?: string }
+  | { type: "start_focus"; minutes: number; label?: string; deepWork?: boolean }
+  | { type: "control_focus"; command: AllowedFocusCommand }
+  | { type: "set_ambience"; sound: AllowedAmbienceSound }
+  | { type: "create_page"; title: string }
   | { type: "log_goal"; goal: string; amount: number; date?: string | null };
 
 export type MewCaptureInput =
@@ -255,6 +273,8 @@ export function validateCaptureInput(raw: unknown): MewCaptureInput {
 
 const VIEW_SET = new Set<string>(ALLOWED_VIEW_TARGETS);
 const MEMORY_BUCKET_SET = new Set<string>(ALLOWED_MEMORY_BUCKETS);
+const AMBIENCE_SET = new Set<string>(ALLOWED_AMBIENCE_SOUNDS);
+const FOCUS_CMD_SET = new Set<string>(ALLOWED_FOCUS_COMMANDS);
 
 export type ValidateOutputOptions = {
   allowedAliases?: string[] | null;
@@ -274,6 +294,20 @@ function sanitizeActions(rawActions: unknown): MewAgentAction[] {
       const target = rec.target.trim().toLowerCase();
       if (VIEW_SET.has(target)) {
         actions.push({ type: "open_view", target: target as AllowedViewTarget });
+      }
+    } else if (rec.type === "create_calendar_block" && typeof rec.title === "string") {
+      const title = rec.title.replace(/\s+/g, " ").trim().slice(0, 120);
+      const start = isValidTimeHHMM(rec.start) ? rec.start : null;
+      const end = isValidTimeHHMM(rec.end) ? rec.end : null;
+      if (title && start && end && start !== end) {
+        const date = isValidIsoDate(rec.date) ? rec.date : null;
+        actions.push({
+          type: "create_calendar_block",
+          title,
+          start,
+          end,
+          ...(date ? { date } : {}),
+        });
       }
     } else if (rec.type === "log_calories") {
       const cal = typeof rec.calories === "number" ? Math.round(rec.calories) : Number.NaN;
@@ -332,7 +366,33 @@ function sanitizeActions(rawActions: unknown): MewAgentAction[] {
           type: "start_focus",
           minutes: rawMin,
           ...(label ? { label } : {}),
+          ...(rec.deepWork === true ? { deepWork: true } : {}),
         });
+      }
+    } else if (rec.type === "control_focus" && typeof rec.command === "string") {
+      const command = rec.command.trim().toLowerCase();
+      if (FOCUS_CMD_SET.has(command)) {
+        actions.push({ type: "control_focus", command: command as AllowedFocusCommand });
+      }
+    } else if (rec.type === "set_ambience" && typeof rec.sound === "string") {
+      const normalized = rec.sound.trim().toLowerCase().replace(/[\s&-]+/g, "_");
+      const mapped =
+        normalized === "fire_rain" || normalized === "fire_and_rain" || normalized === "rain_and_fire"
+          ? "rain_fire"
+          : normalized === "fire"
+            ? "fireplace"
+            : normalized === "brown_noise"
+              ? "brown"
+              : normalized === "stop" || normalized === "mute" || normalized === "none"
+                ? "off"
+                : normalized;
+      if (AMBIENCE_SET.has(mapped)) {
+        actions.push({ type: "set_ambience", sound: mapped as AllowedAmbienceSound });
+      }
+    } else if (rec.type === "create_page" && typeof rec.title === "string") {
+      const title = rec.title.replace(/\s+/g, " ").trim().slice(0, 80);
+      if (title) {
+        actions.push({ type: "create_page", title });
       }
     } else if (rec.type === "log_goal" && typeof rec.goal === "string") {
       const goal = rec.goal.replace(/\s+/g, " ").trim().replace(/^#/, "").slice(0, 64);
@@ -497,15 +557,22 @@ export const GEMINI_RESPONSE_SCHEMA = {
             enum: [
               "complete_task",
               "open_view",
+              "create_calendar_block",
               "log_calories",
               "log_workout",
               "log_bodyweight",
               "start_focus",
+              "control_focus",
+              "set_ambience",
+              "create_page",
               "log_goal",
             ],
           },
           query: { type: "STRING", nullable: true },
           target: { type: "STRING", nullable: true, enum: [...ALLOWED_VIEW_TARGETS] },
+          title: { type: "STRING", nullable: true, description: "Block or page title for create_calendar_block or create_page." },
+          start: { type: "STRING", nullable: true, description: "24h HH:mm start time for create_calendar_block." },
+          end: { type: "STRING", nullable: true, description: "24h HH:mm end time for create_calendar_block." },
           calories: { type: "NUMBER", nullable: true, description: "Calories eaten (kcal) for log_calories." },
           proteinG: { type: "NUMBER", nullable: true, description: "Optional grams of protein for log_calories." },
           label: { type: "STRING", nullable: true, description: "Optional short label for log_calories or start_focus." },
@@ -514,9 +581,12 @@ export const GEMINI_RESPONSE_SCHEMA = {
           sets: { type: "NUMBER", nullable: true, description: "Number of sets for log_workout (default 3)." },
           reps: { type: "NUMBER", nullable: true, description: "Reps per set for log_workout (default 8)." },
           minutes: { type: "NUMBER", nullable: true, description: "Focus timer duration in minutes (1-180) for start_focus." },
+          deepWork: { type: "BOOLEAN", nullable: true, description: "True when user specifically asks for Deep Work mode." },
+          command: { type: "STRING", nullable: true, enum: [...ALLOWED_FOCUS_COMMANDS] },
+          sound: { type: "STRING", nullable: true, enum: [...ALLOWED_AMBIENCE_SOUNDS] },
           goal: { type: "STRING", nullable: true, description: "Existing supplied goal alias or name for log_goal." },
           amount: { type: "NUMBER", nullable: true, description: "Positive numeric amount completed for log_goal." },
-          date: { type: "STRING", nullable: true, description: "Optional YYYY-MM-DD date if logging for a specific day." },
+          date: { type: "STRING", nullable: true, description: "Optional YYYY-MM-DD date if scheduling or logging for a specific day." },
         },
         required: ["type"],
       },

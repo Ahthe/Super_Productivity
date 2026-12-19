@@ -50,8 +50,12 @@ import {
   addProposalsWithUndo,
   completeTaskInWorkspace,
   contextForMew,
+  controlFocusFromMew,
+  createCalendarBlockFromMew,
+  createPageFromMew,
   logGoalProgressFromMew,
   type MewViewTarget,
+  setAmbienceFromMew,
   startFocusFromMew,
   taskLine,
 } from "./mew-context";
@@ -224,6 +228,7 @@ async function resolveOptionalClient(owner: string | null) {
 export type MewCaptureProps = {
   destination: string;
   add: (text: string) => boolean;
+  applyContent?: (nextContent: string, userEvent?: string) => boolean;
   removeLines?: (lines: string[], ids: string[]) => boolean;
   completeLine?: (query: string, target?: Candidate) => { title: string; undo: () => boolean } | null;
   openView?: (target: MewViewTarget) => boolean;
@@ -232,7 +237,15 @@ export type MewCaptureProps = {
 
 type Mode = "ready" | "starting" | "listening" | "thinking" | "speaking" | "review";
 
-export function MewPill({ destination, add, removeLines, completeLine, openView, dismiss }: MewCaptureProps) {
+export function MewPill({
+  destination,
+  add,
+  applyContent,
+  removeLines,
+  completeLine,
+  openView,
+  dismiss,
+}: MewCaptureProps) {
   const signedIn = isAccountScope(scope);
   const owner = accountIdFromScope(scope);
 
@@ -883,6 +896,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
             docId,
             add,
             removeLines,
+            applyContent,
           );
           if (result.ok) {
             if (conflict) completionReply = "Added as requested. " + conflict;
@@ -971,6 +985,50 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
                 label: `Opened ${VIEW_LABELS[action.target]}`,
               });
             }
+          } else if (action.type === "create_calendar_block") {
+            const pages = store.get(documentsAtom);
+            const blockDate = action.date ?? localDate;
+            const timeLine = `${action.title} ${formatClockRange(action.start, action.end)}`;
+            const conflict = prefs.share
+              ? capacity(pages, manual, notes).conflict(
+                  [
+                    {
+                      date: blockDate,
+                      line:
+                        taskLine(
+                          { title: action.title, date: blockDate, start: action.start, end: action.end },
+                          [],
+                        ) ?? action.title,
+                    },
+                  ],
+                  blockDate,
+                )
+              : null;
+            const res = await createCalendarBlockFromMew({
+              title: action.title,
+              date: blockDate,
+              start: action.start,
+              end: action.end,
+            });
+            if (res.ok && res.block) {
+              if (conflict) completionReply = `Scheduled ${timeLine}. ${conflict}`;
+              badges.push({
+                id: crypto.randomUUID(),
+                kind: "added",
+                label: `Blocked ${res.block.title}`,
+                detail: [formatFriendlyDate(res.block.date, "Today"), formatClockRange(action.start, action.end)]
+                  .filter(Boolean)
+                  .join(" · "),
+                undo: res.undo,
+              });
+            } else {
+              badges.push({
+                id: crypto.randomUUID(),
+                kind: "warning",
+                label: "Couldn’t add calendar block",
+                detail: "Check start and end times.",
+              });
+            }
           } else if (action.type === "log_calories") {
             const res = logCalorieEntry({
               calories: action.calories,
@@ -1020,7 +1078,7 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
               badges.push({
                 id: crypto.randomUUID(),
                 kind: "opened",
-                label: `Started ${res.minutes}m Focus`,
+                label: `Started ${res.minutes}m ${action.deepWork ? "Deep Work" : "Focus"}`,
                 detail: res.label,
                 undo: res.undo,
               });
@@ -1030,6 +1088,36 @@ export function MewPill({ destination, add, removeLines, completeLine, openView,
                 kind: "warning",
                 label: "Focus timer already active",
                 detail: "Finish or pause your current session first.",
+              });
+            }
+          } else if (action.type === "control_focus") {
+            const res = controlFocusFromMew(action.command);
+            if (res.ok && res.label) {
+              badges.push({
+                id: crypto.randomUUID(),
+                kind: "opened",
+                label: res.label,
+                undo: res.undo,
+              });
+            }
+          } else if (action.type === "set_ambience") {
+            const res = await setAmbienceFromMew(action.sound);
+            if (res.ok && res.label) {
+              badges.push({
+                id: crypto.randomUUID(),
+                kind: "opened",
+                label: res.label,
+                undo: res.undo,
+              });
+            }
+          } else if (action.type === "create_page") {
+            const res = createPageFromMew(action.title);
+            if (res.ok && res.title) {
+              badges.push({
+                id: crypto.randomUUID(),
+                kind: res.existed ? "opened" : "added",
+                label: res.existed ? `Opened ${res.title}` : `Created page ${res.title}`,
+                undo: res.undo,
               });
             }
           } else if (action.type === "log_goal") {

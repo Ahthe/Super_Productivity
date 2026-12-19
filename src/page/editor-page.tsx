@@ -24,6 +24,7 @@ import { SystemMenu } from "../features/menu/system-menu";
 import { useDocumentPictureInPicture } from "../features/picture-in-picture/use-document-picture-in-picture";
 import { HoursDisplay } from "../features/time-display/hours-display";
 import { MewPill, type MewCaptureProps } from "../features/companion/mew-pill";
+import { minimalTextChange } from "../features/companion/task-format";
 import { BatcatButton } from "../features/companion/batcat-button";
 import { editorContentAtom } from "../utils/atoms/editor";
 import { Footer } from "../utils/components/footer";
@@ -401,6 +402,20 @@ export const EditorPage = () => {
                         selection: { anchor: end + task.length },
                         scrollIntoView: true,
                         userEvent: "input.paste",
+                      });
+                      return true;
+                    },
+                    applyContent: (nextContent, userEvent = "input.paste") => {
+                      const activeView = getEditorView();
+                      if (activeView !== view || !activeView.dom.isConnected || activeView.state.readOnly) return false;
+                      const currentText = activeView.state.doc.toString();
+                      const diff = minimalTextChange(currentText, nextContent);
+                      if (!diff) return true;
+                      activeView.dispatch({
+                        changes: diff,
+                        selection: { anchor: diff.from + diff.insert.length },
+                        scrollIntoView: true,
+                        userEvent,
                       });
                       return true;
                     },

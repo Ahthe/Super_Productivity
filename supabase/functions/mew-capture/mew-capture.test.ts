@@ -5,7 +5,7 @@ import {
   isSilentPcmWav,
   prepareAudioPayload,
 } from "./audio.ts";
-import { composeCoachPrompt } from "./coach.ts";
+import { composeCoachPrompt, inferEdgeIntent } from "./coach.ts";
 import {
   handleMewCapture,
   type MewCaptureEnv,
@@ -1333,4 +1333,34 @@ test("21. query-scoped prompt slicing shrinks greetings, fitness logs, and focus
   assert.equal(accountability.length, full.length, "broad accountability/review queries must retain full coaching prompt");
   assert.ok(fitness.includes("Fitness and energy"));
   assert.ok(focus.includes("start_focus"));
+});
+
+test("22. validates calendar block, ambience, focus control, and page actions and routes calendar focus blocks to capture", () => {
+  const intent = inferEdgeIntent("Create a focus block on my calendar from 7:00 p.m. to 8:00 p.m.");
+  assert.equal(intent, "capture");
+  const prompt = composeCoachPrompt(intent, { queryText: "Create a focus block on my calendar from 7:00 p.m. to 8:00 p.m." });
+  assert.ok(prompt.includes("create_calendar_block"), "capture prompt must instruct built-in calendar block creation");
+
+  const sanitized = validateModelOutput({
+    transcript: "Create a focus block on my calendar from 7pm to 8pm and play fire and rain",
+    reply: "Done — I added Focus block on your calendar from 7 to 8 PM and started Fire & Rain.",
+    tasks: [],
+    actions: [
+      { type: "create_calendar_block", title: "Focus block", date: "2026-12-18", start: "19:00", end: "20:00" },
+      { type: "create_calendar_block", title: "Invalid zero-length", start: "19:00", end: "19:00" },
+      { type: "set_ambience", sound: "fire and rain" },
+      { type: "set_ambience", sound: "stop" },
+      { type: "control_focus", command: "pause" },
+      { type: "create_page", title: "AWS Study Notes" },
+    ],
+    clarification: null,
+  });
+
+  assert.deepEqual(sanitized.actions, [
+    { type: "create_calendar_block", title: "Focus block", date: "2026-12-18", start: "19:00", end: "20:00" },
+    { type: "set_ambience", sound: "rain_fire" },
+    { type: "set_ambience", sound: "off" },
+    { type: "control_focus", command: "pause" },
+    { type: "create_page", title: "AWS Study Notes" },
+  ]);
 });

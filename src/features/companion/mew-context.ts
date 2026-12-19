@@ -7,16 +7,24 @@ import {
   trashedDocumentsAtom,
 } from "../../utils/atoms/multi-document";
 import { timeRange } from "../calendar/schedule";
+import { stamped } from "../calendar/local-time";
+import { storage as openCalendarDB } from "../calendar/storage";
+import type { Block } from "../calendar/timeline";
 import { buildMewFitnessSnapshot, fitnessAtom } from "../fitness/model";
+import { getAmbienceController, soundLabel } from "../focus/ambience-engine";
 import { computeElapsedMs, computeRemainingMs, getFocusController } from "../focus/timer-engine";
+import type { AmbienceSoundId } from "../focus/types";
 import { historicalActivityAtom } from "../goals/historical-activity";
-import { goalsAtom, progress } from "../goals/model";
+import { goalsAtom, progress, tags } from "../goals/model";
+import { parseTasks } from "../goals/parse";
 import { targetFor } from "../goals/targets";
 import { reconcile } from "../goals/tasks";
 import { registry } from "../modules/registry";
 import { dateKey, pageCommands, pageTitle } from "../pages/navigation";
+import { notifyLocalSyncChange } from "../sync/events";
 import { groupMemoriesByBucket, type MemoryBucket, type MewMemoryItem } from "./memory-utils";
 import type { retrieve } from "./retrieve";
+import { insertStructuredTasks, pruneEmptyCreatedHeaders, splitTaskLineAlias } from "./task-format";
 
 export type MewIntent = "navigation" | "capture" | "complete" | "notes" | "coaching";
 
@@ -38,9 +46,13 @@ export type MewViewTarget =
   | "focus"
   | "deepwork";
 
+export type MewAmbienceSound = AmbienceSoundId | "off";
+export type MewFocusCommand = "pause" | "resume" | "finish" | "cancel";
+
 export type MewAgentAction =
   | { type: "complete_task"; query: string }
   | { type: "open_view"; target: MewViewTarget }
+  | { type: "create_calendar_block"; title: string; date?: string | null; start: string; end: string }
   | { type: "log_calories"; calories: number; label?: string; proteinG?: number; date?: string | null }
   | {
       type: "log_workout";
@@ -51,7 +63,10 @@ export type MewAgentAction =
       date?: string | null;
     }
   | { type: "log_bodyweight"; weightLbs: number; date?: string | null }
-  | { type: "start_focus"; minutes: number; label?: string }
+  | { type: "start_focus"; minutes: number; label?: string; deepWork?: boolean }
+  | { type: "control_focus"; command: MewFocusCommand }
+  | { type: "set_ambience"; sound: MewAmbienceSound }
+  | { type: "create_page"; title: string }
   | { type: "log_goal"; goal: string; amount: number; date?: string | null };
 
 export type Answer = {
@@ -122,7 +137,7 @@ export function classifyMewIntent(queryText?: string | null, hasSources = false)
   }
 
   if (
-    /\b(add|schedule|create|put|book|block|remind me|remember\s+(?:that|i|my|to|this)|keep in mind|don'?t forget|save.*memory|forget\s+(?:that|my|about))\b/.test(
+    /\b(add|schedule|create|put|book|block|remind me|focus block|calendar block|play\s+(?:rain|fire|forest|brown|ambience)|stop\s+(?:rain|fire|ambience|sound)|pause\s+(?:focus|timer)|resume\s+(?:focus|timer)|stop\s+(?:focus|timer)|new page|remember\s+(?:that|i|my|to|this)|keep in mind|don'?t forget|save.*memory|forget\s+(?:that|my|about))\b/.test(
       cleaned,
     )
   ) {
@@ -490,7 +505,10 @@ type AddedPageUndoRecord = {
   docId: string;
   wasCreated: boolean;
   taskIds: string[];
-  lines: string[];
+  /** Exact inserted task lines (including indentation + `- [ ] `). */
+  insertedTaskLines: string[];
+  /** Exact section header lines newly created by this insertion. */
+  createdHeaders: string[];
 };
 
 function omitRecordKeys<T>(record: Record<string, T> | undefined, ids: Set<string>): Record<string, T> | undefined {
@@ -521,26 +539,30 @@ function lineIndexForOffset(lines: string[], offset: number): number {
 function removeTasksFromDocumentById(
   doc: Document,
   taskIds: string[],
-  fallbackLines: string[],
+  insertedTaskLines: string[],
+  createdHeaders: string[] = [],
 ): { changed: boolean; nextDoc: Document } {
   const lines = doc.content.split("\n");
   const removeIndices = new Set<number>();
   const removedIds = new Set<string>();
+  const allowedExact = new Set(insertedTaskLines);
 
   if (doc.tasks && doc.tasks.length > 0 && taskIds.length > 0) {
     for (const id of taskIds) {
       const task = doc.tasks.find((t) => t.id === id);
       if (!task) continue;
       const idx = lineIndexForOffset(lines, task.from);
-      if (!fallbackLines.some((line) => lines[idx] === "- [ ] " + line)) continue;
-      if (idx !== -1 && !removeIndices.has(idx)) {
+      if (idx === -1) continue;
+      // Guard: if the user manually edited the task text after Mew inserted it, never clobber their edit
+      if (allowedExact.size > 0 && !allowedExact.has(lines[idx])) continue;
+      if (!removeIndices.has(idx)) {
         removeIndices.add(idx);
         removedIds.add(id);
       }
     }
-  } else if (!doc.tasks && fallbackLines.length > 0) {
+  } else if (!doc.tasks && insertedTaskLines.length > 0) {
     // Only fall back to exact line matching when task ID metadata is absent
-    const remaining = fallbackLines.map((l) => `- [ ] ${l}`);
+    const remaining = [...insertedTaskLines];
     for (let i = lines.length - 1; i >= 0 && remaining.length > 0; i--) {
       const match = remaining.indexOf(lines[i]);
       if (match === -1) continue;
@@ -553,7 +575,8 @@ function removeTasksFromDocumentById(
     return { changed: false, nextDoc: doc };
   }
 
-  const nextContent = lines.filter((_, idx) => !removeIndices.has(idx)).join("\n");
+  const rawNextContent = lines.filter((_, idx) => !removeIndices.has(idx)).join("\n");
+  const nextContent = pruneEmptyCreatedHeaders(rawNextContent, createdHeaders);
   const survivingSeed: Document = {
     ...doc,
     tasks: doc.tasks ? doc.tasks.filter((t) => !removedIds.has(t.id)) : undefined,
@@ -591,56 +614,94 @@ function isPageEmptyAfterUndo(doc: Document): boolean {
 
 /**
  * Immediately inserts unambiguous tasks into the active or target dated pages
- * and returns a surgical, permanent-ID reversible `undo()` handler that never
- * overwrites or deletes subsequent edits or remote changes.
+ * using native hierarchical `#category` / `  #goal` section formatting, and returns
+ * a surgical, permanent-ID reversible `undo()` handler that never overwrites
+ * subsequent edits or remote changes.
  */
 export function addProposalsWithUndo(
   items: { line: string; date: string | null }[],
   currentId: string,
   add: (s: string) => boolean,
   removeLocalLines?: (lines: string[], ids: string[]) => boolean,
+  applyLocalContent?: (nextContent: string, userEvent?: string) => boolean,
 ): AddProposalsResult {
   const noop = () => false;
   const store = getDefaultStore();
   const docs = store.get(documentsAtom);
   const current = docs[store.get(activeDocumentIndexAtom)];
   if (!current || current.id !== currentId || !items.length) return { ok: false, undo: noop };
+  const goalData = store.get(goalsAtom);
+  const today = dateKey(new Date());
+
   const groups = new Map<string, string[]>();
   for (const item of items) {
-    const key = item.date ?? current.dateKey ?? "";
+    const { body } = splitTaskLineAlias(item.line, goalData);
+    // If a timed task has no explicit date and the active page is undated, route it to today's
+    // daily page so it automatically shows up on the built-in Calendar!
+    const key = item.date ?? (current.dateKey ? current.dateKey : timeRange(body) ? today : "");
     if (key && store.get(trashedDocumentsAtom).some((p) => p.dateKey === key) && !docs.some((p) => p.dateKey === key))
       return { ok: false, undo: noop };
     if (docs.filter((p) => key && p.dateKey === key).length > 1) return { ok: false, undo: noop };
     groups.set(key, [...(groups.get(key) ?? []), item.line]);
   }
+
   const updates: Document[] = [];
   const undoRecords = new Map<string, AddedPageUndoRecord>();
-  const local = groups.get(current.dateKey ?? "");
+  let localPlan: {
+    lines: string[];
+    nextContent: string;
+    insertedTaskLines: string[];
+    createdHeaders: string[];
+  } | null = null;
+
   for (const [date, lines] of groups) {
     const doc = date ? docs.find((d) => d.dateKey === date) : current;
     const source = doc ?? { id: crypto.randomUUID(), dateKey: date, content: "", lastModified: Date.now() };
     const existingIds = new Set((source.tasks ?? []).map((t) => t.id));
-    const content =
-      source.content +
-      (source.content && !source.content.endsWith("\n") ? "\n" : "") +
-      lines.map((l) => `- [ ] ${l}`).join("\n");
-    const tasks = reconcile(source, content);
-    if (tasks.length !== (source.tasks?.length ?? 0) + lines.length) return { ok: false, undo: noop };
+    const structured = lines.map((l) => splitTaskLineAlias(l, goalData));
+    const inserted = insertStructuredTasks(source.content, structured, goalData);
+    const baselineTaskCount = source.tasks ? source.tasks.length : parseTasks(source.content, tags(goalData)).length;
+    const tasks = reconcile(source, inserted.content);
+    if (tasks.length !== baselineTaskCount + lines.length) return { ok: false, undo: noop };
     const addedTaskIds = tasks.filter((t) => !existingIds.has(t.id)).map((t) => t.id);
-    if (source.id !== current.id) {
+
+    if (source.id === current.id) {
+      localPlan = {
+        lines: [...lines],
+        nextContent: inserted.content,
+        insertedTaskLines: inserted.insertedTaskLines,
+        createdHeaders: inserted.createdHeaders,
+      };
+    } else {
       undoRecords.set(source.id, {
         docId: source.id,
         wasCreated: !doc,
         taskIds: addedTaskIds,
-        lines: [...lines],
+        insertedTaskLines: inserted.insertedTaskLines,
+        createdHeaders: inserted.createdHeaders,
       });
-      updates.push({ ...source, content, tasks, lastModified: Date.now(), version: crypto.randomUUID() });
+      updates.push({
+        ...source,
+        content: inserted.content,
+        tasks,
+        lastModified: Date.now(),
+        version: crypto.randomUUID(),
+      });
     }
   }
+
   const beforeLocalIds = new Set((current.tasks ?? []).map((t) => t.id));
-  if (local && !add(local.join("\n- [ ] "))) return { ok: false, undo: noop };
+  let usedStructuredLocal = false;
+  if (localPlan) {
+    if (applyLocalContent) {
+      if (!applyLocalContent(localPlan.nextContent, "input.paste")) return { ok: false, undo: noop };
+      usedStructuredLocal = true;
+    } else {
+      if (!add(localPlan.lines.join("\n- [ ] "))) return { ok: false, undo: noop };
+    }
+  }
   const afterLocalDoc = store.get(documentsAtom).find((d) => d.id === current.id);
-  const localAddedTaskIds = local
+  const localAddedTaskIds = localPlan
     ? (afterLocalDoc?.tasks ?? []).filter((t) => !beforeLocalIds.has(t.id)).map((t) => t.id)
     : [];
 
@@ -654,16 +715,31 @@ export function addProposalsWithUndo(
   const undo = () => {
     if (undone) return false;
     let reverted = false;
-    if (local) {
+    if (localPlan) {
       const latestDocs = store.get(documentsAtom);
       const activeDoc = latestDocs[store.get(activeDocumentIndexAtom)];
-      if (activeDoc?.id === current.id && removeLocalLines) {
-        reverted = removeLocalLines(local, localAddedTaskIds) || reverted;
-      } else if (localAddedTaskIds.length > 0) {
+      if (usedStructuredLocal && applyLocalContent && activeDoc?.id === current.id) {
+        const res = removeTasksFromDocumentById(
+          activeDoc,
+          localAddedTaskIds,
+          localPlan.insertedTaskLines,
+          localPlan.createdHeaders,
+        );
+        if (res.changed) {
+          reverted = applyLocalContent(res.nextDoc.content, "delete.mewUndo") || reverted;
+        }
+      } else if (activeDoc?.id === current.id && removeLocalLines && !usedStructuredLocal) {
+        reverted = removeLocalLines(localPlan.lines, localAddedTaskIds) || reverted;
+      } else {
         store.set(documentsAtom, (latest) =>
           latest.map((doc) => {
             if (doc.id !== current.id) return doc;
-            const res = removeTasksFromDocumentById(doc, localAddedTaskIds, local);
+            const res = removeTasksFromDocumentById(
+              doc,
+              localAddedTaskIds,
+              usedStructuredLocal ? localPlan.insertedTaskLines : localPlan.lines.map((l) => `- [ ] ${l}`),
+              usedStructuredLocal ? localPlan.createdHeaders : [],
+            );
             if (res.changed) reverted = true;
             return res.nextDoc;
           }),
@@ -679,7 +755,7 @@ export function addProposalsWithUndo(
             next.push(doc);
             continue;
           }
-          const res = removeTasksFromDocumentById(doc, rec.taskIds, rec.lines);
+          const res = removeTasksFromDocumentById(doc, rec.taskIds, rec.insertedTaskLines, rec.createdHeaders);
           if (!res.changed) {
             next.push(doc);
             continue;
@@ -929,6 +1005,248 @@ export function logGoalProgressFromMew(goalQuery: string, amount: number, date?:
       });
       if (removed) undone = true;
       return removed;
+    },
+  };
+}
+
+function parseHHMMToMinutes(raw: string): number {
+  if (!/^\d{2}:\d{2}$/.test(raw)) return Number.NaN;
+  const [h, m] = raw.split(":").map(Number);
+  if (h < 0 || h > 23 || m < 0 || m > 59) return Number.NaN;
+  return h * 60 + m;
+}
+
+export type CreateCalendarBlockResult = {
+  ok: boolean;
+  block?: Block;
+  undo: () => Promise<boolean>;
+};
+
+/**
+ * Creates a standalone time block directly on the built-in Super Productivity Calendar,
+ * stamps DST-safe instants, persists to Calendar IndexedDB, and syncs to Supabase cloud,
+ * returning a 1-tap `undo()` handler that deletes that exact block ID.
+ */
+export async function createCalendarBlockFromMew(input: {
+  title: string;
+  date?: string | null;
+  start: string;
+  end: string;
+}): Promise<CreateCalendarBlockResult> {
+  const noop = async () => false;
+  const title = input.title.replace(/\s+/g, " ").trim().slice(0, 120);
+  const startMin = parseHHMMToMinutes(input.start);
+  const rawEnd = parseHHMMToMinutes(input.end);
+  if (!title || !Number.isFinite(startMin) || !Number.isFinite(rawEnd) || startMin === rawEnd) {
+    return { ok: false, undo: noop };
+  }
+  const endMin = rawEnd < startMin && rawEnd < 720 && startMin >= 720 ? rawEnd + 1440 : rawEnd;
+  if (endMin <= startMin || endMin - startMin > 1440) {
+    return { ok: false, undo: noop };
+  }
+  const blockDate =
+    typeof input.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(input.date.trim())
+      ? input.date.trim()
+      : dateKey(new Date());
+
+  const block: Block = stamped({
+    id: crypto.randomUUID(),
+    title,
+    date: blockDate,
+    start: startMin,
+    end: endMin,
+  });
+
+  try {
+    const db = await openCalendarDB();
+    try {
+      await db.put("blocks", block);
+    } finally {
+      db.close();
+    }
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event("sp-calendar-change"));
+    }
+    notifyLocalSyncChange({
+      entityType: "calendar_block",
+      entityId: block.id,
+      action: "upsert",
+      payload: block as unknown as Record<string, unknown>,
+    });
+
+    let undone = false;
+    return {
+      ok: true,
+      block,
+      undo: async () => {
+        if (undone) return false;
+        try {
+          const delDb = await openCalendarDB();
+          try {
+            await delDb.delete("blocks", block.id);
+          } finally {
+            delDb.close();
+          }
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new Event("sp-calendar-change"));
+          }
+          notifyLocalSyncChange({
+            entityType: "calendar_block",
+            entityId: block.id,
+            action: "delete",
+            payload: { id: block.id },
+          });
+          undone = true;
+          return true;
+        } catch {
+          return false;
+        }
+      },
+    };
+  } catch {
+    return { ok: false, undo: noop };
+  }
+}
+
+export type ControlFocusResult = {
+  ok: boolean;
+  label?: string;
+  undo?: () => boolean;
+};
+
+/**
+ * Controls an active Focus timer session (pause, resume, finish early, or cancel).
+ */
+export function controlFocusFromMew(command: MewFocusCommand): ControlFocusResult {
+  const controller = getFocusController();
+  const current = controller.getSnapshot().session;
+  if (!current) return { ok: false };
+
+  if (command === "pause") {
+    if (current.status !== "running") return { ok: false };
+    controller.pause();
+    return {
+      ok: true,
+      label: "Paused Focus timer",
+      undo: () => {
+        if (controller.getSnapshot().session?.id !== current.id) return false;
+        controller.resume();
+        return true;
+      },
+    };
+  }
+  if (command === "resume") {
+    if (current.status !== "paused") return { ok: false };
+    controller.resume();
+    return {
+      ok: true,
+      label: "Resumed Focus timer",
+      undo: () => {
+        if (controller.getSnapshot().session?.id !== current.id) return false;
+        controller.pause();
+        return true;
+      },
+    };
+  }
+  if (command === "finish") {
+    if (current.status !== "running" && current.status !== "paused") return { ok: false };
+    controller.finishEarly();
+    return { ok: true, label: "Finished Focus session" };
+  }
+  controller.cancel();
+  return { ok: true, label: "Cancelled Focus timer" };
+}
+
+export type SetAmbienceResult = {
+  ok: boolean;
+  label?: string;
+  undo: () => Promise<boolean>;
+};
+
+/**
+ * Plays or stops ambient focus soundscapes (Rain, Fire & Rain, Fireplace, Forest, Brown noise) with 1-tap Undo.
+ */
+export async function setAmbienceFromMew(sound: MewAmbienceSound): Promise<SetAmbienceResult> {
+  const ctrl = getAmbienceController();
+  const prev = ctrl.getSnapshot();
+  const wasPlaying = prev.status === "playing" || prev.status === "loading";
+
+  if (sound === "off") {
+    ctrl.stop();
+    return {
+      ok: true,
+      label: "Stopped ambience",
+      undo: async () => {
+        if (!wasPlaying) return false;
+        return await ctrl.play(prev.sound);
+      },
+    };
+  }
+
+  const started = await ctrl.play(sound);
+  return {
+    ok: started,
+    label: `Playing ${soundLabel(sound)}`,
+    undo: async () => {
+      if (wasPlaying) return await ctrl.play(prev.sound);
+      ctrl.stop();
+      return true;
+    },
+  };
+}
+
+export type CreatePageResult = {
+  ok: boolean;
+  title?: string;
+  existed?: boolean;
+  undo?: () => boolean;
+};
+
+/**
+ * Creates a new titled note page (or opens an existing page with that title) with safe 1-tap Undo.
+ */
+export function createPageFromMew(rawTitle: string): CreatePageResult {
+  const title = rawTitle.replace(/\s+/g, " ").trim().slice(0, 80);
+  if (!title) return { ok: false };
+  const store = getDefaultStore();
+  const docs = store.get(documentsAtom);
+  const existingIdx = docs.findIndex((d) => !d.trashedAt && (d.title ?? "").trim().toLowerCase() === title.toLowerCase());
+  if (existingIdx !== -1) {
+    store.set(activeDocumentIndexAtom, existingIdx);
+    return { ok: true, title: docs[existingIdx].title ?? title, existed: true };
+  }
+
+  const prevIdx = store.get(activeDocumentIndexAtom);
+  const newId = crypto.randomUUID();
+  const newDoc: Document = {
+    id: newId,
+    title,
+    content: "",
+    lastModified: Date.now(),
+    version: crypto.randomUUID(),
+  };
+  store.set(documentsAtom, (latest) => [...latest, newDoc]);
+  const updated = store.get(documentsAtom);
+  const newIdx = updated.findIndex((d) => d.id === newId);
+  if (newIdx !== -1) store.set(activeDocumentIndexAtom, newIdx);
+
+  let undone = false;
+  return {
+    ok: true,
+    title,
+    undo: () => {
+      if (undone) return false;
+      const latest = store.get(documentsAtom);
+      const target = latest.find((d) => d.id === newId);
+      // Never delete the page if the user already wrote content or added modules to it
+      if (!target || target.content.trim() !== "" || (target.modules?.length ?? 0) > 0) return false;
+      store.set(documentsAtom, (curr) => curr.filter((d) => d.id !== newId));
+      const remaining = store.get(documentsAtom);
+      if (remaining.length > 0) {
+        store.set(activeDocumentIndexAtom, Math.min(prevIdx, remaining.length - 1));
+      }
+      undone = true;
+      return true;
     },
   };
 }

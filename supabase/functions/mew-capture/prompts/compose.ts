@@ -64,9 +64,9 @@ export function inferEdgeIntent(text?: string | null, hasSources = false): MewIn
     return "complete";
   }
 
-  // Task / time-block creation or direct memory save/forget
+  // Task / time-block creation, calendar blocks, focus/ambience/page controls, or direct memory save/forget
   if (
-    /\b(add|schedule|create|put|book|block|remind me|remember\s+(?:that|i|my|to|this)|keep in mind|don'?t forget|save.*memory|forget\s+(?:that|my|about))\b/.test(
+    /\b(add|schedule|create|put|book|block|remind me|focus block|calendar block|play\s+(?:rain|fire|forest|brown|ambience)|stop\s+(?:rain|fire|ambience|sound)|pause\s+(?:focus|timer)|resume\s+(?:focus|timer)|stop\s+(?:focus|timer)|new page|remember\s+(?:that|i|my|to|this)|keep in mind|don'?t forget|save.*memory|forget\s+(?:that|my|about))\b/.test(
       cleaned,
     )
   ) {
@@ -98,7 +98,7 @@ const COACHING_BROAD_RE =
   /\b(lazy|procrastinat\w*|slack\w*|scold|accountable|review my day|plan my day|briefing|schedule|calendar|salah|fajr|dhuhr|asr|maghrib|isha|prayer|career|job|application|journal|muhasabah|overwhelmed|tired|sad|stressed)\b/i;
 
 const FOCUS_START_RE =
-  /^(?:please\s+|can you\s+|hey mew[, ]+)?(?:start|set|begin|launch)\s+(?:a\s+)?(?:\d{1,3}\s*(?:min|minute|minutes|hr|hour)\s+)?(?:focus(?:\s+timer)?|pomodoro|deep\s*work|sprint)\b/i;
+  /^(?:please\s+|can you\s+|hey mew[, ]+)?(?:start|set|begin|launch)\s+(?:a\s+)?(?:\d{1,3}\s*(?:min|minute|minutes|hr|hour)\s+)?(?:focus(?:\s+timer)?|pomodoro|deep\s*work|sprint)(?!.*\b(?:from|calendar|am|pm)\b)\b/i;
 
 /**
  * Progressive prompt composer: loads ONLY the domain modules needed for the

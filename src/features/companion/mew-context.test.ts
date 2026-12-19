@@ -9,6 +9,8 @@ import {
   classifyMewIntent,
   completeTaskInWorkspace,
   contextForMew,
+  controlFocusFromMew,
+  createPageFromMew,
   logGoalProgressFromMew,
   startFocusFromMew,
 } from "./mew-context";
@@ -347,5 +349,68 @@ describe("Mew intent-scoped progressive context slicing", () => {
     expect(logGoalProgressFromMew("archived", 10).ok).toBe(false);
     expect(logGoalProgressFromMew("nonexistent", 10).ok).toBe(false);
     expect(logGoalProgressFromMew("walking", 0).ok).toBe(false);
+  });
+
+  it("formats aliased tasks into #category sections, routes timed tasks on undated pages to today, and supports focus control & page creation", () => {
+    const store = getDefaultStore();
+    store.set(goalsAtom, {
+      categories: [
+        { id: "c-career", name: "Career", alias: "career" },
+        { id: "c-deen", name: "Deen", alias: "deen" },
+      ],
+      goals: [],
+      entries: [],
+    });
+    const undatedDoc: Document = {
+      id: "doc-scratch",
+      title: "Scratchpad",
+      content: "#career\n  - [ ] Existing job app",
+      lastModified: Date.now(),
+    };
+    store.set(documentsAtom, [undatedDoc]);
+    store.set(activeDocumentIndexAtom, 0);
+
+    // 1. Hierarchical insertion on active page via applyLocalContent + timed task routed to today's page for Calendar!
+    const res = addProposalsWithUndo(
+      [
+        { line: "Practice LeetCode #career", date: null },
+        { line: "Reading Quran #deen", date: null },
+        { line: "Focus block @7pm - @8pm", date: null },
+      ],
+      undatedDoc.id,
+      () => true,
+      undefined,
+      (nextContent) => {
+        store.set(documentsAtom, (latest) =>
+          latest.map((d) => (d.id === undatedDoc.id ? { ...d, content: nextContent } : d)),
+        );
+        return true;
+      },
+    );
+    expect(res.ok).toBe(true);
+    const updatedScratch = store.get(documentsAtom).find((d) => d.id === undatedDoc.id);
+    expect(updatedScratch?.content).toBe(
+      "#career\n  - [ ] Existing job app\n  - [ ] Practice LeetCode\n\n#deen\n  - [ ] Reading Quran",
+    );
+    const todayDoc = store.get(documentsAtom).find((d) => d.dateKey === dateKey(new Date()));
+    expect(todayDoc?.content).toBe("- [ ] Focus block @7pm - @8pm");
+
+    // 2. Focus timer controls (pause/resume/cancel)
+    const controller = getFocusController();
+    controller.cancel();
+    expect(startFocusFromMew(25, "Deep study").ok).toBe(true);
+    expect(controlFocusFromMew("pause").ok).toBe(true);
+    expect(controller.getSnapshot().session?.status).toBe("paused");
+    expect(controlFocusFromMew("resume").ok).toBe(true);
+    expect(controller.getSnapshot().session?.status).toBe("running");
+    expect(controlFocusFromMew("cancel").ok).toBe(true);
+    expect(controller.getSnapshot().session).toBeNull();
+
+    // 3. Create page + safe empty-only Undo
+    const pageRes = createPageFromMew("Interview Prep");
+    expect(pageRes.ok).toBe(true);
+    expect(store.get(documentsAtom).some((d) => d.title === "Interview Prep")).toBe(true);
+    expect(pageRes.undo?.()).toBe(true);
+    expect(store.get(documentsAtom).some((d) => d.title === "Interview Prep")).toBe(false);
   });
 });
