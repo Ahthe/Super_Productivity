@@ -24,7 +24,7 @@ import { SystemMenu } from "../features/menu/system-menu";
 import { useDocumentPictureInPicture } from "../features/picture-in-picture/use-document-picture-in-picture";
 import { HoursDisplay } from "../features/time-display/hours-display";
 import { MewPill, type MewCaptureProps } from "../features/companion/mew-pill";
-import { minimalTextChange } from "../features/companion/task-format";
+import { minimalLineChanges } from "../features/companion/task-format";
 import { BatcatButton } from "../features/companion/batcat-button";
 import { editorContentAtom } from "../utils/atoms/editor";
 import { Footer } from "../utils/components/footer";
@@ -390,14 +390,29 @@ export const EditorPage = () => {
                   blurEditor();
                   const store = getDefaultStore();
                   const page = store.get(documentsAtom)[store.get(activeDocumentIndexAtom)];
+                  const openedDocId = page?.id;
+                  const canEditActiveView = (activeView: ReturnType<typeof getEditorView>) => {
+                    if (!activeView?.dom.isConnected || activeView.state.readOnly) return false;
+                    if (editorMode !== "multi") return activeView === view;
+                    const currentPage = getDefaultStore().get(documentsAtom)[
+                      getDefaultStore().get(activeDocumentIndexAtom)
+                    ];
+                    return Boolean(currentPage && (!openedDocId || currentPage.id === openedDocId));
+                  };
                   setCapture({
                     destination: editorMode === "multi" && page ? pageTitle(page) : "this page",
+                    readLiveContent: () => {
+                      const activeView = getEditorView();
+                      if (!canEditActiveView(activeView)) return null;
+                      return activeView!.state.doc.toString();
+                    },
                     add: (text) => {
-                      if (view !== getEditorView() || !view.dom.isConnected || view.state.readOnly) return false;
-                      const end = view.state.doc.length;
-                      const prefix = view.state.doc.lineAt(end).length ? "\n" : "";
+                      const activeView = getEditorView();
+                      if (!canEditActiveView(activeView)) return false;
+                      const end = activeView!.state.doc.length;
+                      const prefix = activeView!.state.doc.lineAt(end).length ? "\n" : "";
                       const task = prefix + "- [ ] " + text;
-                      view.dispatch({
+                      activeView!.dispatch({
                         changes: { from: end, insert: task },
                         selection: { anchor: end + task.length },
                         scrollIntoView: true,
@@ -407,13 +422,19 @@ export const EditorPage = () => {
                     },
                     applyContent: (nextContent, userEvent = "input.paste") => {
                       const activeView = getEditorView();
-                      if (activeView !== view || !activeView.dom.isConnected || activeView.state.readOnly) return false;
-                      const currentText = activeView.state.doc.toString();
-                      const diff = minimalTextChange(currentText, nextContent);
-                      if (!diff) return true;
-                      activeView.dispatch({
-                        changes: diff,
-                        selection: { anchor: diff.from + diff.insert.length },
+                      if (!canEditActiveView(activeView)) return false;
+                      const currentText = activeView!.state.doc.toString();
+                      const changes = minimalLineChanges(currentText, nextContent);
+                      if (!changes.length) return true;
+                      let shift = 0;
+                      for (let i = 0; i < changes.length - 1; i++) {
+                        shift += changes[i].insert.length - (changes[i].to - changes[i].from);
+                      }
+                      const last = changes[changes.length - 1];
+                      const anchor = Math.max(0, Math.min(nextContent.length, last.from + shift + last.insert.length));
+                      activeView!.dispatch({
+                        changes,
+                        selection: { anchor },
                         scrollIntoView: true,
                         userEvent,
                       });

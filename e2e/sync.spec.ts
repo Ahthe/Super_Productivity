@@ -1253,3 +1253,135 @@ test("Mew voice loop sends single-turn audio+context, plays neural voice reply, 
     }
   }finally{await ctx.close();await mock.stop()}
 });
+
+test("Mew day plan atomically time-blocks all paper tasks with fuzzy matching, syncs linked blocks to Calendar with zero duplicates, and undoes cleanly", async ({browser})=>{
+  const mock=createMockSupabaseServer();
+  const url=await mock.start();
+  const ctx=await browser.newContext({viewport:{width:1280,height:800},colorScheme:"dark"});
+  await configureSupabaseContext(ctx,url);
+  const page=await ctx.newPage();
+
+  const headers={"Access-Control-Allow-Origin":"*", "Access-Control-Allow-Headers":"*", "Access-Control-Allow-Methods":"GET, POST, DELETE, OPTIONS"};
+  await page.route("**/rest/v1/sp_mew_memory*",async route=>{
+    await route.fulfill({headers,json:[]});
+  });
+  await page.route("**/functions/v1/mew-capture",async route=>{
+    if(route.request().method()==="OPTIONS")return route.fulfill({headers,status:200});
+    const body=route.request().postDataJSON();
+    await route.fulfill({headers,json:{
+      transcript:body.text ?? "Plan my day",
+      reply:"Bismillah, here is your salah-aware daytime plan covering every task.",
+      tasks:[],
+      actions:[{
+        type:"plan_day_blocks",
+        date:body.localDate,
+        blocks:[
+          {title:"Tahajjud, Zikr, Reading Quran and Short Duas",start:"05:00",end:"05:35"},
+          {title:"Apply to 20 jobs",start:"09:00",end:"10:30"},
+          {title:"Outreach emails",start:"10:45",end:"11:30"},
+          {title:"Revise LeetCode",start:"19:00",end:"20:00"},
+        ],
+      }],
+      clarification:null,
+    }});
+  });
+
+  try{
+    await page.goto("/");
+    await page.locator(".cm-content").first().waitFor();
+    const switched=page.waitForEvent("load");
+    await signUpViaDialog(page,"planner@example.com","password123");
+    await switched;
+    await page.waitForFunction(()=>localStorage.getItem("sp:workspace")?.startsWith("user-"));
+
+    const editor=page.locator(".cm-content").first();
+    await editor.click();
+    await page.keyboard.type("- [ ] Thajjud, Zikr, Reading Quran and Short Duas");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("Apply to 20 jobs (Using New Tailoring Meathod)");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("5 outreach emails");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("Start revising leetcode");
+    await expect(editor).toContainText("Start revising leetcode");
+
+    // Open Mew, enable opt-in Prayer-time anchors, and request a full day plan
+    await page.getByRole("button",{name:"Open Mew"}).click();
+    await page.getByRole("button",{name:"Mew settings"}).click();
+    await page.getByText("Prayer-time anchors").click();
+    await expect(page.getByLabel("Today's calculated prayer times")).toBeVisible();
+    await page.getByRole("button",{name:"Done",exact:true}).click();
+
+    await page.getByRole("button",{name:"Type to Mew"}).click();
+    await page.getByLabel("Ask Mew").fill("Plan my day");
+    await page.getByRole("button",{name:"Send to Mew"}).click();
+
+    // Preview card renders all 4 blocks + inline prayer anchors
+    const planCard=page.getByRole("region",{name:"Proposed day plan"});
+    await expect(planCard).toBeVisible();
+    await expect(planCard).toContainText("Dhuhr");
+    await page.getByRole("button",{name:"Apply plan (4)"}).click();
+    await expect(page.getByText("Applied 4 planned blocks")).toBeVisible();
+
+    // ALL 4 paper tasks now show their inline time pills right on the task list!
+    await expect(editor).toContainText("Thajjud, Zikr, Reading Quran and Short Duas 5:00–5:35 AM");
+    await expect(editor).toContainText("Apply to 20 jobs (Using New Tailoring Meathod) 9:00–10:30 AM");
+    await expect(editor).toContainText("5 outreach emails 10:45–11:30 AM");
+    await expect(editor).toContainText("Start revising leetcode 7:00–8:00 PM");
+
+    // Open Calendar and verify all 4 blocks are linked cleanly with ZERO unscheduled duplicates!
+    await page.getByRole("button",{name:"Close Mew"}).click();
+    await page.getByRole("button",{name:/Calendar,/}).click();
+    await expect(page.getByText("Thajjud, Zikr, Reading Quran and Short Duas").first()).toBeVisible();
+    await expect(page.getByText("Apply to 20 jobs (Using New Tailoring Meathod)").first()).toBeVisible();
+    await expect(page.getByText("5 outreach emails").first()).toBeVisible();
+    await expect(page.getByText("Start revising leetcode").first()).toBeVisible();
+    await expect(page.getByRole("button",{name:/Unscheduled/})).toHaveCount(0);
+
+    // Return to paper, open Mew, re-verify times persisted, and Undo cleanly removes all 4 times
+    await page.getByRole("button",{name:"Open paper"}).click();
+    await expect(editor).toContainText("Thajjud, Zikr, Reading Quran and Short Duas 5:00–5:35 AM");
+    await page.getByRole("button",{name:"Open Mew"}).click();
+    await page.getByRole("button",{name:"Type to Mew"}).click();
+    await page.getByLabel("Ask Mew").fill("Plan my day");
+    await page.getByRole("button",{name:"Send to Mew"}).click();
+    await page.getByRole("button",{name:"Apply plan (4)"}).click();
+    await expect(page.getByText("Applied 4 planned blocks")).toBeVisible();
+    // Since all 4 already had those exact times, paper stays identical with zero duplicate blocks!
+    await expect(editor).toContainText("Start revising leetcode 7:00–8:00 PM");
+
+    // Re-apply with shifted times and click Undo to verify atomic per-line Undo in live CodeMirror!
+    await page.unroute("**/functions/v1/mew-capture");
+    await page.route("**/functions/v1/mew-capture",async route=>{
+      if(route.request().method()==="OPTIONS")return route.fulfill({headers,status:200});
+      const body=route.request().postDataJSON();
+      await route.fulfill({headers,json:{
+        transcript:body.text ?? "Shift plan",
+        reply:"Shifted your blocks cleanly.",
+        tasks:[],
+        actions:[{
+          type:"plan_day_blocks",
+          date:body.localDate,
+          blocks:[
+            {title:"Tahajjud, Zikr, Reading Quran and Short Duas",start:"05:15",end:"05:45"},
+            {title:"Apply to 20 jobs",start:"09:30",end:"11:00"},
+            {title:"Outreach emails",start:"11:15",end:"11:45"},
+            {title:"Revise LeetCode",start:"19:30",end:"20:30"},
+          ],
+        }],
+        clarification:null,
+      }});
+    });
+    await page.getByLabel("Ask Mew").fill("Shift plan by 15 minutes");
+    await page.getByRole("button",{name:"Send to Mew"}).click();
+    await page.getByRole("button",{name:"Apply plan (4)"}).click();
+    await expect(editor).toContainText("Thajjud, Zikr, Reading Quran and Short Duas 5:15–5:45 AM");
+    await expect(editor).toContainText("Start revising leetcode 7:30–8:30 PM");
+
+    // Undo cleanly reverts all 4 shifted times back to the previous times!
+    await page.getByRole("button",{name:"Undo"}).last().click();
+    await expect(page.getByText("Undone")).toBeVisible();
+    await expect(editor).toContainText("Thajjud, Zikr, Reading Quran and Short Duas 5:00–5:35 AM");
+    await expect(editor).toContainText("Start revising leetcode 7:00–8:00 PM");
+  }finally{await ctx.close();await mock.stop()}
+});

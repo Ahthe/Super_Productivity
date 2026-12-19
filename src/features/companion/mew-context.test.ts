@@ -1,18 +1,22 @@
 import { getDefaultStore } from "jotai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { activeDocumentIndexAtom, type Document, documentsAtom } from "../../utils/atoms/multi-document";
+import { EditorState } from "@codemirror/state";
 import { goalsAtom } from "../goals/model";
-import { reconcile } from "../goals/tasks";
+import { reconcile, updatePaper } from "../goals/tasks";
+import { minimalLineChanges } from "./task-format";
 import { dateKey } from "../pages/navigation";
 import { formatMemoryNote, type MewMemoryItem } from "./memory-utils";
 import {
   addProposalsWithUndo,
+  applyDayPlanFromMew,
   buildMewContextSpark,
   classifyMewIntent,
   completeTaskInWorkspace,
   contextForMew,
   controlFocusFromMew,
   createPageFromMew,
+  fuzzyTaskMatchScore,
   logGoalProgressFromMew,
   rescheduleTaskFromMew,
   rolloverTasksFromMew,
@@ -523,5 +527,132 @@ describe("Mew intent-scoped progressive context slicing", () => {
 
     const morningSpark = buildMewContextSpark(new Date(`${today}T09:00:00`));
     expect(morningSpark?.text).toContain("open");
+  });
+
+  it("atomically time-blocks all 12 fuzzy-matched tasks in one CodeMirror transaction, preserves permanent IDs & user partial edits, and spawns zero ghost blocks", async () => {
+    const store = getDefaultStore();
+    const today = dateKey(new Date());
+    store.set(goalsAtom, {
+      categories: [
+        { id: "c-deen", name: "Deen", alias: "deen" },
+        { id: "c-career", name: "Career", alias: "career" },
+        { id: "c-gym", name: "Gym", alias: "gym" },
+        { id: "c-growth", name: "Growth", alias: "growth" },
+      ],
+      goals: [],
+      entries: [],
+    });
+
+    const initialContent = [
+      "#deen",
+      "  - [ ] Thajjud, Zikr, Reading Quran and Short Duas",
+      "",
+      "#career",
+      "  - [ ] Apply to 20 jobs (Using New Tailoring Meathod)",
+      "  - [ ] 5 outreach emails",
+      "  - [ ] Reach out to startup founder",
+      "  - [ ] Apply to universities for day one CPT",
+      "  - [ ] Email Trinity University on AI Masters",
+      "  - [ ] Apply to Bay Atlantic University",
+      "  - [ ] Update Indiana Wesleyan University application",
+      "  - [ ] Reach out to Khugal",
+      "",
+      "#gym",
+      "  - [ ] Walking 7000+ Steps",
+      "",
+      "#growth",
+      "  - [ ] Study AI engineering (Git) & create roadmap",
+      "  - [ ] Start revising leetcode",
+    ].join("\n");
+
+    const baseDoc: Document = {
+      id: "doc-full-day-12",
+      dateKey: today,
+      content: initialContent,
+      lastModified: Date.now(),
+    };
+    const seeded: Document = { ...baseDoc, tasks: reconcile(baseDoc, initialContent) };
+    const originalIds = (seeded.tasks ?? []).map((t) => t.id);
+    expect(originalIds).toHaveLength(12);
+    store.set(documentsAtom, [seeded]);
+    store.set(activeDocumentIndexAtom, 0);
+
+    // Simulate real CodeMirror EditorState + updatePaper dispatch using minimalLineChanges
+    let cmState = EditorState.create({ doc: initialContent });
+    let dispatchCount = 0;
+    const readLiveContent = () => cmState.doc.toString();
+    const applyLocalContent = (nextContent: string, userEvent = "input.mewDayPlan") => {
+      const currentText = cmState.doc.toString();
+      const changes = minimalLineChanges(currentText, nextContent);
+      if (!changes.length) return true;
+      dispatchCount++;
+      const tr = cmState.update({ changes, userEvent });
+      cmState = tr.state;
+      const updatedText = cmState.doc.toString();
+      store.set(documentsAtom, (prev) =>
+        prev.map((d) => (d.id === seeded.id ? updatePaper(d, updatedText, tr) : d)),
+      );
+      return true;
+    };
+
+    // Verify fuzzy matching handles typos & shortened Gemini titles seamlessly
+    expect(fuzzyTaskMatchScore("Tahajjud, Zikr, Reading Quran and Short Duas", "Thajjud, Zikr, Reading Quran and Short Duas")).toBeGreaterThanOrEqual(0.8);
+    expect(fuzzyTaskMatchScore("Apply to 20 jobs", "Apply to 20 jobs (Using New Tailoring Meathod)")).toBeGreaterThanOrEqual(0.7);
+    expect(fuzzyTaskMatchScore("Outreach emails", "5 outreach emails")).toBeGreaterThanOrEqual(0.7);
+    expect(fuzzyTaskMatchScore("Revise LeetCode", "Start revising leetcode")).toBeGreaterThanOrEqual(0.7);
+
+    // Notice some blocks omit `taskQuery` AND contain typos ("Tahajjud", "Outreach emails", "Revise LeetCode")!
+    const planRes = await applyDayPlanFromMew(
+      {
+        date: today,
+        blocks: [
+          { title: "Tahajjud, Zikr, Reading Quran and Short Duas", start: "05:00", end: "05:35" },
+          { title: "Apply to 20 jobs", start: "09:00", end: "10:30" },
+          { title: "Outreach emails", start: "10:45", end: "11:30" },
+          { title: "Reach out to startup founder", start: "11:30", end: "11:50" },
+          { title: "Apply to universities for day one CPT", start: "12:30", end: "13:15", taskQuery: "Apply to universities for day one CPT" },
+          { title: "Email Trinity University", start: "13:15", end: "13:40" },
+          { title: "Apply to Bay Atlantic University", start: "13:45", end: "14:10" },
+          { title: "Update Indiana Wesleyan University application", start: "14:40", end: "15:10" },
+          { title: "Reach out to Khugal", start: "15:15", end: "15:35" },
+          { title: "Study AI engineering", start: "15:45", end: "16:25" },
+          { title: "Walking 7000+ Steps", start: "17:00", end: "17:50" },
+          { title: "Revise LeetCode", start: "19:00", end: "20:00" },
+        ],
+      },
+      seeded.id,
+      applyLocalContent,
+      readLiveContent,
+    );
+
+    expect(planRes.ok).toBe(true);
+    expect(planRes.appliedCount).toBe(12);
+    // All 12 edits MUST happen in ONE single atomic CodeMirror transaction!
+    expect(dispatchCount).toBe(1);
+
+    const afterDoc = store.get(documentsAtom).find((d) => d.id === seeded.id)!;
+    // ALL 12 tasks keep their exact original permanent IDs — ZERO lostTimed, ZERO ghost retainedBlocks!
+    expect((afterDoc.tasks ?? []).map((t) => t.id)).toEqual(originalIds);
+    expect(afterDoc.retainedBlocks).toBeUndefined();
+    // ALL 12 tasks now show inline times right on the page (preserving user's original spelling!)
+    expect(afterDoc.content).toContain("Thajjud, Zikr, Reading Quran and Short Duas @5am - @5:35am");
+    expect(afterDoc.content).toContain("Apply to 20 jobs (Using New Tailoring Meathod) @9am - @10:30am");
+    expect(afterDoc.content).toContain("5 outreach emails @10:45am - @11:30am");
+    expect(afterDoc.content).toContain("Reach out to Khugal @3:15pm - @3:35pm");
+    expect(afterDoc.content).toContain("Start revising leetcode @7pm - @8pm");
+
+    // User manually edits ONE task's time on the page -> Undo must preserve that manual edit!
+    const manuallyEdited = afterDoc.content.replace(
+      "Walking 7000+ Steps @5pm - @5:50pm",
+      "Walking 7000+ Steps @5:15pm - @6:15pm",
+    );
+    applyLocalContent(manuallyEdited, "input.type");
+
+    expect(await planRes.undo()).toBe(true);
+    const afterUndo = store.get(documentsAtom).find((d) => d.id === seeded.id)!;
+    expect(afterUndo.content).toContain("Walking 7000+ Steps @5:15pm - @6:15pm");
+    expect(afterUndo.content).toContain("Thajjud, Zikr, Reading Quran and Short Duas\n");
+    expect(afterUndo.content).not.toContain("@9am - @10:30am");
+    expect(afterUndo.content).not.toContain("@7pm - @8pm");
   });
 });

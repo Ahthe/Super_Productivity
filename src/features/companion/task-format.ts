@@ -395,3 +395,39 @@ export function minimalTextChange(
     insert: nextText.slice(start, endNext),
   };
 }
+
+/**
+ * Computes minimal per-line CodeMirror changes when line count is unchanged (such as batch
+ * day-plan time-blocking), keeping every task checkbox `[` outside change spans so CodeMirror
+ * `reconcile(doc, text, tr)` preserves 100% of permanent task IDs without spawning `retainedBlocks`.
+ */
+export function minimalLineChanges(
+  prevText: string,
+  nextText: string,
+): Array<{ from: number; to: number; insert: string }> {
+  if (prevText === nextText) return [];
+  const prevLines = prevText.split("\n");
+  const nextLines = nextText.split("\n");
+  if (prevLines.length === nextLines.length) {
+    const changes: Array<{ from: number; to: number; insert: string }> = [];
+    let offset = 0;
+    for (let i = 0; i < prevLines.length; i++) {
+      const a = prevLines[i];
+      const b = nextLines[i];
+      if (a !== b) {
+        const diff = minimalTextChange(a, b);
+        if (diff) {
+          changes.push({
+            from: offset + diff.from,
+            to: offset + diff.to,
+            insert: diff.insert,
+          });
+        }
+      }
+      offset += a.length + 1;
+    }
+    return changes;
+  }
+  const single = minimalTextChange(prevText, nextText);
+  return single ? [single] : [];
+}

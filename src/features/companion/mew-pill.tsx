@@ -253,6 +253,7 @@ async function resolveOptionalClient(owner: string | null) {
 export type MewCaptureProps = {
   destination: string;
   add: (text: string) => boolean;
+  readLiveContent?: () => string | null;
   applyContent?: (nextContent: string, userEvent?: string) => boolean;
   removeLines?: (lines: string[], ids: string[]) => boolean;
   completeLine?: (query: string, target?: Candidate) => { title: string; undo: () => boolean } | null;
@@ -265,6 +266,7 @@ type Mode = "ready" | "starting" | "listening" | "thinking" | "speaking" | "revi
 export function MewPill({
   destination,
   add,
+  readLiveContent,
   applyContent,
   removeLines,
   completeLine,
@@ -1061,7 +1063,7 @@ export function MewPill({
               });
             }
           } else if (action.type === "reschedule_task") {
-            const res = rescheduleTaskFromMew(action, activeDocId() ?? "", applyContent);
+            const res = rescheduleTaskFromMew(action, activeDocId() ?? "", applyContent, readLiveContent);
             if (res.ok) {
               badges.push({
                 id: crypto.randomUUID(),
@@ -1474,7 +1476,12 @@ export function MewPill({
     setTurns((prev) =>
       prev.map((t) => (t.id === turnId && t.pendingPlan ? { ...t, pendingPlan: { ...t.pendingPlan, status: "applying" } } : t)),
     );
-    const res = await applyDayPlanFromMew({ date: plan.date, blocks: plan.blocks }, activeDocId() ?? "", applyContent);
+    const res = await applyDayPlanFromMew(
+      { date: plan.date, blocks: plan.blocks },
+      activeDocId() ?? "",
+      applyContent,
+      readLiveContent,
+    );
     if (!mountedRef.current) return;
     if (res.ok) {
       haptic("success");

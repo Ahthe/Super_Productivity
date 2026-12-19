@@ -1361,34 +1361,198 @@ function resolveAliasForTask(
   return trailing ? trailing[1] : null;
 }
 
-function findOpenTaskCandidates(docs: Document[], activeDocId: string, today: string, query: string): Candidate[] {
-  const primary = choices(docs, activeDocId, today, query);
+const FUZZY_STOP_WORDS = new Set([
+  "my",
+  "the",
+  "a",
+  "an",
+  "to",
+  "for",
+  "of",
+  "on",
+  "in",
+  "at",
+  "as",
+  "and",
+  "with",
+  "using",
+  "task",
+  "block",
+  "focus",
+  "focal",
+  "session",
+  "sprint",
+  "please",
+  "tomorrow",
+  "tomorrows",
+  "today",
+  "todays",
+]);
+
+function normalizeFuzzyWord(raw: string): string {
+  const w = raw.toLowerCase();
+  if (w === "revising" || w === "revise" || w === "revision") return "revis";
+  if (w === "running") return "run";
+  if (w === "walking") return "walk";
+  if (w === "studying") return "study";
+  if (w === "reading") return "read";
+  if (w === "writing") return "write";
+  if (w === "applying") return "apply";
+  if (w === "emailing" || w === "emails") return "email";
+  if (w.length > 4 && w.endsWith("ies")) return `${w.slice(0, -3)}y`;
+  if (w.length > 4 && w.endsWith("ing")) return w.slice(0, -3);
+  if (w.length > 4 && w.endsWith("s") && !w.endsWith("ss")) return w.slice(0, -1);
+  return w;
+}
+
+function fuzzyWords(text: string): string[] {
+  const stripped = (timeRange(text)?.title ?? text).replace(/\s+#[^\s#]+$/, "");
+  return (stripped.toLowerCase().normalize("NFKC").match(/[\p{L}\p{N}]+/gu) ?? [])
+    .filter((w) => !FUZZY_STOP_WORDS.has(w))
+    .map(normalizeFuzzyWord)
+    .filter(Boolean);
+}
+
+function levenshteinBounded(a: string, b: string, maxDist: number): number {
+  if (a === b) return 0;
+  if (Math.abs(a.length - b.length) > maxDist) return maxDist + 1;
+  const prev = new Array<number>(b.length + 1);
+  const curr = new Array<number>(b.length + 1);
+  for (let j = 0; j <= b.length; j++) prev[j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    let rowMin = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      const val = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      curr[j] = val;
+      if (val < rowMin) rowMin = val;
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+    for (let j = 0; j <= b.length; j++) prev[j] = curr[j];
+  }
+  return prev[b.length];
+}
+
+function wordsFuzzyMatch(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (a.length >= 4 && b.length >= 4 && (a.startsWith(b) || b.startsWith(a))) return true;
+  const maxLen = Math.max(a.length, b.length);
+  if (maxLen >= 7) return levenshteinBounded(a, b, 2) <= 2;
+  if (maxLen >= 4) return levenshteinBounded(a, b, 1) <= 1;
+  return false;
+}
+
+/**
+ * Scores how strongly a query/block title matches an existing open task title,
+ * handling typos (e.g. "Tahajjud" <-> "Thajjud", "Method" <-> "Meathod"),
+ * shortened titles ("Apply to 20 jobs" <-> "Apply to 20 jobs (Using New Tailoring Meathod)"),
+ * and stem variations ("Revise LeetCode" <-> "Start revising leetcode").
+ */
+export function fuzzyTaskMatchScore(query: string, taskTitle: string): number {
+  const cleanQ = (timeRange(query)?.title ?? query).replace(/\s+#[^\s#]+$/, "").trim().toLowerCase();
+  const cleanT = (timeRange(taskTitle)?.title ?? taskTitle).replace(/\s+#[^\s#]+$/, "").trim().toLowerCase();
+  if (!cleanQ || !cleanT) return 0;
+  if (cleanQ === cleanT) return 1;
+  if (cleanT.includes(cleanQ) && cleanQ.length >= 5) return 0.94;
+  if (cleanQ.includes(cleanT) && cleanT.length >= 5) return 0.92;
+
+  const qWords = fuzzyWords(cleanQ);
+  const tWords = fuzzyWords(cleanT);
+  if (qWords.length === 0 || tWords.length === 0) return 0;
+
+  let qHits = 0;
+  for (const qw of qWords) {
+    if (tWords.some((tw) => wordsFuzzyMatch(qw, tw))) qHits++;
+  }
+  let tHits = 0;
+  for (const tw of tWords) {
+    if (qWords.some((qw) => wordsFuzzyMatch(tw, qw))) tHits++;
+  }
+  if (qHits === 0) return 0;
+  const qRatio = qHits / qWords.length;
+  const tRatio = tHits / tWords.length;
+  if (qRatio < 0.6 && tRatio < 0.6) return 0;
+  return Math.min(0.95, qRatio * 0.72 + tRatio * 0.28);
+}
+
+function hydrateDocWithLiveContent(doc: Document, liveContent: string | null | undefined): Document {
+  if (typeof liveContent !== "string" || liveContent === doc.content) return doc;
+  return {
+    ...doc,
+    content: liveContent,
+    tasks: reconcile(doc, liveContent),
+  };
+}
+
+function findOpenTaskCandidates(
+  docs: Document[],
+  activeDocId: string,
+  today: string,
+  query: string,
+  excludeIds?: Set<string>,
+): Candidate[] {
+  const filterExcluded = (list: Candidate[]) => (excludeIds?.size ? list.filter((c) => !excludeIds.has(c.id)) : list);
+  const primary = filterExcluded(choices(docs, activeDocId, today, query));
   if (primary.length > 0) return primary;
-  // Also search upcoming dated pages (e.g. "Push tomorrow's LeetCode block to 9 PM")
+
+  // Priority 2: Fuzzy match on active page and today's page (handles typos like Tahajjud <-> Thajjud)
+  const localPages = docs.filter((d) => !d.trashedAt && (d.id === activeDocId || d.dateKey === today));
+  const scoredLocal: Array<{ candidate: Candidate; score: number }> = [];
+  for (const p of localPages) {
+    for (const t of p.tasks ?? []) {
+      if (t.checked || excludeIds?.has(t.id)) continue;
+      const score = fuzzyTaskMatchScore(query, t.title);
+      if (score >= 0.62) {
+        scoredLocal.push({
+          score,
+          candidate: {
+            id: t.id,
+            page: p.id,
+            title: t.title,
+            from: t.from,
+            label: `${t.title} (${p.id === activeDocId ? "current page" : "today"}, line ${p.content.slice(0, t.from).split("\n").length})`,
+          },
+        });
+      }
+    }
+  }
+  if (scoredLocal.length > 0) {
+    scoredLocal.sort((a, b) => b.score - a.score);
+    const best = scoredLocal[0].score;
+    const top = scoredLocal.filter((s) => s.score >= best - 0.08);
+    return top.map((s) => s.candidate);
+  }
+
+  // Priority 3: Upcoming dated pages (e.g. "Push tomorrow's LeetCode block to 9 PM")
   const futureDocs = docs
     .filter((d) => !d.trashedAt && d.id !== activeDocId && Boolean(d.dateKey) && (d.dateKey as string) > today)
     .sort((a, b) => (a.dateKey ?? "").localeCompare(b.dateKey ?? ""));
-  const cleaned = query.trim().toLowerCase();
-  const terms = cleaned
-    .normalize("NFKC")
-    .match(/[\p{L}\p{N}]+/gu)
-    ?.filter((w) => !["my", "the", "a", "as", "task", "block", "please", "tomorrow", "tomorrows"].includes(w));
-  if (!terms?.length) return [];
-  return futureDocs.flatMap((p) =>
-    (p.tasks ?? [])
-      .filter((t) => {
-        if (t.checked) return false;
-        const lower = t.title.toLowerCase();
-        return terms.every((w) => lower.includes(w));
-      })
-      .map((t) => ({
-        id: t.id,
-        page: p.id,
-        title: t.title,
-        from: t.from,
-        label: `${t.title} (${p.dateKey ?? "upcoming"}, line ${p.content.slice(0, t.from).split("\n").length})`,
-      })),
-  );
+  const scoredFuture: Array<{ candidate: Candidate; score: number }> = [];
+  for (const p of futureDocs) {
+    for (const t of p.tasks ?? []) {
+      if (t.checked || excludeIds?.has(t.id)) continue;
+      const score = fuzzyTaskMatchScore(query, t.title);
+      if (score >= 0.65) {
+        scoredFuture.push({
+          score,
+          candidate: {
+            id: t.id,
+            page: p.id,
+            title: t.title,
+            from: t.from,
+            label: `${t.title} (${p.dateKey ?? "upcoming"}, line ${p.content.slice(0, t.from).split("\n").length})`,
+          },
+        });
+      }
+    }
+  }
+  if (scoredFuture.length > 0) {
+    scoredFuture.sort((a, b) => b.score - a.score);
+    const best = scoredFuture[0].score;
+    return scoredFuture.filter((s) => s.score >= best - 0.08).map((s) => s.candidate);
+  }
+  return [];
 }
 
 export type RescheduleTaskResult = {
@@ -1409,13 +1573,15 @@ export function rescheduleTaskFromMew(
   input: { query: string; date?: string | null; start?: string | null; end?: string | null },
   activeDocId: string,
   applyLocalContent?: (nextContent: string, userEvent?: string) => boolean,
+  readLiveContent?: () => string | null,
 ): RescheduleTaskResult {
   const noop = () => false;
   const query = input.query.trim();
   if (!query) return { ok: false, undo: noop };
 
   const store = getDefaultStore();
-  const docs = store.get(documentsAtom);
+  const liveText = readLiveContent?.();
+  const docs = store.get(documentsAtom).map((d) => (d.id === activeDocId ? hydrateDocWithLiveContent(d, liveText) : d));
   const today = dateKey(new Date());
   const candidates = findOpenTaskCandidates(docs, activeDocId, today, query);
   if (candidates.length === 0) return { ok: false, undo: noop };
@@ -1475,7 +1641,15 @@ export function rescheduleTaskFromMew(
   if (!targetDate || targetDate === sourceDoc.dateKey) {
     if (!input.start) return { ok: false, undo: noop };
     const updatedLine = `${prefixMatch[1]}${newBody}${inlineTagMatch ? inlineTagMatch[0] : ""}`;
-    if (updatedLine === origLine) return { ok: false, undo: noop };
+    if (updatedLine === origLine) {
+      return {
+        ok: true,
+        matchedTitle: cleanTitle,
+        targetDate: sourceDoc.dateKey ?? null,
+        timeLabel,
+        undo: noop,
+      };
+    }
     const nextLines = [...lines];
     nextLines[idx] = updatedLine;
     const nextContent = nextLines.join("\n");
@@ -1506,8 +1680,10 @@ export function rescheduleTaskFromMew(
         let reverted = false;
         const latestDocs = store.get(documentsAtom);
         const activeNow = latestDocs[store.get(activeDocumentIndexAtom)];
-        const liveDoc = latestDocs.find((d) => d.id === sourceDoc.id);
-        if (!liveDoc) return false;
+        const rawLive = latestDocs.find((d) => d.id === sourceDoc.id);
+        if (!rawLive) return false;
+        const liveDoc =
+          rawLive.id === activeDocId ? hydrateDocWithLiveContent(rawLive, readLiveContent?.()) : rawLive;
         const liveLines = liveDoc.content.split("\n");
         let lineIdx = -1;
         const liveTask = liveDoc.tasks?.find((t) => t.id === task.id);
@@ -2042,34 +2218,363 @@ export type ApplyDayPlanResult = {
 };
 
 /**
- * Applies a proposed Day Plan (batch of time blocks) in one tap: time-blocks matching open tasks
- * when `taskQuery` uniquely resolves, and creates standalone Calendar blocks otherwise.
- * Returns a single atomic batch `undo()` that reverses every created/moved block.
+ * Applies a proposed Day Plan (batch of time blocks) atomically in one tap:
+ * 1. Matches EVERY block against open paper tasks (checking both `taskQuery` and `title` with
+ *    typo-tolerant fuzzy matching so tasks stay linked to paper with visible inline time pills).
+ * 2. Applies all edits on each page in ONE single atomic update based on the live editor text,
+ *    preserving all user edits and permanent task IDs.
+ * 3. Cleans up any duplicate orphan standalone Calendar blocks matching newly scheduled tasks.
+ * 4. Creates standalone Calendar blocks ONLY for genuinely non-task blocks (avoiding duplicates).
+ * 5. Returns a surgical batch `undo()` that preserves any lines the user manually edited afterwards.
  */
 export async function applyDayPlanFromMew(
   plan: { date?: string | null; blocks: MewPlannedBlock[] },
   activeDocId: string,
   applyLocalContent?: (nextContent: string, userEvent?: string) => boolean,
+  readLiveContent?: () => string | null,
 ): Promise<ApplyDayPlanResult> {
+  const store = getDefaultStore();
+  const today = dateKey(new Date());
+  const planDate = validIsoDate(plan.date) ?? today;
+  const liveActiveText = readLiveContent?.();
+  const docs = store
+    .get(documentsAtom)
+    .map((d) => (d.id === activeDocId ? hydrateDocWithLiveContent(d, liveActiveText) : d));
+
+  const claimedTaskIds = new Set<string>();
   const undos: Array<() => Promise<boolean> | boolean> = [];
   let appliedCount = 0;
 
+  type PlannedLineEdit = {
+    taskId: string;
+    lineIdx: number;
+    origLine: string;
+    updatedLine: string;
+    cleanTitle: string;
+    needsScheduleDate: boolean;
+  };
+  const pageEdits = new Map<string, { doc: Document; edits: PlannedLineEdit[] }>();
+  const standaloneQueue: MewPlannedBlock[] = [];
+  const scheduledTaskTitles: string[] = [];
+
   for (const item of plan.blocks.slice(0, 16)) {
-    if (item.taskQuery?.trim()) {
-      const taskRes = rescheduleTaskFromMew(
-        { query: item.taskQuery, date: plan.date, start: item.start, end: item.end },
-        activeDocId,
-        applyLocalContent,
-      );
-      if (taskRes.ok) {
-        appliedCount++;
-        undos.push(taskRes.undo);
-        continue;
+    const startMin = parseHHMMToMinutes(item.start);
+    const rawEnd = parseHHMMToMinutes(item.end);
+    if (!Number.isFinite(startMin) || !Number.isFinite(rawEnd) || startMin === rawEnd) continue;
+    const endMin = rawEnd < startMin && rawEnd < 720 && startMin >= 720 ? rawEnd + 1440 : rawEnd;
+    if (endMin <= startMin || endMin - startMin > 1440) continue;
+
+    // Try matching open paper task using taskQuery first, then block title!
+    let matched: Candidate | undefined;
+    for (const candidateQuery of [item.taskQuery?.trim(), item.title?.trim()]) {
+      if (!candidateQuery) continue;
+      const hits = findOpenTaskCandidates(docs, activeDocId, today, candidateQuery, claimedTaskIds);
+      if (hits.length === 1) {
+        matched = hits[0];
+        break;
       }
+      if (hits.length > 1) {
+        // Prefer active page when multiple pages carry an identical title
+        const onActive = hits.filter((h) => h.page === activeDocId);
+        if (onActive.length === 1) {
+          matched = onActive[0];
+          break;
+        }
+      }
+    }
+
+    if (matched) {
+      const sourceDoc = docs.find((d) => d.id === matched.page);
+      const task = sourceDoc?.tasks?.find((t) => t.id === matched.id);
+      if (sourceDoc && task) {
+        const lines = sourceDoc.content.split("\n");
+        const idx = lineIndexForOffset(lines, task.from);
+        const origLine = idx >= 0 ? lines[idx] : "";
+        const prefixMatch = /^(\s*[-*]\s\[ \]\s+)(.+)$/.exec(origLine);
+        if (idx >= 0 && prefixMatch) {
+          const inlineTagMatch = prefixMatch[2].match(/\s+#([^\s#]+)$/);
+          const rawBodyWithoutTag = inlineTagMatch
+            ? prefixMatch[2].slice(0, inlineTagMatch.index).trim()
+            : prefixMatch[2].trim();
+          const cleanTitle = (timeRange(rawBodyWithoutTag)?.title ?? rawBodyWithoutTag).trim();
+          if (cleanTitle) {
+            claimedTaskIds.add(task.id);
+            scheduledTaskTitles.push(cleanTitle);
+            const timeSuffix = ` ${formatMinutesToAtClock(startMin)} - ${formatMinutesToAtClock(endMin)}`;
+            const updatedLine = `${prefixMatch[1]}${cleanTitle}${timeSuffix}${inlineTagMatch ? inlineTagMatch[0] : ""}`;
+            const needsScheduleDate = sourceDoc.dateKey !== planDate;
+            const bucket = pageEdits.get(sourceDoc.id) ?? { doc: sourceDoc, edits: [] };
+            bucket.edits.push({
+              taskId: task.id,
+              lineIdx: idx,
+              origLine,
+              updatedLine,
+              cleanTitle,
+              needsScheduleDate,
+            });
+            pageEdits.set(sourceDoc.id, bucket);
+            continue;
+          }
+        }
+      }
+    }
+
+    standaloneQueue.push(item);
+  }
+
+  // Phase 2: Apply ONE single atomic edit per affected page so earlier edits never get overwritten!
+  for (const [docId, { doc, edits }] of pageEdits) {
+    const workingLines = doc.content.split("\n");
+    const changedEdits: PlannedLineEdit[] = [];
+    const prevScheduleDates: Record<string, string | undefined> = {};
+    const scheduleDatePatch: Record<string, string> = {};
+
+    for (const edit of edits) {
+      if (edit.needsScheduleDate) {
+        prevScheduleDates[edit.taskId] = doc.scheduleDates?.[edit.taskId];
+        scheduleDatePatch[edit.taskId] = planDate;
+      }
+      if (workingLines[edit.lineIdx] !== edit.updatedLine) {
+        workingLines[edit.lineIdx] = edit.updatedLine;
+        changedEdits.push(edit);
+      }
+      appliedCount++;
+    }
+
+    const nextContent = workingLines.join("\n");
+    const hasSchedulePatch = Object.keys(scheduleDatePatch).length > 0;
+    if (changedEdits.length > 0 || hasSchedulePatch) {
+      // Preserve every original task's permanent ID by line index (line count is unchanged!)
+      const origLineToTaskId = new Map<number, string>();
+      const origLines = doc.content.split("\n");
+      for (const t of doc.tasks ?? []) {
+        const lIdx = lineIndexForOffset(origLines, t.from);
+        if (lIdx !== -1) origLineToTaskId.set(lIdx, t.id);
+      }
+      const mapPreservedIds = (reconciled: ReturnType<typeof reconcile>, text: string) => {
+        const nextLines = text.split("\n");
+        return reconciled.map((t) => {
+          const lIdx = lineIndexForOffset(nextLines, t.from);
+          const preserved = lIdx !== -1 ? origLineToTaskId.get(lIdx) : undefined;
+          return preserved ? { ...t, id: preserved } : t;
+        });
+      };
+
+      const nextScheduleDates = hasSchedulePatch
+        ? { ...(doc.scheduleDates ?? {}), ...scheduleDatePatch }
+        : doc.scheduleDates;
+
+      // Heal any stale retainedBlocks on this page that fuzzy-match tasks we are scheduling now
+      let cleanedRetained = doc.retainedBlocks;
+      let prunedRetained = false;
+      if (doc.retainedBlocks && Object.keys(doc.retainedBlocks).length > 0) {
+        const nextRetained: Record<string, Block> = {};
+        for (const [rk, rb] of Object.entries(doc.retainedBlocks)) {
+          const dup = edits.some((e) => fuzzyTaskMatchScore(rb.title ?? "", e.cleanTitle) >= 0.62);
+          if (dup) {
+            prunedRetained = true;
+            continue;
+          }
+          nextRetained[rk] = rb;
+        }
+        if (prunedRetained) {
+          cleanedRetained = Object.keys(nextRetained).length ? nextRetained : undefined;
+        }
+      }
+
+      if (docId === activeDocId && applyLocalContent && changedEdits.length > 0) {
+        // Seed scheduleDates & healed retainedBlocks first so updatePaper preserves them during CodeMirror dispatch
+        if (hasSchedulePatch || prunedRetained) {
+          store.set(documentsAtom, (latest) =>
+            latest.map((d) =>
+              d.id === docId ? { ...d, scheduleDates: nextScheduleDates, retainedBlocks: cleanedRetained } : d,
+            ),
+          );
+        }
+        const ok = applyLocalContent(nextContent, "input.mewDayPlan");
+        if (!ok) {
+          // Fallback to atom write if editor view wasn't mounted
+          const nextTasks = mapPreservedIds(reconcile(doc, nextContent), nextContent);
+          store.set(documentsAtom, (latest) =>
+            latest.map((d) =>
+              d.id === docId
+                ? {
+                    ...d,
+                    content: nextContent,
+                    tasks: nextTasks,
+                    scheduleDates: nextScheduleDates,
+                    retainedBlocks: cleanedRetained,
+                    lastModified: Date.now(),
+                    version: crypto.randomUUID(),
+                  }
+                : d,
+            ),
+          );
+        }
+      } else {
+        const nextTasks = mapPreservedIds(reconcile(doc, nextContent), nextContent);
+        store.set(documentsAtom, (latest) =>
+          latest.map((d) =>
+            d.id === docId
+              ? {
+                  ...d,
+                  content: nextContent,
+                  tasks: nextTasks,
+                  scheduleDates: nextScheduleDates,
+                  retainedBlocks: cleanedRetained,
+                  lastModified: Date.now(),
+                  version: crypto.randomUUID(),
+                }
+              : d,
+          ),
+        );
+      }
+
+      if (changedEdits.length > 0 || hasSchedulePatch) {
+        undos.push(() => {
+          const latestDocs = store.get(documentsAtom);
+          const activeNow = latestDocs[store.get(activeDocumentIndexAtom)];
+          const rawLive = latestDocs.find((d) => d.id === docId);
+          if (!rawLive) return false;
+          const liveDoc =
+            rawLive.id === activeDocId ? hydrateDocWithLiveContent(rawLive, readLiveContent?.()) : rawLive;
+          const liveLines = liveDoc.content.split("\n");
+          let anyLineReverted = false;
+
+          for (const edit of changedEdits) {
+            let targetIdx = -1;
+            const liveTask = liveDoc.tasks?.find((t) => t.id === edit.taskId);
+            if (liveTask) targetIdx = lineIndexForOffset(liveLines, liveTask.from);
+            if (targetIdx === -1) targetIdx = liveLines.indexOf(edit.updatedLine);
+            // Surgical guard: NEVER clobber a line the user manually edited after applying the plan
+            if (targetIdx !== -1 && liveLines[targetIdx] === edit.updatedLine) {
+              liveLines[targetIdx] = edit.origLine;
+              anyLineReverted = true;
+            }
+          }
+
+          if (!anyLineReverted && !hasSchedulePatch) return false;
+          const restoredContent = liveLines.join("\n");
+          const restoredScheduleDates = hasSchedulePatch
+            ? (() => {
+                const copy = { ...(liveDoc.scheduleDates ?? {}) };
+                for (const [tid, prevDate] of Object.entries(prevScheduleDates)) {
+                  if (prevDate === undefined) delete copy[tid];
+                  else copy[tid] = prevDate;
+                }
+                return Object.keys(copy).length ? copy : undefined;
+              })()
+            : liveDoc.scheduleDates;
+
+          if (activeNow?.id === docId && applyLocalContent && anyLineReverted) {
+            if (hasSchedulePatch) {
+              store.set(documentsAtom, (curr) =>
+                curr.map((d) => (d.id === docId ? { ...d, scheduleDates: restoredScheduleDates } : d)),
+              );
+            }
+            return applyLocalContent(restoredContent, "delete.mewUndo");
+          }
+          const restoredTasks = mapPreservedIds(reconcile(liveDoc, restoredContent), restoredContent);
+          store.set(documentsAtom, (curr) =>
+            curr.map((d) =>
+              d.id === docId
+                ? {
+                    ...d,
+                    content: restoredContent,
+                    tasks: restoredTasks,
+                    scheduleDates: restoredScheduleDates,
+                    lastModified: Date.now(),
+                    version: crypto.randomUUID(),
+                  }
+                : d,
+            ),
+          );
+          return true;
+        });
+      }
+    }
+  }
+
+  // Phase 3: Remove any duplicate orphan standalone Calendar blocks on `planDate` that match newly scheduled tasks
+  let existingStandaloneOnDate: Block[] = [];
+  try {
+    const db = await openCalendarDB();
+    try {
+      existingStandaloneOnDate = (await db.getAll("blocks")).filter((b) => b.date === planDate && !b.taskId);
+    } finally {
+      db.close();
+    }
+  } catch {
+    existingStandaloneOnDate = [];
+  }
+
+  if (scheduledTaskTitles.length > 0 && existingStandaloneOnDate.length > 0) {
+    const toRemove = existingStandaloneOnDate.filter((b) =>
+      scheduledTaskTitles.some((taskTitle) => fuzzyTaskMatchScore(b.title ?? "", taskTitle) >= 0.62),
+    );
+    if (toRemove.length > 0) {
+      try {
+        const db = await openCalendarDB();
+        try {
+          for (const orphan of toRemove) await db.delete("blocks", orphan.id);
+        } finally {
+          db.close();
+        }
+        if (typeof window !== "undefined") window.dispatchEvent(new Event("sp-calendar-change"));
+        for (const orphan of toRemove) {
+          notifyLocalSyncChange({
+            entityType: "calendar_block",
+            entityId: orphan.id,
+            action: "delete",
+            payload: { id: orphan.id },
+          });
+        }
+        undos.push(async () => {
+          try {
+            const restoreDb = await openCalendarDB();
+            try {
+              for (const orphan of toRemove) await restoreDb.put("blocks", orphan);
+            } finally {
+              restoreDb.close();
+            }
+            if (typeof window !== "undefined") window.dispatchEvent(new Event("sp-calendar-change"));
+            for (const orphan of toRemove) {
+              notifyLocalSyncChange({
+                entityType: "calendar_block",
+                entityId: orphan.id,
+                action: "upsert",
+                payload: orphan as unknown as Record<string, unknown>,
+              });
+            }
+            return true;
+          } catch {
+            return false;
+          }
+        });
+        existingStandaloneOnDate = existingStandaloneOnDate.filter(
+          (b) => !toRemove.some((r) => r.id === b.id),
+        );
+      } catch {
+        // Ignore IDB cleanup failures
+      }
+    }
+  }
+
+  // Phase 4: Create standalone blocks ONLY for genuinely non-task items (skipping exact duplicates)
+  for (const item of standaloneQueue) {
+    const startMin = parseHHMMToMinutes(item.start);
+    const rawEnd = parseHHMMToMinutes(item.end);
+    const endMin = rawEnd < startMin && rawEnd < 720 && startMin >= 720 ? rawEnd + 1440 : rawEnd;
+    const alreadyExists = existingStandaloneOnDate.some(
+      (b) => b.start === startMin && b.end === endMin && fuzzyTaskMatchScore(b.title ?? "", item.title) >= 0.75,
+    );
+    if (alreadyExists) {
+      appliedCount++;
+      continue;
     }
     const blockRes = await createCalendarBlockFromMew({
       title: item.title,
-      date: plan.date,
+      date: planDate,
       start: item.start,
       end: item.end,
     });

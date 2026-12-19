@@ -103,3 +103,85 @@ it("applies a one-shot day plan batch and reverses all blocks atomically on 1-ta
   db2.close();
   expect(blocksAfterUndo).toHaveLength(0);
 });
+
+it("heals duplicate orphan standalone blocks when applying a day plan to paper tasks and avoids re-creating duplicates", async () => {
+  const { getDefaultStore } = await import("jotai");
+  const { activeDocumentIndexAtom, documentsAtom } = await import("../../utils/atoms/multi-document");
+  const { reconcile } = await import("../goals/tasks");
+  const { scheduledBlocks } = await import("../calendar/schedule");
+
+  const planDate = "2026-12-21";
+  const orphan1 = await createCalendarBlockFromMew({
+    title: "Tahajjud, Zikr, Reading Quran and Short Duas",
+    date: planDate,
+    start: "09:00",
+    end: "10:00",
+  });
+  const orphan2 = await createCalendarBlockFromMew({
+    title: "Apply to 20 jobs",
+    date: planDate,
+    start: "10:15",
+    end: "13:00",
+  });
+  expect(orphan1.ok && orphan2.ok).toBe(true);
+
+  const store = getDefaultStore();
+  const raw = [
+    "- [ ] Thajjud, Zikr, Reading Quran and Short Duas",
+    "- [ ] Apply to 20 jobs (Using New Tailoring Meathod)",
+  ].join("\n");
+  const doc = {
+    id: "doc-heal-orphans",
+    dateKey: planDate,
+    content: raw,
+    lastModified: Date.now(),
+  };
+  const seeded = { ...doc, tasks: reconcile(doc, raw) };
+  store.set(documentsAtom, [seeded]);
+  store.set(activeDocumentIndexAtom, 0);
+
+  const applied = await applyDayPlanFromMew(
+    {
+      date: planDate,
+      blocks: [
+        { title: "Tahajjud, Zikr, Reading Quran and Short Duas", start: "05:00", end: "05:30" },
+        { title: "Apply to 20 jobs", start: "09:00", end: "10:30" },
+      ],
+    },
+    seeded.id,
+  );
+  expect(applied.ok).toBe(true);
+  expect(applied.appliedCount).toBe(2);
+
+  // Paper tasks now carry the times, calendar projects them cleanly, and orphan standalone blocks are GONE!
+  const updatedDoc = store.get(documentsAtom).find((d) => d.id === seeded.id)!;
+  expect(updatedDoc.content).toContain("Thajjud, Zikr, Reading Quran and Short Duas @5am - @5:30am");
+  expect(updatedDoc.content).toContain("Apply to 20 jobs (Using New Tailoring Meathod) @9am - @10:30am");
+  expect(scheduledBlocks([updatedDoc])).toHaveLength(2);
+
+  const db = await openCalendarDB();
+  const remainingStandalone = (await db.getAll("blocks")).filter((b) => b.date === planDate);
+  db.close();
+  expect(remainingStandalone).toHaveLength(0);
+
+  // Re-applying the exact same plan is 100% idempotent — ZERO duplicates created!
+  const reapplied = await applyDayPlanFromMew(
+    {
+      date: planDate,
+      blocks: [
+        { title: "Tahajjud, Zikr, Reading Quran and Short Duas", start: "05:00", end: "05:30" },
+        { title: "Apply to 20 jobs", start: "09:00", end: "10:30" },
+      ],
+    },
+    seeded.id,
+  );
+  expect(reapplied.ok).toBe(true);
+  const dbAfterReapply = await openCalendarDB();
+  expect((await dbAfterReapply.getAll("blocks")).filter((b) => b.date === planDate)).toHaveLength(0);
+  dbAfterReapply.close();
+
+  // Undo restores everything cleanly (and clean up test orphans afterwards)
+  expect(await applied.undo()).toBe(true);
+  await orphan1.undo();
+  await orphan2.undo();
+});
